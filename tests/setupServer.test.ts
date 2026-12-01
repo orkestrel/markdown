@@ -15,23 +15,15 @@ import {
 	SURFACE_CASES,
 	WORKSPACE_ROOT,
 	adopt,
-	appendMatrixConflict,
 	buildElement,
 	buildMarkdownIteratorContext,
 	buildMarkdownSubject,
-	buildMatrixSubjects,
 	buildText,
 	collectMarkdownCases,
-	dropMatrixRow,
 	extractSurfaceNames,
 	projectKbdNode,
-	replaceMatrixOutcome,
-	replaceMatrixRow,
-	replaceMatrixWhy,
-	selectMatrixTransitionRows,
 } from './setupServer.js'
 import { executeScenarios } from '@orkestrel/test'
-import { readMatrix } from '@orkestrel/test/server'
 
 // The subject is `tests/setupServer.ts`, the helpers the `guides` project transcribes from the
 // guide's fences. Each expectation is a literal fixture written from the guide's claim, so a
@@ -142,37 +134,7 @@ describe('markdown matrix and iterator server helpers', () => {
 		expect(MARKDOWN_SPOKEN_RULES.length).toBeGreaterThan(0)
 	})
 
-	it('clones and mutates matrices cleanly through drop, replace, conflict, select, and subject helpers', () => {
-		const matrix = readMatrix(MATRIX_DIRECTORY, 'markdown')
-		const dropped = dropMatrixRow(matrix, 'markdown-1')
-		expect(dropped.rows.length).toBe(matrix.rows.length - 1)
-		expect(() => dropMatrixRow(matrix, 'missing-id')).toThrow('Missing matrix row: missing-id')
-
-		const replaced = replaceMatrixRow(matrix, 'markdown-1', (row) => ({ ...row, why: 'Updated' }))
-		expect(replaced.rows.find((row) => row.id === 'markdown-1')?.why).toBe('Updated')
-		expect(() => replaceMatrixRow(matrix, 'missing-id', (row) => row)).toThrow('Missing matrix row')
-
-		const altered = replaceMatrixOutcome(matrix, 'markdown-1', 'element', 'paragraph')
-		expect(
-			altered.rows.find((row) => row.id === 'markdown-1')?.outcomes.find((o) => o.key === 'element')
-				?.value,
-		).toBe('paragraph')
-
-		const updatedWhy = replaceMatrixWhy(matrix, 'markdown-1', 'Custom rationale')
-		expect(updatedWhy.rows.find((row) => row.id === 'markdown-1')?.why).toBe('Custom rationale')
-
-		const conflicted = appendMatrixConflict(matrix, 'markdown-1', 'element', 'paragraph')
-		expect(conflicted.rows.length).toBe(matrix.rows.length + 1)
-		expect(() => appendMatrixConflict(matrix, 'missing-id', 'element', 'paragraph')).toThrow(
-			'Missing matrix row',
-		)
-
-		const transitionsOnly = selectMatrixTransitionRows(matrix)
-		expect(transitionsOnly.rows.length).toBe(5)
-
-		const subjects = buildMatrixSubjects({ area: ['block', 'fence'], flag: [true, false] })
-		expect(subjects).toHaveLength(4)
-
+	it('builds complete markdown subjects with default and overridden fields', () => {
 		const defaultSubject = buildMarkdownSubject({ condition: 'sevenHashes' })
 		expect(defaultSubject.condition).toBe('sevenHashes')
 		expect(defaultSubject.from).toBe('na')

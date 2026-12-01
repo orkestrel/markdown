@@ -1,7 +1,12 @@
 import {
+	appendMatrixConflict,
 	describeMatrixFinding,
+	dropMatrixRow,
 	executeScenarios,
 	filterMatrixDistinct,
+	filterMatrixRows,
+	replaceMatrixOutcome,
+	replaceMatrixWhy,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixIdle,
@@ -19,19 +24,16 @@ import {
 	MARKDOWN_ITERATOR_STATES,
 	MARKDOWN_SPOKEN_RULES,
 	MATRIX_DIRECTORY,
-	appendMatrixConflict,
 	buildMarkdownIteratorContext,
 	buildMarkdownSubject,
 	collectMarkdownCases,
-	dropMatrixRow,
-	replaceMatrixOutcome,
-	replaceMatrixWhy,
-	selectMatrixTransitionRows,
 } from './setupServer.js'
 
 describe('the markdown decision and transition matrix', () => {
 	const matrix = readMatrix(MATRIX_DIRECTORY, 'markdown')
-	const transitions = selectMatrixTransitionRows(matrix)
+	const transitions = filterMatrixRows(matrix, (row) =>
+		row.checks.some((check) => check.field === 'from'),
+	)
 	const transitionGuards = [
 		{ area: 'iterator', condition: 'transition', hasNext: true },
 		{ area: 'iterator', condition: 'transition', hasNext: false },
