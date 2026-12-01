@@ -155,9 +155,9 @@ describe('splitLines', () => {
 			{ text: 'gamma\0🙂', segments: [{ offset: 0, start: 12, end: 20 }] },
 			{ text: 'omega', segments: [{ offset: 0, start: 21, end: 26 }] },
 		])
-		for (const line of lines) {
+		for (const line of lines.filter((item) => item.segments[0] !== undefined)) {
 			const segment = line.segments[0]
-			if (segment === undefined) continue
+			if (segment === undefined) throw new Error('expected segment')
 			expect(markdown.slice(segment.start, segment.end)).toBe(line.text)
 		}
 	})
@@ -244,7 +244,7 @@ describe('joinSources', () => {
 		expect(joinSources([source], '\n')).toEqual(source)
 	})
 
-	it('does not map separators around a fabricated blank source', () => {
+	it('leaves separators unmapped around a fabricated blank source', () => {
 		const sources: readonly MarkdownSource[] = [
 			{ text: 'a', segments: [{ offset: 0, start: 0, end: 1 }] },
 			{ text: '', segments: [] },
@@ -616,7 +616,7 @@ describe('splitTableRow / delimiterToAlignments', () => {
 		expect(splitTableRow('| a || c |')).toEqual([' a ', '', ' c '])
 	})
 
-	it('handles a row with no outer pipes and no separators', () => {
+	it('splits a row with no outer pipes and no separators', () => {
 		expect(splitTableRow('single')).toEqual(['single'])
 	})
 
@@ -681,7 +681,7 @@ describe('unescapeText', () => {
 		expect(unescapeText('a\\zb')).toBe('a\\zb')
 	})
 
-	it('handles a trailing lone backslash', () => {
+	it('preserves a trailing lone backslash', () => {
 		expect(unescapeText('a\\')).toBe('a\\')
 	})
 })
@@ -737,7 +737,7 @@ describe('coalesceText', () => {
 		).toEqual([{ element: 'text', value: 'ab' }])
 	})
 
-	it('does not merge across a non-text node', () => {
+	it('leaves adjacent text nodes separate across a non-text node', () => {
 		const nodes = coalesceText([
 			{ element: 'text', value: 'a' },
 			{ element: 'codeSpan', value: 'c' },
@@ -787,7 +787,7 @@ describe('scanCode', () => {
 		expect(scanCode('`open', 0, 5)).toBeUndefined()
 	})
 
-	it('does not strip padding when the span is not all-whitespace-bounded content', () => {
+	it('preserves padding when the span is not bounded content', () => {
 		expect(scanCode('` `', 0, 3)).toEqual({ value: ' ', end: 3 })
 	})
 })
@@ -799,13 +799,13 @@ describe('scanLink', () => {
 		expect(link?.end).toBe(6)
 	})
 
-	it('handles nested brackets in the link text', () => {
+	it('parses nested brackets in the link text', () => {
 		const link = scanLink('[a [b] c](x)', 0, 12)
 		expect(link?.node.href).toBe('x')
 		expect(link?.end).toBe(12)
 	})
 
-	it('handles escaped brackets/parens inside the link', () => {
+	it('unescapes escaped brackets and parens inside the link', () => {
 		const link = scanLink('[a\\]b](c\\)d)', 0, 13)
 		expect(link?.node.href).toBe('c)d')
 	})
@@ -898,17 +898,17 @@ describe('scanInline', () => {
 		expect(scanInline('a\\*b', 0, 4)).toEqual([{ element: 'text', value: 'a*b' }])
 	})
 
-	it('at depth >= MAX_DEPTH, returns a single literal text node covering the window without scanning markup', () => {
+	it('returns a single literal text node covering the window at depth >= MAX_DEPTH without scanning markup', () => {
 		const source = '*a*'
 		expect(scanInline(source, 0, 3, MAX_DEPTH)).toEqual([{ element: 'text', value: '*a*' }])
 		expect(scanInline(source, 0, 3, MAX_DEPTH + 5)).toEqual([{ element: 'text', value: '*a*' }])
 	})
 
-	it('at depth >= MAX_DEPTH with an empty window, returns no nodes', () => {
+	it('returns no nodes for an empty window at depth >= MAX_DEPTH', () => {
 		expect(scanInline('abc', 1, 1, MAX_DEPTH)).toEqual([])
 	})
 
-	it('does not throw on a pathologically deep nested-emphasis/link source', () => {
+	it('scans a pathologically deep nested-emphasis/link source without throwing', () => {
 		const source = buildDeepEmphasisInput(10000)
 		expect(() => scanInline(source, 0, source.length)).not.toThrow()
 	})
@@ -1203,15 +1203,16 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
 	})
 
-	for (const entry of MARKDOWN_FIXPOINT_CORPUS) {
-		it(`alternates emphasis markers by nesting parity: ${entry.name}`, () => {
+	it.for(MARKDOWN_FIXPOINT_CORPUS)(
+		'alternates emphasis markers by nesting parity for $name',
+		(entry) => {
 			const document = parseMarkdown(entry.source)
 			const rendered = renderMarkdown(document)
 
 			expect(rendered).toBe(entry.rendered)
 			expect(parseMarkdown(rendered)).toEqual(document)
-		})
-	}
+		},
+	)
 
 	it('round-trips the **b *c***-shaped tail nesting without delimiter collision', () => {
 		const document: MarkdownDocument = {
@@ -1560,7 +1561,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		expect(renderMarkdown({ element: 'document', children: [] })).toBe('')
 	})
 
-	it('does not throw on a fabricated deep AST (total)', () => {
+	it('renders a fabricated deep AST without throwing', () => {
 		const leaf: ParagraphNode = {
 			element: 'paragraph',
 			children: [{ element: 'text', value: 'leaf' }],
@@ -1634,7 +1635,7 @@ describe('walkMarkdownNodes', () => {
 		])
 	})
 
-	it('does not throw on a depth-capped deep block chain', () => {
+	it('walks a depth-capped deep block chain without throwing', () => {
 		expect(() => [...walkMarkdownNodes(firstBlock(buildDeepEmphasisInput(100_000)))]).not.toThrow()
 	})
 })
@@ -1699,7 +1700,7 @@ describe('foldMarkdownTree', () => {
 		expect(foldMarkdownTree(node, countHandlers, 0)).toBeLessThanOrEqual(MAX_DEPTH + 1)
 	})
 
-	it('a count-fold total equals the walkMarkdownNodes traversal length', () => {
+	it('matches the walkMarkdownNodes traversal length in a count-fold total', () => {
 		const document = parseMarkdown(
 			'# Title\n\nAn intro with **bold**, `code`, and ![alt](x.png).  \nNext.\n\n- one\n- two\n\n| a | b |\n| - | - |\n| 1 | 2 |',
 		)
@@ -1974,7 +1975,7 @@ describe('rewriteMarkdownDocument', () => {
 		const chain: Array<BlockquoteNode | ParagraphNode> = [leaf]
 		for (const level of Array.from({ length: 100 }).keys()) {
 			const previous = chain[level]
-			if (previous === undefined) continue
+			if (previous === undefined) throw new Error('expected chain element')
 			chain.push({ element: 'blockquote', children: [previous] })
 		}
 		const top = chain[chain.length - 1]
@@ -2021,7 +2022,7 @@ describe('flattenText', () => {
 		expect(flattenText(table)).toBe('ab12')
 	})
 
-	it('does not throw on a deeply nested parsed emphasis/link chain', () => {
+	it('flattens a deeply nested parsed emphasis and link chain without throwing', () => {
 		expect(() => flattenText(firstBlock(buildDeepEmphasisInput(10_000)))).not.toThrow()
 	})
 })
@@ -2797,12 +2798,10 @@ describe('htmlToMarkdown — adversarial input', () => {
 })
 
 describe('htmlToMarkdown — round-trip anchor law', () => {
-	for (const entry of PROJECTION_CORPUS) {
-		it(`re-parses its own rendered markdown identically: ${entry.name}`, () => {
-			const projected = projectHTML(entry.html)
-			expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
-		})
-	}
+	it.for(PROJECTION_CORPUS)('re-parses rendered markdown identically for $name', (entry) => {
+		const projected = projectHTML(entry.html)
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+	})
 
 	it('holds for the whole corpus rendered as one document', () => {
 		const projected = projectHTML(PROJECTION_CORPUS.map((entry) => entry.html).join(''))

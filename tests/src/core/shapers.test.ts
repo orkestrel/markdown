@@ -41,7 +41,7 @@ describe('textRunShape', () => {
 		expect(contract.is({ element: 'text', value: 'hi', extra: true })).toBe(false)
 	})
 
-	it('schema: closed object with element literal and required value', () => {
+	it('exposes a closed object schema with element literal and required value', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element', 'value'])
 		expect(contract.schema.additionalProperties).toBe(false)
@@ -49,7 +49,7 @@ describe('textRunShape', () => {
 		expect(contract.schema.properties?.value?.type).toBe('string')
 	})
 
-	it('generate: round-trips through is and is deterministic per seed', () => {
+	it('generates deterministic values accepted by the guard', () => {
 		const a = contract.generate(seededRandom(TEST_SEED))
 		const b = contract.generate(seededRandom(TEST_SEED))
 		const c = contract.generate(seededRandom(TEST_SEED + 1))
@@ -59,7 +59,7 @@ describe('textRunShape', () => {
 		expect(a).not.toEqual(c)
 	})
 
-	it('parse: valid value parses to a structurally-equal rebuilt value', () => {
+	it('parses valid values to structurally-equal rebuilt copies', () => {
 		const input = { element: 'text', value: 'hi' }
 		const parsed = contract.parse(input)
 
@@ -67,13 +67,13 @@ describe('textRunShape', () => {
 		expect(parsed).not.toBe(input)
 	})
 
-	it('parse: garbage input parses to undefined', () => {
+	it('returns undefined when parsing garbage input', () => {
 		expect(contract.parse(null)).toBeUndefined()
 		expect(contract.parse({ element: 'text' })).toBeUndefined()
 		expect(contract.parse({ element: 'paragraph', value: 'x' })).toBeUndefined()
 	})
 
-	it('type parity: Infer<typeof textRunShape> matches TextRun both ways', () => {
+	it('matches TextRun both ways in Infer<typeof textRunShape>', () => {
 		expectTypeOf<Infer<typeof textRunShape>>().toEqualTypeOf<TextRun>()
 		expectTypeOf<TextRun>().toEqualTypeOf<Infer<typeof textRunShape>>()
 	})
@@ -93,14 +93,14 @@ describe('codeSpanShape', () => {
 		expect(contract.is({ element: 'codeSpan', value: 'x', lang: 'ts' })).toBe(false)
 	})
 
-	it('schema: closed object with element literal and required value', () => {
+	it('exposes a closed object schema with element literal and required value', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element', 'value'])
 		expect(contract.schema.additionalProperties).toBe(false)
 		expect(contract.schema.properties?.element?.enum).toEqual(['codeSpan'])
 	})
 
-	it('generate: round-trips through is and is deterministic per seed', () => {
+	it('generates deterministic values accepted by the guard', () => {
 		const a = contract.generate(seededRandom(TEST_SEED))
 		const b = contract.generate(seededRandom(TEST_SEED))
 
@@ -108,7 +108,7 @@ describe('codeSpanShape', () => {
 		expect(a).toEqual(b)
 	})
 
-	it('parse: valid value parses to a structurally-equal rebuilt value; garbage → undefined', () => {
+	it('parses valid values to structurally-equal rebuilt copies and rejects garbage', () => {
 		const input = { element: 'codeSpan', value: 'x' }
 
 		expect(contract.parse(input)).toEqual(input)
@@ -117,7 +117,7 @@ describe('codeSpanShape', () => {
 		expect(contract.parse('nope')).toBeUndefined()
 	})
 
-	it('type parity: Infer<typeof codeSpanShape> matches CodeSpanNode both ways', () => {
+	it('matches CodeSpanNode both ways in Infer<typeof codeSpanShape>', () => {
 		expectTypeOf<Infer<typeof codeSpanShape>>().toEqualTypeOf<CodeSpanNode>()
 		expectTypeOf<CodeSpanNode>().toEqualTypeOf<Infer<typeof codeSpanShape>>()
 	})
@@ -139,14 +139,14 @@ describe('codeBlockShape', () => {
 		expect(contract.is({ element: 'codeBlock', code: 'x', extra: true })).toBe(false)
 	})
 
-	it('schema: lang not in required (optional), code is required', () => {
+	it('requires code while keeping lang optional in its schema', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element', 'code'])
 		expect(contract.schema.required).not.toContain('lang')
 		expect(contract.schema.additionalProperties).toBe(false)
 	})
 
-	it('generate: round-trips through is and is deterministic per seed', () => {
+	it('generates deterministic values accepted by the guard', () => {
 		const a = contract.generate(seededRandom(TEST_SEED))
 		const b = contract.generate(seededRandom(TEST_SEED))
 
@@ -154,7 +154,7 @@ describe('codeBlockShape', () => {
 		expect(a).toEqual(b)
 	})
 
-	it('parse: valid value (with and without lang) parses to a structurally-equal rebuilt value; garbage → undefined', () => {
+	it('parses valid values with and without lang and rejects garbage', () => {
 		const withoutLang = { element: 'codeBlock', code: 'x' }
 		const withLang = { element: 'codeBlock', code: 'x', lang: 'ts' }
 
@@ -164,7 +164,7 @@ describe('codeBlockShape', () => {
 		expect(contract.parse({ element: 'codeBlock' })).toBeUndefined()
 	})
 
-	it('type parity: Infer<typeof codeBlockShape> matches CodeBlockNode both ways', () => {
+	it('matches CodeBlockNode both ways in Infer<typeof codeBlockShape>', () => {
 		expectTypeOf<Infer<typeof codeBlockShape>>().toEqualTypeOf<CodeBlockNode>()
 		expectTypeOf<CodeBlockNode>().toEqualTypeOf<Infer<typeof codeBlockShape>>()
 	})
@@ -180,14 +180,14 @@ describe('lineBreakShape', () => {
 		expect(contract.is('break')).toBe(false)
 	})
 
-	it('schema: is a closed object requiring only the break element literal', () => {
+	it('exposes a closed object schema requiring only the break element literal', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element'])
 		expect(contract.schema.additionalProperties).toBe(false)
 		expect(contract.schema.properties?.element?.enum).toEqual(['break'])
 	})
 
-	it('parse: rebuilds valid input, drops extra input keys, and rejects invalid input', () => {
+	it('parses valid input while dropping extra keys and rejecting invalid input', () => {
 		const input = { element: 'break' }
 		const parsed = contract.parse(input)
 		expect(parsed).toEqual(input)
@@ -199,14 +199,14 @@ describe('lineBreakShape', () => {
 		expect(contract.parse(undefined)).toBeUndefined()
 	})
 
-	it('generate: produces a deterministic value accepted by the guard and parser', () => {
+	it('generates deterministic values accepted by the guard and parser', () => {
 		const generated = contract.generate(seededRandom(TEST_SEED))
 		expect(generated).toEqual({ element: 'break' })
 		expect(contract.is(generated)).toBe(true)
 		expect(contract.parse(generated)).toEqual(generated)
 	})
 
-	it('type parity: Infer<typeof lineBreakShape> matches LineBreakNode both ways', () => {
+	it('matches LineBreakNode both ways in Infer<typeof lineBreakShape>', () => {
 		expectTypeOf<Infer<typeof lineBreakShape>>().toEqualTypeOf<LineBreakNode>()
 		expectTypeOf<LineBreakNode>().toEqualTypeOf<Infer<typeof lineBreakShape>>()
 	})
@@ -225,14 +225,14 @@ describe('thematicBreakShape', () => {
 		expect(contract.is({ element: 'thematicBreak', extra: true })).toBe(false)
 	})
 
-	it('schema: closed object with only the element literal required', () => {
+	it('exposes a closed object schema requiring only the element literal', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element'])
 		expect(contract.schema.additionalProperties).toBe(false)
 		expect(contract.schema.properties?.element?.enum).toEqual(['thematicBreak'])
 	})
 
-	it('generate: round-trips through is and is deterministic per seed', () => {
+	it('generates deterministic values accepted by the guard', () => {
 		const a = contract.generate(seededRandom(TEST_SEED))
 		const b = contract.generate(seededRandom(TEST_SEED))
 
@@ -241,7 +241,7 @@ describe('thematicBreakShape', () => {
 		expect(a).toEqual({ element: 'thematicBreak' })
 	})
 
-	it('parse: valid value parses to a structurally-equal rebuilt value; garbage → undefined', () => {
+	it('parses valid values to structurally-equal rebuilt copies and rejects garbage', () => {
 		const input = { element: 'thematicBreak' }
 
 		expect(contract.parse(input)).toEqual(input)
@@ -250,7 +250,7 @@ describe('thematicBreakShape', () => {
 		expect(contract.parse(undefined)).toBeUndefined()
 	})
 
-	it('type parity: Infer<typeof thematicBreakShape> matches ThematicBreakNode both ways', () => {
+	it('matches ThematicBreakNode both ways in Infer<typeof thematicBreakShape>', () => {
 		expectTypeOf<Infer<typeof thematicBreakShape>>().toEqualTypeOf<ThematicBreakNode>()
 		expectTypeOf<ThematicBreakNode>().toEqualTypeOf<Infer<typeof thematicBreakShape>>()
 	})
@@ -269,11 +269,11 @@ describe('tableAlignShape', () => {
 		expect(contract.is(undefined)).toBe(false)
 	})
 
-	it('schema: enum of the three alignment literals', () => {
+	it('exposes an enum schema of the three alignment literals', () => {
 		expect(contract.schema.enum).toEqual(['left', 'right', 'center'])
 	})
 
-	it('generate: round-trips through is and is deterministic per seed', () => {
+	it('generates deterministic values accepted by the guard', () => {
 		const a = contract.generate(seededRandom(TEST_SEED))
 		const b = contract.generate(seededRandom(TEST_SEED))
 
@@ -281,13 +281,13 @@ describe('tableAlignShape', () => {
 		expect(a).toBe(b)
 	})
 
-	it('parse: an allowed literal parses by identity; garbage → undefined', () => {
+	it('parses allowed literals by identity and returns undefined for garbage', () => {
 		expect(contract.parse('left')).toBe('left')
 		expect(contract.parse('top')).toBeUndefined()
 		expect(contract.parse(1)).toBeUndefined()
 	})
 
-	it('type parity: Infer<typeof tableAlignShape> matches TableAlign both ways', () => {
+	it('matches TableAlign both ways in Infer<typeof tableAlignShape>', () => {
 		expectTypeOf<Infer<typeof tableAlignShape>>().toEqualTypeOf<TableAlign>()
 		expectTypeOf<TableAlign>().toEqualTypeOf<Infer<typeof tableAlignShape>>()
 	})
@@ -328,7 +328,7 @@ describe('listItemMatchShape', () => {
 		expect(contract.is({ ...valid, extra: true })).toBe(false)
 	})
 
-	it('schema: closed object with all five fields required', () => {
+	it('exposes a closed object schema with all five fields required', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['ordered', 'start', 'content', 'indent', 'marker'])
 		expect(contract.schema.additionalProperties).toBe(false)
@@ -339,7 +339,7 @@ describe('listItemMatchShape', () => {
 		expect(contract.schema.properties?.content?.type).toBe('string')
 	})
 
-	it('generate: round-trips through is and is deterministic per seed', () => {
+	it('generates deterministic values accepted by the guard', () => {
 		const a = contract.generate(seededRandom(TEST_SEED))
 		const b = contract.generate(seededRandom(TEST_SEED))
 		const c = contract.generate(seededRandom(TEST_SEED + 1))
@@ -349,7 +349,7 @@ describe('listItemMatchShape', () => {
 		expect(a).not.toEqual(c)
 	})
 
-	it('parse: valid value parses to a structurally-equal rebuilt value; numeric-string integer fields coerce; garbage → undefined', () => {
+	it('parses valid values, coerces numeric-string integer fields, and rejects garbage', () => {
 		expect(contract.parse(valid)).toEqual(valid)
 		expect(contract.parse(valid)).not.toBe(valid)
 		expect(contract.parse({ ...valid, start: '1', indent: '0', marker: '2' })).toEqual(valid)
@@ -358,7 +358,7 @@ describe('listItemMatchShape', () => {
 		expect(contract.parse(null)).toBeUndefined()
 	})
 
-	it('type parity: Infer<typeof listItemMatchShape> matches ListItemMatch both ways', () => {
+	it('matches ListItemMatch both ways in Infer<typeof listItemMatchShape>', () => {
 		expectTypeOf<Infer<typeof listItemMatchShape>>().toEqualTypeOf<ListItemMatch>()
 		expectTypeOf<ListItemMatch>().toEqualTypeOf<Infer<typeof listItemMatchShape>>()
 	})

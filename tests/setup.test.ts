@@ -1,4 +1,12 @@
-import { createProjection, flattenText, htmlToMarkdown } from '@src/core'
+import type { MarkdownNode } from '@src/core'
+import {
+	Markdown,
+	createProjection,
+	flattenText,
+	htmlToMarkdown,
+	isHeadingNode,
+	isMarkdownDocument,
+} from '@src/core'
 import { parseDocument as parseHTML } from '@orkestrel/html'
 import { describe, expect, it } from 'vitest'
 import {
@@ -20,17 +28,52 @@ import {
 	MARKDOWN_FIXPOINT_CORPUS,
 	PROJECTION_CORPUS,
 	TEST_SEED,
+	assertBlockquoteNode,
+	assertCodeBlockNode,
+	assertCodeSpanNode,
+	assertEmphasisNode,
+	assertHeadingNode,
 	assertInlineNode,
+	assertLinkNode,
+	assertListNode,
 	assertParagraphNode,
+	assertTableNode,
 	buildCyclicNode,
+	buildDeepBlockNode,
 	buildDeepEmphasisInput,
+	buildDeepInlineNode,
 	buildDeepListInput,
 	buildDeepQuoteInput,
+	buildHTMLChain,
 	buildHostileNode,
 	buildProjection,
+	buildWideBlocks,
+	buildWideHTML,
+	cellHandlers,
+	collectThroughHeading,
+	countHandlers,
+	countNodes,
+	countQuoteDepth,
+	createCappedHandlers,
+	createOrderHandlers,
+	createTextHandlers,
 	firstBlock,
+	guideCountHandlers,
+	htmlLikeHandlers,
 	inlineText,
+	isFabricatedNode,
+	isFabricatedTable,
+	isRecordLike,
+	isUnknownArray,
+	narrowFixture,
 	projectHTML,
+	readCapNode,
+	readListChain,
+	readQuoteLeaf,
+	rewrite,
+	shout,
+	toHTML,
+	upper,
 } from './setup.js'
 
 // The subject is `tests/setup.ts` — the behavior this workspace's suites import from it,
@@ -260,5 +303,121 @@ describe('TEST_SEED', () => {
 		// itself has to hold both properties.
 		expect(drawStream(TEST_SEED)).toEqual(drawStream(TEST_SEED))
 		expect(drawStream(TEST_SEED)).not.toEqual(drawStream(TEST_SEED + 1))
+	})
+})
+
+describe('individual node assertion helpers', () => {
+	it('narrows every block element through its dedicated helper', () => {
+		expect(assertHeadingNode(firstBlock('# h')).level).toBe(1)
+		expect(assertListNode(firstBlock('- a')).ordered).toBe(false)
+		expect(assertTableNode(firstBlock('| a |\n| --- |\n| 1 |')).header).toHaveLength(1)
+		expect(assertCodeBlockNode(firstBlock('```ts\nx\n```')).lang).toBe('ts')
+		expect(assertBlockquoteNode(firstBlock('> q')).children).toHaveLength(1)
+	})
+
+	it('narrows every inline element through its dedicated helper', () => {
+		expect(assertEmphasisNode(assertInlineNode('*e*')).strong).toBe(false)
+		expect(assertCodeSpanNode(assertInlineNode('`c`')).value).toBe('c')
+		expect(assertLinkNode(assertInlineNode('[t](/u)')).href).toBe('/u')
+	})
+})
+
+describe('deep node builders and traversal helpers', () => {
+	it('constructs deep inline and block node chains with the requested depth', () => {
+		expect(measureChainDepth(buildDeepInlineNode(3), 'emphasis')).toBe(3)
+		expect(measureChainDepth(buildDeepBlockNode(4), 'blockquote')).toBe(4)
+	})
+
+	it('measures quote chains, reads quote leaves, list chains, and cap nodes', () => {
+		const quoted = firstBlock(buildDeepQuoteInput(3, 'end'))
+		expect(countQuoteDepth(quoted)).toBe(3)
+		expect(readQuoteLeaf(quoted, 3)?.element).toBe('paragraph')
+
+		const [leaf, depth] = readListChain(firstBlock(buildDeepListInput(3, 'tail')))
+		expect(depth).toBe(3)
+		expect(leaf.element).toBe('paragraph')
+
+		const capInput = firstBlock(buildDeepQuoteInput(66, 'cap'))
+		expect(readCapNode(capInput)?.element).toBe('paragraph')
+	})
+
+	it('builds wide block lists and deep or wide HTML fixtures', () => {
+		const wideBlocks = buildWideBlocks()
+		expect(wideBlocks.length).toBe(150_000)
+		expect(wideBlocks[0]?.element).toBe('thematicBreak')
+
+		const htmlChain = buildHTMLChain()
+		expect(htmlChain.category).toBe('element')
+
+		const wideHtml = buildWideHTML()
+		expect(wideHtml.length).toBe(20_000)
+		expect(wideHtml[0]?.category).toBe('element')
+	})
+})
+
+describe('rewriters and fold handler tables', () => {
+	it('transforms text nodes through upper, shout, and rewrite while leaving non-text intact', () => {
+		const text = { element: 'text', value: 'hi' } as const
+		const br = { element: 'break' } as const
+		expect(upper(text)).toEqual({ element: 'text', value: 'HI' })
+		expect(upper(br)).toBe(br)
+		expect(shout(text)).toEqual({ element: 'text', value: 'hi!' })
+		expect(shout(br)).toBe(br)
+		expect(rewrite(text)).toEqual({ element: 'text', value: 'X' })
+		expect(rewrite(br)).toBe(br)
+	})
+
+	it('folds markdown trees through countHandlers, cellHandlers, htmlLikeHandlers, toHTML, and guideCountHandlers', () => {
+		const headingDoc = new Markdown('# Hi')
+		const tableDoc = new Markdown('| a | b |\n| - | - |\n| 1 | 2 |')
+		expect(headingDoc.fold(countHandlers)).toBe(3)
+		expect(headingDoc.fold(guideCountHandlers)).toBe(2)
+		expect(headingDoc.fold(htmlLikeHandlers)).toBe('<h1>Hi</h1>')
+		expect(headingDoc.fold(toHTML)).toBe('<h1>Hi</h1>')
+		expect(tableDoc.fold(cellHandlers)).toBe('a,b,1,2')
+	})
+
+	it('records capped, ordered, and table-text folds via handler factories', () => {
+		const seenEmpty: boolean[] = []
+		const capped = createCappedHandlers(seenEmpty)
+		expect(new Markdown('> x').fold(capped)).toBe(1)
+		expect(seenEmpty).toEqual([false])
+		expect(capped.blockquote({ element: 'blockquote', children: [] }, [])).toBe(0)
+		expect(seenEmpty).toEqual([false, true])
+
+		const order: string[] = []
+		expect(new Markdown('# Hi').fold(createOrderHandlers(order))).toBe('document')
+		expect(order).toEqual(['text', 'heading', 'document'])
+
+		const cells: string[] = []
+		expect(new Markdown('| a | b |\n| - | - |\n| 1 | 2 |').fold(createTextHandlers(cells))).toBe(
+			'a,b,1,2',
+		)
+		expect(cells).toEqual(['a', 'b', '1', '2'])
+	})
+
+	it('counts and collects walked nodes asynchronously', async () => {
+		const doc = new Markdown('# Title\n\npara')
+		expect(await countNodes(doc.walk())).toBe(5)
+		const collected: MarkdownNode[] = []
+		await collectThroughHeading(doc.walk(), collected)
+		expect(collected.map((node) => node.element)).toEqual(['document', 'heading'])
+	})
+})
+
+describe('fixture shape guards', () => {
+	it('checks fabricated object, array, and narrowed shapes', () => {
+		expect(isUnknownArray([])).toBe(true)
+		expect(isUnknownArray({})).toBe(false)
+		expect(isRecordLike({})).toBe(true)
+		expect(isRecordLike(null)).toBe(false)
+		expect(isFabricatedNode({ element: 'document', children: [] })).toBe(true)
+		expect(isFabricatedNode('no')).toBe(false)
+		expect(isFabricatedTable({ element: 'table', header: [], rows: [] })).toBe(true)
+		expect(isFabricatedTable(null)).toBe(false)
+		const doc = narrowFixture({ element: 'document', children: [] }, isMarkdownDocument)
+		expect(isHeadingNode(firstBlock('# a'))).toBe(true)
+		expect(doc.element).toBe('document')
+		expect(() => narrowFixture('bad', isMarkdownDocument)).toThrow('fabricated shape')
 	})
 })

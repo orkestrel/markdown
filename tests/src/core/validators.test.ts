@@ -25,15 +25,12 @@ import {
 } from '../../setup.js'
 
 describe('parser AST validators', () => {
-	for (const sample of samples) {
-		it(`matches only ${sample.name}`, () => {
-			expect(sample.guard(sample.node)).toBe(true)
-			for (const other of samples) {
-				if (other.name === sample.name) continue
-				expect(sample.guard(other.node)).toBe(false)
-			}
-		})
-	}
+	it.for(samples)('matches only $name', (sample) => {
+		expect(sample.guard(sample.node)).toBe(true)
+		for (const other of samples.filter((candidate) => candidate.name !== sample.name)) {
+			expect(sample.guard(other.node)).toBe(false)
+		}
+	})
 
 	it('stays total across the container nodes no guard covers', () => {
 		const document = parseMarkdown('# H')
@@ -128,35 +125,39 @@ describe('from-unknown AST guards: rejection of non-node values', () => {
 		Symbol('x'),
 	]
 
-	const guards: ReadonlyArray<(value: unknown) => boolean> = [
-		isInlineNode,
-		isBlockNode,
-		isMarkdownNode,
-		isMarkdownDocument,
+	const guards: ReadonlyArray<{
+		readonly name: string
+		readonly guard: (value: unknown) => boolean
+	}> = [
+		{ name: 'isInlineNode', guard: isInlineNode },
+		{ name: 'isBlockNode', guard: isBlockNode },
+		{ name: 'isMarkdownNode', guard: isMarkdownNode },
+		{ name: 'isMarkdownDocument', guard: isMarkdownDocument },
 	]
-	for (const guard of guards) {
-		it(`${guard.name} rejects null/undefined/primitives/arrays/empty object`, () => {
+	it.for(guards)(
+		'rejects null, undefined, primitives, arrays, and empty objects in $name',
+		({ guard }) => {
 			for (const value of nonNodes) {
 				expect(guard(value)).toBe(false)
 			}
-		})
-	}
+		},
+	)
 })
 
 describe('from-unknown AST guards: near-miss rejection', () => {
-	it('isInlineNode rejects a text node missing its required value field', () => {
+	it('`isInlineNode` rejects a text node missing its required value field', () => {
 		expect(isInlineNode({ element: 'text' })).toBe(false)
 	})
 
-	it('isInlineNode rejects an unknown element string', () => {
+	it('`isInlineNode` rejects an unknown element string', () => {
 		expect(isInlineNode({ element: 'bogus', value: 'x' })).toBe(false)
 	})
 
-	it('isInlineNode rejects a text node whose value has the wrong field type', () => {
+	it('`isInlineNode` rejects a text node whose value has the wrong field type', () => {
 		expect(isInlineNode({ element: 'text', value: 42 })).toBe(false)
 	})
 
-	it('isInlineNode rejects a text node with an EXTRA unknown key (recordOf exactness)', () => {
+	it('`isInlineNode` rejects a text node with an EXTRA unknown key (recordOf exactness)', () => {
 		expect(isInlineNode({ element: 'text', value: 'hi', extra: true })).toBe(false)
 	})
 
@@ -175,36 +176,36 @@ describe('from-unknown AST guards: near-miss rejection', () => {
 		expect(isInlineNode({ element: 'break', extra: true })).toBe(false)
 	})
 
-	it('isBlockNode rejects a heading missing its required level field', () => {
+	it('`isBlockNode` rejects a heading missing its required level field', () => {
 		expect(isBlockNode({ element: 'heading', children: [] })).toBe(false)
 	})
 
-	it('isBlockNode rejects a heading with the wrong field type for level', () => {
+	it('`isBlockNode` rejects a heading with the wrong field type for level', () => {
 		expect(isBlockNode({ element: 'heading', level: '1', children: [] })).toBe(false)
 	})
 
-	it('isBlockNode rejects a thematicBreak with an EXTRA unknown key (recordOf exactness)', () => {
+	it('`isBlockNode` rejects a thematicBreak with an EXTRA unknown key (recordOf exactness)', () => {
 		expect(isBlockNode({ element: 'thematicBreak', extra: true })).toBe(false)
 	})
 
-	it('isBlockNode accepts a codeBlock without lang (optional) but rejects one with an extra key', () => {
+	it('`isBlockNode` accepts a codeBlock without lang (optional) but rejects one with an extra key', () => {
 		expect(isBlockNode({ element: 'codeBlock', code: 'x' })).toBe(true)
 		expect(isBlockNode({ element: 'codeBlock', code: 'x', extra: true })).toBe(false)
 	})
 
-	it('isMarkdownDocument rejects a document missing children', () => {
+	it('`isMarkdownDocument` rejects a document missing children', () => {
 		expect(isMarkdownDocument({ element: 'document' })).toBe(false)
 	})
 
-	it('isMarkdownDocument rejects a document with an EXTRA unknown key (recordOf exactness)', () => {
+	it('`isMarkdownDocument` rejects a document with an EXTRA unknown key (recordOf exactness)', () => {
 		expect(isMarkdownDocument({ element: 'document', children: [], extra: true })).toBe(false)
 	})
 
-	it('isMarkdownDocument rejects wrong-typed children (not an array of blocks)', () => {
+	it('`isMarkdownDocument` rejects wrong-typed children (not an array of blocks)', () => {
 		expect(isMarkdownDocument({ element: 'document', children: 'nope' })).toBe(false)
 	})
 
-	it('isMarkdownNode rejects a nested corruption: valid emphasis whose deep child is malformed', () => {
+	it('`isMarkdownNode` rejects a nested corruption: valid emphasis whose deep child is malformed', () => {
 		const corrupted = {
 			element: 'emphasis',
 			strong: false,
@@ -214,7 +215,7 @@ describe('from-unknown AST guards: near-miss rejection', () => {
 		expect(isMarkdownNode(corrupted)).toBe(false)
 	})
 
-	it('isBlockNode rejects nested corruption inside a blockquote child', () => {
+	it('`isBlockNode` rejects nested corruption inside a blockquote child', () => {
 		const corrupted = {
 			element: 'blockquote',
 			children: [{ element: 'paragraph', children: [{ element: 'text', value: 1 }] }],
@@ -260,7 +261,7 @@ describe('from-unknown AST guards: totality against adversarial input', () => {
 		expect(isInlineNode(hostile)).toBe(false)
 	})
 
-	it('does not throw on a pathologically deep inline chain, and returns a boolean', () => {
+	it('returns a boolean without throwing on a pathologically deep inline chain', () => {
 		const deep = buildDeepInlineNode(100000)
 		expect(() => {
 			const result = isInlineNode(deep)
@@ -270,7 +271,7 @@ describe('from-unknown AST guards: totality against adversarial input', () => {
 		// only the no-throw + boolean-return contract is asserted here.
 	})
 
-	it('does not throw on a pathologically deep block chain, and returns a boolean', () => {
+	it('returns a boolean without throwing on a pathologically deep block chain', () => {
 		const deep = buildDeepBlockNode(100000)
 		expect(() => {
 			const result = isBlockNode(deep)
@@ -296,14 +297,14 @@ describe('from-unknown AST guards: totality against adversarial input', () => {
 })
 
 describe('parse <-> guard consistency', () => {
-	it('for real parsed nodes, isMarkdownNode implies the matching narrowing guard also matches', () => {
+	it('matches the type-specific guard whenever isMarkdownNode accepts a real parsed node', () => {
 		for (const sample of samples) {
 			expect(isMarkdownNode(sample.node)).toBe(true)
 			expect(sample.guard(sample.node)).toBe(true)
 		}
 	})
 
-	it('the document root satisfies isMarkdownDocument and isMarkdownNode together', () => {
+	it('accepts the document root under both isMarkdownDocument and isMarkdownNode', () => {
 		const document = parseMarkdown('# H\n\ntext')
 		expect(isMarkdownDocument(document)).toBe(true)
 		expect(isMarkdownNode(document)).toBe(true)

@@ -52,7 +52,7 @@ describe('parseMarkdown — headings', () => {
 		}
 	})
 
-	it('does not treat seven #s as a heading (degrades to a paragraph)', () => {
+	it('degrades seven #s to a paragraph instead of a heading', () => {
 		expect(firstBlock('####### too deep').element).toBe('paragraph')
 	})
 
@@ -126,7 +126,7 @@ describe('parseInline — emphasis', () => {
 		expect(inlineText(nodes)).toBe('a *dangling star')
 	})
 
-	it('does not open emphasis on a marker followed by whitespace (* x *)', () => {
+	it('refuses emphasis on a marker followed by whitespace (* x *)', () => {
 		expect(inlineText(parseInline('a * b * c'))).toBe('a * b * c')
 		expect(parseInline('a * b * c').every((node) => node.element === 'text')).toBe(true)
 	})
@@ -151,7 +151,7 @@ describe('parseInline — inline code', () => {
 		expect(assertCodeSpanNode(parseInline('` a `')[0]).value).toBe('a')
 	})
 
-	it('does not strip padding from an all-whitespace span', () => {
+	it('preserves padding inside an all-whitespace span', () => {
 		expect(assertCodeSpanNode(parseInline('`  `')[0]).value).toBe('  ')
 	})
 
@@ -219,7 +219,7 @@ describe('parseInline — images', () => {
 		expect(image).toEqual({ element: 'image', src: '', children: [] })
 	})
 
-	it('handles balanced brackets and destination escapes exactly like links', () => {
+	it('parses balanced brackets and destination escapes like links', () => {
 		const image = parseInline('![a [b] c](x\\)y)')[0]
 		if (image?.element !== 'image') throw new Error(`expected image, got ${image?.element}`)
 		expect(inlineText(image.children)).toBe('a [b] c')
@@ -264,7 +264,7 @@ describe('parseMarkdown — hard breaks', () => {
 		}
 	})
 
-	it('does not emit a hard break for trailing spaces at paragraph end', () => {
+	it('omits a hard break for trailing spaces at paragraph end', () => {
 		const paragraph = assertParagraphNode(firstBlock('line  '))
 		expect(paragraph.children).toEqual([{ element: 'text', value: 'line' }])
 	})
@@ -419,7 +419,7 @@ describe('parseMarkdown — GFM tables', () => {
 		expect(table.rows.map((row) => row.map(inlineText))).toEqual([['x']])
 	})
 
-	it('does NOT form a table without a delimiter row (a lone pipe line is a paragraph)', () => {
+	it('keeps a lone pipe line without a delimiter row as a paragraph', () => {
 		expect(firstBlock('| a | b |\njust text').element).toBe('paragraph')
 	})
 })
@@ -435,7 +435,7 @@ describe('parseMarkdown — fenced code blocks', () => {
 		expect(assertCodeBlockNode(firstBlock('```\nplain\n```')).lang).toBeUndefined()
 	})
 
-	it('does not parse markdown inside a code block', () => {
+	it('preserves markdown literally inside a code block', () => {
 		const block = assertCodeBlockNode(firstBlock('```\n# not a heading\n- not a list\n```'))
 		expect(block.code).toBe('# not a heading\n- not a list')
 	})
@@ -460,7 +460,7 @@ describe('parseMarkdown — fenced code blocks', () => {
 		expect(block.code).toBe('code')
 	})
 
-	it('does not close a backtick fence with a tilde run (and vice versa)', () => {
+	it('ignores a tilde run inside a backtick fence and vice versa', () => {
 		const backtickBlock = assertCodeBlockNode(firstBlock('```\ncode\n~~~\nmore'))
 		expect(backtickBlock.code).toBe('code\n~~~\nmore')
 		const tildeBlock = assertCodeBlockNode(firstBlock('~~~\ncode\n```\nmore'))
@@ -479,11 +479,11 @@ describe('parseMarkdown — thematic breaks', () => {
 		expect(firstBlock('- - -').element).toBe('thematicBreak')
 	})
 
-	it('a two-character run (--) is NOT a thematic break — parses as a paragraph', () => {
+	it('parses a two-character run (--) as a paragraph rather than a thematic break', () => {
 		expect(firstBlock('--').element).toBe('paragraph')
 	})
 
-	it('a single dash followed by a space is a list item, not a thematic break', () => {
+	it('parses a single dash followed by a space as a list item rather than a thematic break', () => {
 		expect(firstBlock('- item').element).toBe('list')
 	})
 })
@@ -563,13 +563,15 @@ describe('parseMarkdown — MAX_DEPTH recursion cap (block phase)', () => {
 })
 
 describe('parseMarkdown — total / malformed input never throws', () => {
-	const cases = malformedCases
+	const cases = malformedCases.map((markdown, index) => ({
+		index,
+		markdown,
+		preview: JSON.stringify(markdown.slice(0, 24)),
+	}))
 
-	for (const markdown of cases) {
-		it(`parses ${JSON.stringify(markdown.slice(0, 24))} without throwing`, () => {
-			expect(() => parseMarkdown(markdown)).not.toThrow()
-		})
-	}
+	it.for(cases)('parses $preview ($index) without throwing', ({ markdown }) => {
+		expect(() => parseMarkdown(markdown)).not.toThrow()
+	})
 
 	it('produces an empty document for blank-only input (total)', () => {
 		expect(parseMarkdown('\n\n  \n').children).toEqual([])
@@ -625,12 +627,12 @@ describe('parseInline — coalescing and mixed runs', () => {
 })
 
 describe('parseInline — MAX_DEPTH recursion cap', () => {
-	it('a pathologically nested emphasis/link chain never throws and collapses well below its raw depth', () => {
+	it('collapses a pathologically nested emphasis and link chain below its raw depth without throwing', () => {
 		const nodes = parseInline(buildDeepEmphasisInput(200, 'leaf'))
 		expect(nodes).toHaveLength(1)
 	})
 
-	it('a modest-depth (3-level) emphasis/link chain parses without throwing and keeps the leaf text', () => {
+	it('preserves leaf text across a modest-depth 3-level emphasis and link chain', () => {
 		const nodes = parseInline(buildDeepEmphasisInput(3, 'leaf'))
 		expect(inlineText(nodes)).toContain('leaf')
 	})

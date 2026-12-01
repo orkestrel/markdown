@@ -1,15 +1,119 @@
 import type { ElementNode, HTMLDocument } from '@orkestrel/html'
+import type {
+	Matrix,
+	MatrixCase,
+	MatrixRow,
+	MatrixSubject,
+	MatrixValue,
+	StateScenario,
+} from '@orkestrel/test'
 import type { MarkdownProjection } from '@src/core'
-import { buildProjection } from './setup.js'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { resolveRoot } from '@orkestrel/test'
 import {
 	Markdown,
 	createProjection,
+	delimiterToAlignments,
 	flattenText,
 	isMarkdownDocument,
 	isTableNode,
 	mergeProjections,
+	parseInline,
+	parseMarkdown,
 	projectHTMLNode,
+	renderMarkdownHTML,
+	splitLines,
+	unescapeText,
 } from '@src/core'
+import { MarkdownLineIterator } from '../src/core/MarkdownLineIterator.js'
+import { buildDeepQuoteInput, buildProjection, readCapNode } from './setup.js'
+
+/** Holds the absolute workspace root every path in this module resolves against. */
+export const WORKSPACE_ROOT = fileURLToPath(resolveRoot(import.meta))
+
+/** Holds the directory storing test-only Markdown decision matrices. */
+export const MATRIX_DIRECTORY = join(WORKSPACE_ROOT, 'tests', 'fixtures', 'matrices')
+
+/** Lists every rule area modeled by `tests/fixtures/matrices/markdown.md`. */
+export const MARKDOWN_AREAS: readonly string[] = Object.freeze([
+	'block',
+	'fence',
+	'table',
+	'inline',
+	'escaping',
+	'iterator',
+])
+
+/** Lists every rule condition identifier covered by `tests/fixtures/matrices/markdown.md`. */
+export const MARKDOWN_CONDITIONS: readonly string[] = Object.freeze([
+	'atxHeading1To6',
+	'sevenHashes',
+	'hashNoSpace',
+	'thematicBreak3',
+	'twoDashes',
+	'blockquoteMarker',
+	'listBulletMarker',
+	'quoteAtMaxDepth',
+	'backtickMatchClose',
+	'tildeInBacktick',
+	'backtickInTilde',
+	'longerCloseRun',
+	'unterminatedFence',
+	'headerAndDelimiter',
+	'pipeWithoutDelimiter',
+	'columnAlignment',
+	'escapedPipeCell',
+	'emphasisMatched',
+	'emphasisSpaceAfter',
+	'codeSpanPadded',
+	'codeSpanAllSpaces',
+	'linkBalanced',
+	'imageWithDest',
+	'imageNoDest',
+	'hardBreakInternal',
+	'hardBreakAtEnd',
+	'escapablePunctuation',
+	'nonEscapableChar',
+	'trailingBackslash',
+	'xssLinkScheme',
+	'xssRawScript',
+	'emptyInput',
+	'transition',
+])
+
+/** Lists every state modeled for {@link MarkdownLineIterator}. */
+export const MARKDOWN_ITERATOR_STATES: readonly MarkdownIteratorState[] = Object.freeze([
+	'primed',
+	'exhausted',
+])
+
+/** Lists every event modeled for {@link MarkdownLineIterator}. */
+export const MARKDOWN_ITERATOR_EVENTS: readonly MarkdownIteratorEvent[] = Object.freeze([
+	'peek',
+	'consume',
+])
+
+/** Pairs prose concepts in `why` cells with the condition columns that ground them. */
+export const MARKDOWN_SPOKEN_RULES: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bwhen flag is (?:true|false)\b/u, ['flag']],
+		[/\bwhile in (?:primed|exhausted)\b/u, ['from']],
+		[/\bwhen hasNext is (?:true|false)\b/u, ['hasNext']],
+	])
+
+/** Identifies the lifecycle states of {@link MarkdownLineIterator}. */
+export type MarkdownIteratorState = 'primed' | 'exhausted'
+
+/** Identifies the lifecycle events of {@link MarkdownLineIterator}. */
+export type MarkdownIteratorEvent = 'peek' | 'consume'
+
+/** Holds mutable scenario execution state for {@link MarkdownLineIterator} statechart proofs. */
+export interface MarkdownIteratorContext {
+	iterator: MarkdownLineIterator
+	peeked: number | undefined
+	consumed: IteratorResult<number> | undefined
+}
 
 /** Adopts a document only when its complete Markdown shape is valid. */
 export function adopt(candidate: unknown): Markdown | undefined {
@@ -41,10 +145,12 @@ export function extractSurfaceNames(source: string): readonly string[] {
 	)
 }
 
+/** Builds an empty HTML element fixture with the given tag name. */
 export function buildElement(name: string): ElementNode {
 	return { category: 'element', name, attributes: [], children: [] }
 }
 
+/** Builds a single-run {@link MarkdownProjection} carrying plain text. */
 export function buildText(value: string): MarkdownProjection {
 	return buildProjection({ inlines: [{ element: 'text', value }], text: value })
 }
@@ -68,3 +174,737 @@ export const SURFACE_CASES = [
 	{ label: 'prose without a table', source: '# Guide\n\nThe `scanLink` function reads a link.' },
 	{ label: 'a table with a header and no body row', source: '| Name |\n| --- |' },
 ]
+
+/**
+ * Clones a matrix with the named row removed.
+ *
+ * @param matrix - The source matrix.
+ * @param id - The row identifier to remove.
+ * @returns A shallow clone of `matrix` omitting row `id`.
+ */
+export function dropMatrixRow(matrix: Matrix, id: string): Matrix {
+	const rows = matrix.rows.filter((row) => row.id !== id)
+	if (rows.length === matrix.rows.length) {
+		throw new Error(`Missing matrix row: ${id}`)
+	}
+	return { ...matrix, rows }
+}
+
+/**
+ * Clones a matrix with the named row replaced by `transform`.
+ *
+ * @param matrix - The source matrix.
+ * @param id - The row identifier to replace.
+ * @param transform - The pure transform applied to the matching row.
+ * @returns A shallow clone of `matrix` carrying the transformed row.
+ */
+export function replaceMatrixRow(
+	matrix: Matrix,
+	id: string,
+	transform: (row: MatrixRow) => MatrixRow,
+): Matrix {
+	if (!matrix.rows.some((row) => row.id === id)) {
+		throw new Error(`Missing matrix row: ${id}`)
+	}
+	return {
+		...matrix,
+		rows: matrix.rows.map((row) => (row.id === id ? transform(row) : row)),
+	}
+}
+
+/**
+ * Clones a matrix with one row's concluded value for `key` set to `value`.
+ *
+ * @param matrix - The source matrix.
+ * @param id - The row identifier to update.
+ * @param key - The outcome column name to update or append.
+ * @param value - The replacement scalar outcome value.
+ * @returns A shallow clone of `matrix` with row `id` concluding `value` for `key`.
+ */
+export function replaceMatrixOutcome(
+	matrix: Matrix,
+	id: string,
+	key: string,
+	value: MatrixValue,
+): Matrix {
+	return replaceMatrixRow(matrix, id, (row) => ({
+		...row,
+		outcomes: row.outcomes.some((outcome) => outcome.key === key)
+			? row.outcomes.map((outcome) => (outcome.key === key ? { key, value } : outcome))
+			: [...row.outcomes, { key, value }],
+	}))
+}
+
+/**
+ * Clones a matrix with one row's `why` rationale replaced.
+ *
+ * @param matrix - The source matrix.
+ * @param id - The row identifier to update.
+ * @param why - The replacement rationale text.
+ * @returns A shallow clone of `matrix` carrying the updated rationale on row `id`.
+ */
+export function replaceMatrixWhy(matrix: Matrix, id: string, why: string): Matrix {
+	return replaceMatrixRow(matrix, id, (row) => ({ ...row, why }))
+}
+
+/**
+ * Clones a matrix with an appended conflicting duplicate of row `id`.
+ *
+ * @param matrix - The source matrix.
+ * @param id - The source row identifier to duplicate.
+ * @param key - The outcome column name altered on the duplicate row.
+ * @param value - The conflicting scalar outcome value.
+ * @param duplicate - The duplicate row identifier. Default: `'<scope>-999'`.
+ * @returns A shallow clone of `matrix` with the conflicting duplicate row appended.
+ */
+export function appendMatrixConflict(
+	matrix: Matrix,
+	id: string,
+	key: string,
+	value: MatrixValue,
+	duplicate = `${matrix.scope}-999`,
+): Matrix {
+	const source = matrix.rows.find((row) => row.id === id)
+	if (source === undefined) {
+		throw new Error(`Missing matrix row: ${id}`)
+	}
+	const updated = replaceMatrixOutcome(
+		{ ...matrix, rows: [{ ...source, id: duplicate }] },
+		duplicate,
+		key,
+		value,
+	)
+	return {
+		...matrix,
+		rows: [...matrix.rows, ...updated.rows],
+	}
+}
+
+/**
+ * Builds the Cartesian product of named matrix condition axes as flat subjects.
+ *
+ * @param axes - Ordered map from condition column name to candidate scalar values.
+ * @returns Every combination of condition values in axis declaration order.
+ */
+export function buildMatrixSubjects(
+	axes: Readonly<Record<string, readonly MatrixValue[]>>,
+): readonly MatrixSubject[] {
+	return Object.entries(axes).reduce<readonly MatrixSubject[]>(
+		(subjects, [field, values]) =>
+			subjects.flatMap((subject) => values.map((value) => ({ ...subject, [field]: value }))),
+		[{}],
+	)
+}
+
+/**
+ * Selects only state-transition rows from a combined decision matrix.
+ *
+ * @param matrix - The full parsed decision matrix.
+ * @param field - The source-state condition column name. Default: `'from'`.
+ * @returns A shallow clone containing only rows that constrain `field`.
+ */
+export function selectMatrixTransitionRows(matrix: Matrix, field = 'from'): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.filter((row) => row.checks.some((check) => check.field === field)),
+	}
+}
+
+/** Builds a complete {@link MatrixSubject} for `tests/fixtures/matrices/markdown.md`. */
+export function buildMarkdownSubject(fields: Partial<MatrixSubject>): MatrixSubject {
+	return {
+		area: 'block',
+		condition: 'na',
+		flag: 'na',
+		from: 'na',
+		event: 'na',
+		hasNext: 'na',
+		...fields,
+	}
+}
+
+/** Observes real `markdown` parser, renderer, and iterator behavior across `tests/fixtures/matrices/markdown.md`. */
+export function collectMarkdownCases(): readonly MatrixCase[] {
+	const cases: MatrixCase[] = []
+
+	// Block cases
+	const headingBlock = parseMarkdown('# Title').children[0]
+	cases.push({
+		label: 'block/atxHeading1To6',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'atxHeading1To6' }),
+		observed: {
+			behavior: headingBlock?.element === 'heading' ? 'headingBlock' : 'other',
+			element: headingBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const sevenHashesBlock = parseMarkdown('####### too deep').children[0]
+	cases.push({
+		label: 'block/sevenHashes',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'sevenHashes' }),
+		observed: {
+			behavior: sevenHashesBlock?.element === 'paragraph' ? 'degradesPara' : 'other',
+			element: sevenHashesBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const hashNoSpaceBlock = parseMarkdown('#notaheading').children[0]
+	cases.push({
+		label: 'block/hashNoSpace',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'hashNoSpace' }),
+		observed: {
+			behavior: hashNoSpaceBlock?.element === 'paragraph' ? 'degradesPara' : 'other',
+			element: hashNoSpaceBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const breakBlock = parseMarkdown('---').children[0]
+	cases.push({
+		label: 'block/thematicBreak3',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'thematicBreak3' }),
+		observed: {
+			behavior: breakBlock?.element === 'thematicBreak' ? 'thematicBreak' : 'other',
+			element: breakBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const twoDashesBlock = parseMarkdown('--').children[0]
+	cases.push({
+		label: 'block/twoDashes',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'twoDashes' }),
+		observed: {
+			behavior: twoDashesBlock?.element === 'paragraph' ? 'degradesPara' : 'other',
+			element: twoDashesBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const quoteBlock = parseMarkdown('> quote').children[0]
+	cases.push({
+		label: 'block/blockquoteMarker',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'blockquoteMarker' }),
+		observed: {
+			behavior: quoteBlock?.element === 'blockquote' ? 'nestedBlockquote' : 'other',
+			element: quoteBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const listBlock = parseMarkdown('- item').children[0]
+	cases.push({
+		label: 'block/listBulletMarker',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'listBulletMarker' }),
+		observed: {
+			behavior: listBlock?.element === 'list' ? 'listBlock' : 'other',
+			element: listBlock?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const deepDoc = parseMarkdown(buildDeepQuoteInput(200, 'leaf'))
+	const leafAtCap = readCapNode(deepDoc.children[0])
+	cases.push({
+		label: 'block/quoteAtMaxDepth',
+		subject: buildMarkdownSubject({ area: 'block', condition: 'quoteAtMaxDepth' }),
+		observed: {
+			behavior: leafAtCap?.element === 'paragraph' ? 'degradesPara' : 'other',
+			element: leafAtCap?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	// Fence cases
+	const backtickClosed = parseMarkdown('```ts\ncode\n```').children[0]
+	cases.push({
+		label: 'fence/backtickMatchClose',
+		subject: buildMarkdownSubject({ area: 'fence', condition: 'backtickMatchClose' }),
+		observed: {
+			behavior:
+				backtickClosed?.element === 'codeBlock' && backtickClosed.code === 'code'
+					? 'closedVerbatim'
+					: 'other',
+			element: backtickClosed?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const tildeInside = parseMarkdown('```\ncode\n~~~\nmore').children[0]
+	cases.push({
+		label: 'fence/tildeInBacktick',
+		subject: buildMarkdownSubject({ area: 'fence', condition: 'tildeInBacktick' }),
+		observed: {
+			behavior:
+				tildeInside?.element === 'codeBlock' && tildeInside.code === 'code\n~~~\nmore'
+					? 'staysOpen'
+					: 'other',
+			element: tildeInside?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const backtickInside = parseMarkdown('~~~\ncode\n```\nmore').children[0]
+	cases.push({
+		label: 'fence/backtickInTilde',
+		subject: buildMarkdownSubject({ area: 'fence', condition: 'backtickInTilde' }),
+		observed: {
+			behavior:
+				backtickInside?.element === 'codeBlock' && backtickInside.code === 'code\n```\nmore'
+					? 'staysOpen'
+					: 'other',
+			element: backtickInside?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const longerClose = parseMarkdown('```\ncode\n`````').children[0]
+	cases.push({
+		label: 'fence/longerCloseRun',
+		subject: buildMarkdownSubject({ area: 'fence', condition: 'longerCloseRun' }),
+		observed: {
+			behavior:
+				longerClose?.element === 'codeBlock' && longerClose.code === 'code'
+					? 'closedVerbatim'
+					: 'other',
+			element: longerClose?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const unterminated = parseMarkdown('```ts\nline1\nline2').children[0]
+	cases.push({
+		label: 'fence/unterminatedFence',
+		subject: buildMarkdownSubject({ area: 'fence', condition: 'unterminatedFence' }),
+		observed: {
+			behavior:
+				unterminated?.element === 'codeBlock' && unterminated.code === 'line1\nline2'
+					? 'runsToEof'
+					: 'other',
+			element: unterminated?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	// Table cases
+	const validTable = parseMarkdown('| a | b |\n| - | - |\n| 1 | 2 |').children[0]
+	cases.push({
+		label: 'table/headerAndDelimiter',
+		subject: buildMarkdownSubject({ area: 'table', condition: 'headerAndDelimiter' }),
+		observed: {
+			behavior: validTable?.element === 'table' ? 'parsedTable' : 'other',
+			element: validTable?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const lonePipe = parseMarkdown('| a | b |\njust text').children[0]
+	cases.push({
+		label: 'table/pipeWithoutDelimiter',
+		subject: buildMarkdownSubject({ area: 'table', condition: 'pipeWithoutDelimiter' }),
+		observed: {
+			behavior: lonePipe?.element === 'paragraph' ? 'degradesPara' : 'other',
+			element: lonePipe?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const alignedTable = parseMarkdown('| a | b | c | d |\n| :- | :-: | -: | - |\n| 1 | 2 | 3 | 4 |')
+		.children[0]
+	const alignments = delimiterToAlignments('| :- | :-: | -: | - |')
+	cases.push({
+		label: 'table/columnAlignment',
+		subject: buildMarkdownSubject({ area: 'table', condition: 'columnAlignment' }),
+		observed: {
+			behavior:
+				alignedTable?.element === 'table' && alignments.join(',') === 'left,center,right,'
+					? 'alignedColumns'
+					: 'other',
+			element: alignedTable?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const escapedTable = parseMarkdown('| a\\|b |\n| - |\n| x |').children[0]
+	const cellText = escapedTable?.element === 'table' ? flattenText(escapedTable) : ''
+	cases.push({
+		label: 'table/escapedPipeCell',
+		subject: buildMarkdownSubject({ area: 'table', condition: 'escapedPipeCell' }),
+		observed: {
+			behavior: cellText === 'a|bx' ? 'literalPipe' : 'other',
+			element: escapedTable?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	// Inline cases
+	const emNode = parseInline('*em*')[0]
+	cases.push({
+		label: 'inline/emphasisMatched',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'emphasisMatched' }),
+		observed: {
+			behavior: emNode?.element === 'emphasis' ? 'wrappedEmphasis' : 'other',
+			element: emNode?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const spacedEmNode = parseInline('a * b * c')[0]
+	cases.push({
+		label: 'inline/emphasisSpaceAfter',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'emphasisSpaceAfter' }),
+		observed: {
+			behavior:
+				spacedEmNode?.element === 'text' && spacedEmNode.value === 'a * b * c'
+					? 'literalText'
+					: 'other',
+			element: spacedEmNode?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const paddedCode = parseInline('` a `')[0]
+	cases.push({
+		label: 'inline/codeSpanPadded',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'codeSpanPadded' }),
+		observed: {
+			behavior:
+				paddedCode?.element === 'codeSpan' && paddedCode.value === 'a'
+					? 'trimmedOneSpace'
+					: 'other',
+			element: paddedCode?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const blankCode = parseInline('`  `')[0]
+	cases.push({
+		label: 'inline/codeSpanAllSpaces',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'codeSpanAllSpaces' }),
+		observed: {
+			behavior:
+				blankCode?.element === 'codeSpan' && blankCode.value === '  ' ? 'keptWhitespace' : 'other',
+			element: blankCode?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const balancedLink = parseInline('[a [b] c](x\\)y)')[0]
+	cases.push({
+		label: 'inline/linkBalanced',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'linkBalanced' }),
+		observed: {
+			behavior:
+				balancedLink?.element === 'link' && balancedLink.href === 'x)y' ? 'parsedLink' : 'other',
+			element: balancedLink?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const imageNode = parseInline('![alt](x.png)')[0]
+	cases.push({
+		label: 'inline/imageWithDest',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'imageWithDest' }),
+		observed: {
+			behavior: imageNode?.element === 'image' ? 'parsedImage' : 'other',
+			element: imageNode?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const missingDest = parseInline('before ![alt] after')[0]
+	cases.push({
+		label: 'inline/imageNoDest',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'imageNoDest' }),
+		observed: {
+			behavior:
+				missingDest?.element === 'text' && missingDest.value === 'before ![alt] after'
+					? 'literalText'
+					: 'other',
+			element: missingDest?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const internalBreak = parseMarkdown('a  \nb').children[0]
+	const secondInline =
+		internalBreak?.element === 'paragraph' ? internalBreak.children[1] : undefined
+	cases.push({
+		label: 'inline/hardBreakInternal',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'hardBreakInternal' }),
+		observed: {
+			behavior: secondInline?.element === 'break' ? 'emittedBreak' : 'other',
+			element: secondInline?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	const trailingSpaces = parseMarkdown('line  ').children[0]
+	const trailingInline =
+		trailingSpaces?.element === 'paragraph' ? trailingSpaces.children[0] : undefined
+	cases.push({
+		label: 'inline/hardBreakAtEnd',
+		subject: buildMarkdownSubject({ area: 'inline', condition: 'hardBreakAtEnd' }),
+		observed: {
+			behavior:
+				trailingSpaces?.element === 'paragraph' &&
+				trailingSpaces.children.length === 1 &&
+				trailingInline?.element === 'text'
+					? 'omittedBreak'
+					: 'other',
+			element: trailingInline?.element ?? 'clear',
+			to: 'na',
+		},
+	})
+
+	// Escaping and HTML sanitization cases
+	cases.push({
+		label: 'escaping/escapablePunctuation',
+		subject: buildMarkdownSubject({ area: 'escaping', condition: 'escapablePunctuation' }),
+		observed: {
+			behavior: unescapeText('a\\*b') === 'a*b' ? 'unescapedLiteral' : 'other',
+			element: 'text',
+			to: 'na',
+		},
+	})
+
+	cases.push({
+		label: 'escaping/nonEscapableChar',
+		subject: buildMarkdownSubject({ area: 'escaping', condition: 'nonEscapableChar' }),
+		observed: {
+			behavior: unescapeText('a\\zb') === 'a\\zb' ? 'keptBackslash' : 'other',
+			element: 'text',
+			to: 'na',
+		},
+	})
+
+	cases.push({
+		label: 'escaping/trailingBackslash',
+		subject: buildMarkdownSubject({ area: 'escaping', condition: 'trailingBackslash' }),
+		observed: {
+			behavior: unescapeText('a\\') === 'a\\' ? 'keptBackslash' : 'other',
+			element: 'text',
+			to: 'na',
+		},
+	})
+
+	const safeLinkHtml = renderMarkdownHTML(parseMarkdown('[click](javascript:alert(1))'))
+	cases.push({
+		label: 'escaping/xssLinkScheme',
+		subject: buildMarkdownSubject({ area: 'escaping', condition: 'xssLinkScheme', flag: true }),
+		observed: {
+			behavior: !safeLinkHtml.includes('javascript:') ? 'sanitizedHref' : 'unsafe',
+			element: 'html',
+			to: 'na',
+		},
+	})
+
+	const escapedHtml = renderMarkdownHTML(parseMarkdown('<script>x</script>'))
+	cases.push({
+		label: 'escaping/xssRawScript',
+		subject: buildMarkdownSubject({ area: 'escaping', condition: 'xssRawScript', flag: false }),
+		observed: {
+			behavior: escapedHtml.includes('&lt;script&gt;') ? 'escapedHtml' : 'unsafe',
+			element: 'html',
+			to: 'na',
+		},
+	})
+
+	// Iterator empty construction rule + transitions
+	const emptyIterator = new MarkdownLineIterator(splitLines('').slice(0, 0).keys())
+	cases.push({
+		label: 'iterator/emptyInput',
+		subject: buildMarkdownSubject({ area: 'iterator', condition: 'emptyInput' }),
+		observed: {
+			behavior: emptyIterator.value === undefined ? 'startsExhausted' : 'other',
+			element: 'iterator',
+			to: 'na',
+		},
+	})
+
+	const peekPrimed = new MarkdownLineIterator([0, 1].values())
+	const peekedVal = peekPrimed.value
+	cases.push({
+		label: 'iterator/primed/peek',
+		subject: buildMarkdownSubject({
+			area: 'iterator',
+			condition: 'transition',
+			from: 'primed',
+			event: 'peek',
+			hasNext: true,
+		}),
+		observed: {
+			behavior: peekedVal === 0 && peekPrimed.value === 0 ? 'yieldsLookahead' : 'other',
+			element: 'na',
+			to: peekPrimed.value === undefined ? 'exhausted' : 'primed',
+		},
+	})
+
+	const advancePrimed = new MarkdownLineIterator([0, 1].values())
+	const firstRead = advancePrimed.next()
+	cases.push({
+		label: 'iterator/primed/consume/hasNext-true',
+		subject: buildMarkdownSubject({
+			area: 'iterator',
+			condition: 'transition',
+			from: 'primed',
+			event: 'consume',
+			hasNext: true,
+		}),
+		observed: {
+			behavior: !firstRead.done && advancePrimed.value === 1 ? 'advancesLookahead' : 'other',
+			element: 'na',
+			to: advancePrimed.value === undefined ? 'exhausted' : 'primed',
+		},
+	})
+
+	const exhaustPrimed = new MarkdownLineIterator([0].values())
+	const lastRead = exhaustPrimed.next()
+	cases.push({
+		label: 'iterator/primed/consume/hasNext-false',
+		subject: buildMarkdownSubject({
+			area: 'iterator',
+			condition: 'transition',
+			from: 'primed',
+			event: 'consume',
+			hasNext: false,
+		}),
+		observed: {
+			behavior: !lastRead.done && exhaustPrimed.value === undefined ? 'becomesDone' : 'other',
+			element: 'na',
+			to: exhaustPrimed.value === undefined ? 'exhausted' : 'primed',
+		},
+	})
+
+	const peekExhausted = new MarkdownLineIterator([].values())
+	cases.push({
+		label: 'iterator/exhausted/peek',
+		subject: buildMarkdownSubject({
+			area: 'iterator',
+			condition: 'transition',
+			from: 'exhausted',
+			event: 'peek',
+			hasNext: false,
+		}),
+		observed: {
+			behavior: peekExhausted.value === undefined ? 'readsUndefined' : 'other',
+			element: 'na',
+			to: peekExhausted.value === undefined ? 'exhausted' : 'primed',
+		},
+	})
+
+	const consumeExhausted = new MarkdownLineIterator([].values())
+	const doneRead = consumeExhausted.next()
+	cases.push({
+		label: 'iterator/exhausted/consume',
+		subject: buildMarkdownSubject({
+			area: 'iterator',
+			condition: 'transition',
+			from: 'exhausted',
+			event: 'consume',
+			hasNext: false,
+		}),
+		observed: {
+			behavior: doneRead.done && consumeExhausted.value === undefined ? 'staysDone' : 'other',
+			element: 'na',
+			to: consumeExhausted.value === undefined ? 'exhausted' : 'primed',
+		},
+	})
+
+	return cases
+}
+
+/** Builds a fresh {@link MarkdownIteratorContext} seeded for one statechart scenario. */
+export function buildMarkdownIteratorContext(
+	scenario: StateScenario<MarkdownIteratorState, MarkdownIteratorEvent, MarkdownIteratorContext>,
+): MarkdownIteratorContext {
+	const items =
+		scenario.transition.from === 'exhausted'
+			? []
+			: scenario.transition.to === 'exhausted'
+				? [0]
+				: [0, 1]
+	return {
+		iterator: new MarkdownLineIterator(items.values()),
+		peeked: undefined,
+		consumed: undefined,
+	}
+}
+
+function arrangeIterator(context: MarkdownIteratorContext, state: MarkdownIteratorState): void {
+	if (state === 'primed' && context.iterator.value === undefined) {
+		throw new Error('Expected primed iterator lookahead')
+	}
+	if (state === 'exhausted' && context.iterator.value !== undefined) {
+		throw new Error('Expected exhausted iterator lookahead to be undefined')
+	}
+}
+
+function actIterator(context: MarkdownIteratorContext, event: MarkdownIteratorEvent): void {
+	if (event === 'peek') {
+		context.peeked = context.iterator.value
+		return
+	}
+	context.consumed = context.iterator.next()
+}
+
+function assertIteratorState(context: MarkdownIteratorContext, state: MarkdownIteratorState): void {
+	const actual: MarkdownIteratorState =
+		context.iterator.value === undefined ? 'exhausted' : 'primed'
+	if (actual !== state) {
+		throw new Error(`Expected iterator state ${state}, observed ${actual}`)
+	}
+}
+
+/** Enumerates the five state-transition scenarios proving {@link MarkdownLineIterator}. */
+export const MARKDOWN_ITERATOR_SCENARIOS: ReadonlyArray<
+	StateScenario<MarkdownIteratorState, MarkdownIteratorEvent, MarkdownIteratorContext>
+> = Object.freeze([
+	{
+		transition: { name: 'primed-peek', from: 'primed', event: 'peek', to: 'primed' },
+		arrange: arrangeIterator,
+		act: actIterator,
+		assert: assertIteratorState,
+	},
+	{
+		transition: {
+			name: 'primed-consume-hasNext-true',
+			from: 'primed',
+			event: 'consume',
+			to: 'primed',
+		},
+		arrange: arrangeIterator,
+		act: actIterator,
+		assert: assertIteratorState,
+	},
+	{
+		transition: {
+			name: 'primed-consume-hasNext-false',
+			from: 'primed',
+			event: 'consume',
+			to: 'exhausted',
+		},
+		arrange: arrangeIterator,
+		act: actIterator,
+		assert: assertIteratorState,
+	},
+	{
+		transition: { name: 'exhausted-peek', from: 'exhausted', event: 'peek', to: 'exhausted' },
+		arrange: arrangeIterator,
+		act: actIterator,
+		assert: assertIteratorState,
+	},
+	{
+		transition: {
+			name: 'exhausted-consume',
+			from: 'exhausted',
+			event: 'consume',
+			to: 'exhausted',
+		},
+		arrange: arrangeIterator,
+		act: actIterator,
+		assert: assertIteratorState,
+	},
+])

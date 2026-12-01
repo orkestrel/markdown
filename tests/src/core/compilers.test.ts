@@ -72,13 +72,13 @@ describe('renderMarkdownHTML — structure', () => {
 })
 
 describe('renderMarkdownHTML — escaping & sanitization (no XSS)', () => {
-	it('HTML-escapes < > & in text while leaving quotes and apostrophes literal', () => {
+	it('escapes < > & in HTML text while leaving quotes and apostrophes literal', () => {
 		expect(renderMarkdownHTML(parseMarkdown(`a <script>alert("x" & 'y')</script> tag`))).toBe(
 			`<p>a &lt;script&gt;alert("x" &amp; 'y')&lt;/script&gt; tag</p>`,
 		)
 	})
 
-	it('HTML-escapes the body of a code block and inline code', () => {
+	it('escapes HTML inside code blocks and inline code', () => {
 		expect(renderMarkdownHTML(parseMarkdown('```\n<b>&</b>\n```'))).toContain(
 			'&lt;b&gt;&amp;&lt;/b&gt;',
 		)
@@ -243,7 +243,7 @@ describe('renderMarkdownHTML — MAX_DEPTH recursion cap + degrade arms', () => 
 		expect(html).not.toContain('onmouseover')
 	})
 
-	it('does not throw rendering a deeply nested parsed emphasis/link chain', () => {
+	it('renders a deeply nested parsed emphasis and link chain without throwing', () => {
 		expect(() => renderMarkdownHTML(firstBlock(buildDeepEmphasisInput(10_000)))).not.toThrow()
 	})
 })

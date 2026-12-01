@@ -181,7 +181,7 @@ describe('Markdown — find', () => {
 		expect(markdown.find(isHeadingNode)).toBeUndefined()
 	})
 
-	it('the root document itself is visitable', () => {
+	it('visits the root document itself', () => {
 		const markdown = new Markdown('plain paragraph')
 		expect(markdown.find(isMarkdownDocument)).toBe(markdown.document)
 	})
@@ -211,7 +211,7 @@ describe('Markdown — filter', () => {
 })
 
 describe('Markdown — map', () => {
-	it('an identity rewrite returns a NEW Markdown instance reusing the document tree', () => {
+	it('returns a new Markdown instance reusing the document tree for an identity rewrite', () => {
 		const markdown = new Markdown('# Title\n\npara')
 		const rewritten = markdown.map((node) => node)
 		expect(rewritten).not.toBe(markdown)
@@ -325,7 +325,7 @@ describe('Markdown — map provenance', () => {
 		expect(swapped.span(headingText)).toEqual({ start: 2, end: 7 })
 	})
 
-	it('does not cross an input identity into its separate output derivation', () => {
+	it('isolates an input identity from its separate output derivation', () => {
 		const markdown = new Markdown('a\n\nb\n\nc')
 		const [first, second, third] = markdown.document.children
 		if (
@@ -358,7 +358,7 @@ describe('Markdown — map provenance', () => {
 })
 
 describe('Markdown — reduce', () => {
-	it('the node count matches the walk() spread length', () => {
+	it('matches the walk() spread length for node count', () => {
 		const markdown = new Markdown('# Title\n\npara with **bold** text')
 		const count = markdown.reduce((accumulator) => accumulator + 1, 0)
 		expect(count).toBe([...markdown.walk()].length)
@@ -375,7 +375,7 @@ describe('Markdown — reduce', () => {
 })
 
 describe('Markdown — fold', () => {
-	it('a 15-key handler table reconstructs a total node count matching reduce', () => {
+	it('reconstructs a total node count matching reduce from a 15-key handler table', () => {
 		const markdown = new Markdown(
 			'# Title\n\npara with **bold** text, [a link](x), and ![an image](x.png).  \nNext.',
 		)
@@ -384,7 +384,7 @@ describe('Markdown — fold', () => {
 		expect(folded).toBe(reduced)
 	})
 
-	it('a table handler receives folded cells as a flat readonly array (header then row cells, in walk order)', () => {
+	it('passes folded table cells as a flat readonly array in walk order', () => {
 		const markdown = new Markdown('| a | b |\n| - | - |\n| 1 | 2 |')
 		expect(markdown.fold(cellHandlers)).toBe('a,b,1,2')
 	})
@@ -394,7 +394,7 @@ describe('Markdown — fold', () => {
 		expect(markdown.fold(htmlLikeHandlers)).toBe('<h1>Hi</h1>')
 	})
 
-	it('does not throw over a ~70-deep valid blockquote chain, and the MAX_DEPTH cap hands the innermost handler empty children', () => {
+	it('survives a ~70-deep valid blockquote chain and passes empty children at MAX_DEPTH', () => {
 		const markdown = new Markdown(buildDeepQuoteInput(70, 'leaf'))
 		const seenEmptyChildren: boolean[] = []
 		const cappedHandlers = createCappedHandlers(seenEmptyChildren)
@@ -411,13 +411,7 @@ describe('Markdown — stream', () => {
 
 	it('yields exactly the document children, in order, via a reader loop', async () => {
 		const markdown = new Markdown('# Title\n\npara\n\n---')
-		const reader = markdown.stream().getReader()
-		const blocks: BlockNode[] = []
-		for (;;) {
-			const result = await reader.read()
-			if (result.done) break
-			blocks.push(result.value)
-		}
+		const blocks = [...(await collectStream(markdown.stream()))]
 		expect(blocks).toEqual(markdown.document.children)
 	})
 
@@ -455,7 +449,7 @@ describe('Markdown — stream', () => {
 		expect(replay).toHaveLength(3)
 	})
 
-	it('cancel() mid-stream resolves and further reads report done', async () => {
+	it('resolves cancel() mid-stream and reports done on further reads', async () => {
 		const markdown = new Markdown('# a\n\n# b\n\n# c')
 		const reader = markdown.stream().getReader()
 		await reader.read()
@@ -463,7 +457,7 @@ describe('Markdown — stream', () => {
 		await expect(reader.read()).resolves.toEqual({ done: true, value: undefined })
 	})
 
-	it('each call returns a distinct, fully replayable stream', async () => {
+	it('returns a distinct, fully replayable stream per call', async () => {
 		const markdown = new Markdown('# Title\n\npara\n\n---')
 		const first = await collectStream(markdown.stream())
 		const second = await collectStream(markdown.stream())
@@ -485,19 +479,13 @@ describe('Markdown — stream', () => {
 				controller.enqueue(block.element)
 			},
 		})
-		const reader = markdown.stream().pipeThrough(toElementName).getReader()
-		const names: string[] = []
-		for (;;) {
-			const result = await reader.read()
-			if (result.done) break
-			names.push(result.value)
-		}
+		const names = [...(await collectStream(markdown.stream().pipeThrough(toElementName)))]
 		expect(names).toEqual(['heading', 'paragraph', 'thematicBreak'])
 	})
 })
 
 describe('Markdown — walk', () => {
-	it('the first yielded element is the document root itself', () => {
+	it('yields the document root first', () => {
 		const markdown = new Markdown('# Title')
 		const [first] = [...markdown.walk()]
 		expect(first).toBe(markdown.document)
@@ -514,7 +502,7 @@ describe('Markdown — walk', () => {
 		])
 	})
 
-	it('works with for…of', () => {
+	it('supports iteration with for…of', () => {
 		const markdown = new Markdown('# Title')
 		const elements: string[] = []
 		for (const node of markdown.walk()) elements.push(node.element)
@@ -529,7 +517,7 @@ describe('Markdown — walk', () => {
 		expect(first.value).toBe(markdown.document)
 	})
 
-	it('an early break terminates cleanly without throwing', () => {
+	it('terminates cleanly without throwing on an early break', () => {
 		const markdown = new Markdown('# Title\n\npara\n\n---')
 		const collected: MarkdownNode[] = []
 		expect(() => {
@@ -543,26 +531,26 @@ describe('Markdown — walk', () => {
 })
 
 describe('Markdown — async iteration', () => {
-	it('for await…of collects the exact same sequence as sync walk()', async () => {
+	it('collects the exact same sequence with for await…of as sync walk()', async () => {
 		const markdown = new Markdown('# Title\n\npara with **bold** text and [a link](x)')
 		const collected: MarkdownNode[] = []
 		for await (const node of markdown.walk()) collected.push(node)
 		expect(collected).toEqual([...markdown.walk()])
 	})
 
-	it('works inside an async pipeline — an async helper counting nodes returns the right count', async () => {
+	it('operates inside an async pipeline when counting nodes', async () => {
 		const markdown = new Markdown('# Title\n\npara')
 		expect(await countNodes(markdown.walk())).toBe([...markdown.walk()].length)
 	})
 
-	it('for await…of over stream() yields the top-level blocks (native ReadableStream async iteration)', async () => {
+	it('yields top-level blocks with for await…of over stream()', async () => {
 		const markdown = new Markdown('# Title\n\npara\n\n---')
 		const blocks: string[] = []
 		for await (const block of markdown.stream()) blocks.push(block.element)
 		expect(blocks).toEqual(['heading', 'paragraph', 'thematicBreak'])
 	})
 
-	it('an early break from for await…of does not throw and terminates cleanly', async () => {
+	it('terminates cleanly without throwing on an early break from for await…of', async () => {
 		const markdown = new Markdown('# Title\n\npara\n\n---')
 		const collected: MarkdownNode[] = []
 		await expect(collectThroughHeading(markdown.walk(), collected)).resolves.toBeUndefined()
@@ -591,12 +579,12 @@ describe('Markdown — adversarial (deep input)', () => {
 		expect(() => markdown.reduce((accumulator) => accumulator + 1, 0)).not.toThrow()
 	})
 
-	it('an identity map over a pathologically deep document does not throw', () => {
+	it('runs an identity map over a pathologically deep document without throwing', () => {
 		const markdown = new Markdown(buildDeepQuoteInput(10_000))
 		expect(() => markdown.map((node) => node)).not.toThrow()
 	})
 
-	it('an identity map over an ADOPTED 10,000-deep blockquote-chain document does not throw', () => {
+	it('runs an identity map over an adopted 10,000-deep blockquote-chain document without throwing', () => {
 		// Built directly as an AST (not through parseMarkdown, which caps depth during
 		// parsing) and adopted as-is, so map/rewriteMarkdownDocument sees the FULL depth.
 		const leaf: ParagraphNode = {
