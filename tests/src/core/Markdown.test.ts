@@ -480,7 +480,7 @@ describe('Markdown — stream', () => {
 			},
 		})
 		const names = [...(await collectStream(markdown.stream().pipeThrough(toElementName)))]
-		expect(names).toEqual(['heading', 'paragraph', 'thematicBreak'])
+		expect(names).toEqual(['heading', 'paragraph', 'rule'])
 	})
 })
 
@@ -547,7 +547,7 @@ describe('Markdown — async iteration', () => {
 		const markdown = new Markdown('# Title\n\npara\n\n---')
 		const blocks: string[] = []
 		for await (const block of markdown.stream()) blocks.push(block.element)
-		expect(blocks).toEqual(['heading', 'paragraph', 'thematicBreak'])
+		expect(blocks).toEqual(['heading', 'paragraph', 'rule'])
 	})
 
 	it('terminates cleanly without throwing on an early break from for await…of', async () => {

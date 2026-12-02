@@ -194,7 +194,7 @@ export interface MarkdownSpan {
  * - strictly inside the run, `p` projects to `start + (p - offset)`;
  * - at the run's derived end, `p` projects to `end`, so the boundary claims the run's
  *   whole original region instead of the prefix an affine step would reach — which is
- *   how the one-unit `\r\n` separator run above reports its two-unit region;
+ *   how the preceding one-unit `\r\n` separator run reports its two-unit region;
  * - a zero-width `p` that coincides with a later segment's `offset` resolves through the
  *   last segment whose `offset` equals `p`, skipping every earlier segment at that
  *   position whatever its extent, so a discontinuous abutment reports that final run's
@@ -269,7 +269,7 @@ export interface EmphasisNode {
  * `<code>` element.
  */
 export interface CodeSpanNode {
-	readonly element: 'codeSpan'
+	readonly element: 'code'
 	/** Holds the verbatim code text (no inner markdown; HTML-escaped at render). */
 	readonly value: string
 }
@@ -337,7 +337,7 @@ export interface ParagraphNode {
 
 /** Represents one item of a {@link ListNode} — `children` the block content of the item (typically one paragraph, plus any nested list). */
 export interface ListItemNode {
-	readonly element: 'listItem'
+	readonly element: 'entry'
 	/** Holds the block content of the list item (its text as a paragraph, plus any nested list). */
 	readonly children: readonly BlockNode[]
 }
@@ -386,7 +386,7 @@ export interface TableNode {
  * none was given.
  */
 export interface CodeBlockNode {
-	readonly element: 'codeBlock'
+	readonly element: 'fence'
 	/** Holds the info-string language tag (first word after the opening fence), if any. */
 	readonly lang?: string
 	/** Holds the verbatim code content (no inner markdown; HTML-escaped at render). */
@@ -402,7 +402,7 @@ export interface BlockquoteNode {
 
 /** Represents a thematic break — a horizontal rule (`---` / `***` / `___` on its own line). */
 export interface ThematicBreakNode {
-	readonly element: 'thematicBreak'
+	readonly element: 'rule'
 }
 
 /** Represents a node that can appear at the block level of a document (or inside a list item / blockquote). */
@@ -459,7 +459,7 @@ export interface MarkdownCell {
  * need, and the ancestor that knows the context takes the one it wants.
  *
  * - `blocks` / `inlines` — the block and inline views. They are exclusive by
- *   construction: as soon as a node contributes a block, the inline runs around it
+ *   construction: when a node contributes a block, the inline runs around it
  *   are wrapped into paragraphs, so `blocks` being non-empty means `inlines` is
  *   empty and no interleaving is ever lost.
  * - `text` — the raw, uncollapsed, unescaped subtree text a code span and a
@@ -502,15 +502,15 @@ export interface MarkdownHandlerMap<T> {
 	/** Folds a {@link ParagraphNode} from its already-folded inline children. */
 	readonly paragraph: MarkdownHandler<ParagraphNode, T>
 	/** Folds a {@link ThematicBreakNode} (leaf — always called with an empty children list). */
-	readonly thematicBreak: MarkdownHandler<ThematicBreakNode, T>
+	readonly rule: MarkdownHandler<ThematicBreakNode, T>
 	/** Folds a {@link BlockquoteNode} from its already-folded block children. */
 	readonly blockquote: MarkdownHandler<BlockquoteNode, T>
 	/** Folds a {@link CodeBlockNode} (leaf — always called with an empty children list). */
-	readonly codeBlock: MarkdownHandler<CodeBlockNode, T>
+	readonly fence: MarkdownHandler<CodeBlockNode, T>
 	/** Folds a {@link ListNode} from its already-folded item children. */
 	readonly list: MarkdownHandler<ListNode, T>
 	/** Folds a {@link ListItemNode} from its already-folded block children. */
-	readonly listItem: MarkdownHandler<ListItemNode, T>
+	readonly entry: MarkdownHandler<ListItemNode, T>
 	/**
 	 * Folds a {@link TableNode} from its cells' already-folded inline nodes, flattened
 	 * to one folded `T` per inline node — header cells first (column order), then body
@@ -524,7 +524,7 @@ export interface MarkdownHandlerMap<T> {
 	/** Folds an {@link EmphasisNode} from its already-folded inline children. */
 	readonly emphasis: MarkdownHandler<EmphasisNode, T>
 	/** Folds a {@link CodeSpanNode} (leaf — always called with an empty children list). */
-	readonly codeSpan: MarkdownHandler<CodeSpanNode, T>
+	readonly code: MarkdownHandler<CodeSpanNode, T>
 	/** Folds a {@link LineBreakNode} (leaf — always called with an empty children list). */
 	readonly break: MarkdownHandler<LineBreakNode, T>
 	/** Folds a {@link LinkNode} from its already-folded inline children. */

@@ -57,7 +57,7 @@ describe('renderMarkdownHTML — structure', () => {
 		const html = renderMarkdownHTML({
 			element: 'document',
 			children: [
-				{ element: 'thematicBreak' },
+				{ element: 'rule' },
 				{ element: 'paragraph', children: [{ element: 'text', value: 'x' }] },
 			],
 		})

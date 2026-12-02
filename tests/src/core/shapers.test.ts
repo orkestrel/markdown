@@ -35,7 +35,7 @@ describe('textRunShape', () => {
 	})
 
 	it('is: rejects wrong element, missing field, wrong type, extra key', () => {
-		expect(contract.is({ element: 'codeSpan', value: 'hi' })).toBe(false)
+		expect(contract.is({ element: 'code', value: 'hi' })).toBe(false)
 		expect(contract.is({ element: 'text' })).toBe(false)
 		expect(contract.is({ element: 'text', value: 1 })).toBe(false)
 		expect(contract.is({ element: 'text', value: 'hi', extra: true })).toBe(false)
@@ -83,21 +83,21 @@ describe('codeSpanShape', () => {
 	const contract = createContract(codeSpanShape)
 
 	it('is: accepts a valid CodeSpanNode', () => {
-		expect(contract.is({ element: 'codeSpan', value: 'const x = 1' })).toBe(true)
+		expect(contract.is({ element: 'code', value: 'const x = 1' })).toBe(true)
 	})
 
 	it('is: rejects wrong element, missing field, wrong type, extra key', () => {
 		expect(contract.is({ element: 'text', value: 'x' })).toBe(false)
-		expect(contract.is({ element: 'codeSpan' })).toBe(false)
-		expect(contract.is({ element: 'codeSpan', value: 42 })).toBe(false)
-		expect(contract.is({ element: 'codeSpan', value: 'x', lang: 'ts' })).toBe(false)
+		expect(contract.is({ element: 'code' })).toBe(false)
+		expect(contract.is({ element: 'code', value: 42 })).toBe(false)
+		expect(contract.is({ element: 'code', value: 'x', lang: 'ts' })).toBe(false)
 	})
 
 	it('exposes a closed object schema with element literal and required value', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element', 'value'])
 		expect(contract.schema.additionalProperties).toBe(false)
-		expect(contract.schema.properties?.element?.enum).toEqual(['codeSpan'])
+		expect(contract.schema.properties?.element?.enum).toEqual(['code'])
 	})
 
 	it('generates deterministic values accepted by the guard', () => {
@@ -109,11 +109,11 @@ describe('codeSpanShape', () => {
 	})
 
 	it('parses valid values to structurally-equal rebuilt copies and rejects garbage', () => {
-		const input = { element: 'codeSpan', value: 'x' }
+		const input = { element: 'code', value: 'x' }
 
 		expect(contract.parse(input)).toEqual(input)
 		expect(contract.parse(input)).not.toBe(input)
-		expect(contract.parse({ element: 'codeSpan' })).toBeUndefined()
+		expect(contract.parse({ element: 'code' })).toBeUndefined()
 		expect(contract.parse('nope')).toBeUndefined()
 	})
 
@@ -127,16 +127,16 @@ describe('codeBlockShape', () => {
 	const contract = createContract(codeBlockShape)
 
 	it('is: accepts with and without optional lang', () => {
-		expect(contract.is({ element: 'codeBlock', code: 'x' })).toBe(true)
-		expect(contract.is({ element: 'codeBlock', code: 'x', lang: 'ts' })).toBe(true)
+		expect(contract.is({ element: 'fence', code: 'x' })).toBe(true)
+		expect(contract.is({ element: 'fence', code: 'x', lang: 'ts' })).toBe(true)
 	})
 
 	it('is: rejects wrong element, missing required field, wrong type, extra key', () => {
 		expect(contract.is({ element: 'text', code: 'x' })).toBe(false)
-		expect(contract.is({ element: 'codeBlock' })).toBe(false)
-		expect(contract.is({ element: 'codeBlock', code: 1 })).toBe(false)
-		expect(contract.is({ element: 'codeBlock', code: 'x', lang: 5 })).toBe(false)
-		expect(contract.is({ element: 'codeBlock', code: 'x', extra: true })).toBe(false)
+		expect(contract.is({ element: 'fence' })).toBe(false)
+		expect(contract.is({ element: 'fence', code: 1 })).toBe(false)
+		expect(contract.is({ element: 'fence', code: 'x', lang: 5 })).toBe(false)
+		expect(contract.is({ element: 'fence', code: 'x', extra: true })).toBe(false)
 	})
 
 	it('requires code while keeping lang optional in its schema', () => {
@@ -155,13 +155,13 @@ describe('codeBlockShape', () => {
 	})
 
 	it('parses valid values with and without lang and rejects garbage', () => {
-		const withoutLang = { element: 'codeBlock', code: 'x' }
-		const withLang = { element: 'codeBlock', code: 'x', lang: 'ts' }
+		const withoutLang = { element: 'fence', code: 'x' }
+		const withLang = { element: 'fence', code: 'x', lang: 'ts' }
 
 		expect(contract.parse(withoutLang)).toEqual(withoutLang)
 		expect(contract.parse(withLang)).toEqual(withLang)
 		expect(contract.parse(withLang)).not.toBe(withLang)
-		expect(contract.parse({ element: 'codeBlock' })).toBeUndefined()
+		expect(contract.parse({ element: 'fence' })).toBeUndefined()
 	})
 
 	it('matches CodeBlockNode both ways in Infer<typeof codeBlockShape>', () => {
@@ -216,20 +216,20 @@ describe('thematicBreakShape', () => {
 	const contract = createContract(thematicBreakShape)
 
 	it('is: accepts a valid ThematicBreakNode', () => {
-		expect(contract.is({ element: 'thematicBreak' })).toBe(true)
+		expect(contract.is({ element: 'rule' })).toBe(true)
 	})
 
 	it('is: rejects wrong element, wrong type, extra key', () => {
 		expect(contract.is({ element: 'text' })).toBe(false)
-		expect(contract.is('thematicBreak')).toBe(false)
-		expect(contract.is({ element: 'thematicBreak', extra: true })).toBe(false)
+		expect(contract.is('rule')).toBe(false)
+		expect(contract.is({ element: 'rule', extra: true })).toBe(false)
 	})
 
 	it('exposes a closed object schema requiring only the element literal', () => {
 		expect(contract.schema.type).toBe('object')
 		expect(contract.schema.required).toEqual(['element'])
 		expect(contract.schema.additionalProperties).toBe(false)
-		expect(contract.schema.properties?.element?.enum).toEqual(['thematicBreak'])
+		expect(contract.schema.properties?.element?.enum).toEqual(['rule'])
 	})
 
 	it('generates deterministic values accepted by the guard', () => {
@@ -238,11 +238,11 @@ describe('thematicBreakShape', () => {
 
 		expect(contract.is(a)).toBe(true)
 		expect(a).toEqual(b)
-		expect(a).toEqual({ element: 'thematicBreak' })
+		expect(a).toEqual({ element: 'rule' })
 	})
 
 	it('parses valid values to structurally-equal rebuilt copies and rejects garbage', () => {
-		const input = { element: 'thematicBreak' }
+		const input = { element: 'rule' }
 
 		expect(contract.parse(input)).toEqual(input)
 		expect(contract.parse(input)).not.toBe(input)

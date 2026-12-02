@@ -4,8 +4,8 @@ import { markdownToHTML } from './helpers.js'
 
 // The class-driving half of the outbound direction. `helpers.ts` owns the pure
 // {@link markdownToHTML} projection, which imports no implementation class and stays a
-// leaf; the sanitize-and-serialize pipeline below constructs `@orkestrel/html`'s `HTML`
-// class, so it sits above the leaves and consumes them.
+// leaf; the following sanitize-and-serialize pipeline constructs `@orkestrel/html`'s `HTML`
+// class, so it sits over the leaves and consumes them.
 
 /**
  * Renders a {@link MarkdownNode} to sanitized canonical HTML.

@@ -184,13 +184,13 @@ describe('from-unknown AST guards: near-miss rejection', () => {
 		expect(isBlockNode({ element: 'heading', level: '1', children: [] })).toBe(false)
 	})
 
-	it('`isBlockNode` rejects a thematicBreak with an EXTRA unknown key (recordOf exactness)', () => {
-		expect(isBlockNode({ element: 'thematicBreak', extra: true })).toBe(false)
+	it('`isBlockNode` rejects a rule with an EXTRA unknown key (recordOf exactness)', () => {
+		expect(isBlockNode({ element: 'rule', extra: true })).toBe(false)
 	})
 
-	it('`isBlockNode` accepts a codeBlock without lang (optional) but rejects one with an extra key', () => {
-		expect(isBlockNode({ element: 'codeBlock', code: 'x' })).toBe(true)
-		expect(isBlockNode({ element: 'codeBlock', code: 'x', extra: true })).toBe(false)
+	it('`isBlockNode` accepts a fence without lang (optional) but rejects one with an extra key', () => {
+		expect(isBlockNode({ element: 'fence', code: 'x' })).toBe(true)
+		expect(isBlockNode({ element: 'fence', code: 'x', extra: true })).toBe(false)
 	})
 
 	it('`isMarkdownDocument` rejects a document missing children', () => {

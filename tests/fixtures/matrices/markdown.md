@@ -27,28 +27,28 @@ What block parsing, fenced code blocks, GFM tables, inline spans, escaping, HTML
 
 How top-level block dispatch resolves headings, thematic breaks, blockquotes, lists, and `MAX_DEPTH` degradation.
 
-| id         | area  | condition        | flag | from | event | hasNext | behavior         | element       | to  | why                                                                      | state | today |
-| ---------- | ----- | ---------------- | ---- | ---- | ----- | ------- | ---------------- | ------------- | --- | ------------------------------------------------------------------------ | ----- | ----- |
-| markdown-1 | block | atxHeading1To6   |      |      |       |         | headingBlock     | heading       | na  | ATX headings with one to six hashes and a space emit a heading block.    | holds |       |
-| markdown-2 | block | sevenHashes      |      |      |       |         | degradesPara     | paragraph     | na  | Seven leading hashes exceed the heading bound and parse as a paragraph.  | holds |       |
-| markdown-3 | block | hashNoSpace      |      |      |       |         | degradesPara     | paragraph     | na  | Hashes without a trailing space parse as a paragraph.                    | holds |       |
-| markdown-4 | block | thematicBreak3   |      |      |       |         | thematicBreak    | thematicBreak | na  | Three or more matching rule markers emit a thematicBreak.                | holds |       |
-| markdown-5 | block | twoDashes        |      |      |       |         | degradesPara     | paragraph     | na  | Two dashes fall short of a thematic break and parse as a paragraph.      | holds |       |
-| markdown-6 | block | blockquoteMarker |      |      |       |         | nestedBlockquote | blockquote    | na  | Leading greater-than markers group lines into a blockquote.              | holds |       |
-| markdown-7 | block | listBulletMarker |      |      |       |         | listBlock        | list          | na  | Bullet and ordered item markers open a list block.                       | holds |       |
-| markdown-8 | block | quoteAtMaxDepth  |      |      |       |         | degradesPara     | paragraph     | na  | Nesting at or past MAX_DEPTH caps recursion and degrades to a paragraph. | holds |       |
+| id         | area  | condition        | flag | from | event | hasNext | behavior         | element    | to  | why                                                                      | state | today |
+| ---------- | ----- | ---------------- | ---- | ---- | ----- | ------- | ---------------- | ---------- | --- | ------------------------------------------------------------------------ | ----- | ----- |
+| markdown-1 | block | atxHeading1To6   |      |      |       |         | headingBlock     | heading    | na  | ATX headings with one to six hashes and a space emit a heading block.    | holds |       |
+| markdown-2 | block | sevenHashes      |      |      |       |         | degradesPara     | paragraph  | na  | Seven leading hashes exceed the heading bound and parse as a paragraph.  | holds |       |
+| markdown-3 | block | hashNoSpace      |      |      |       |         | degradesPara     | paragraph  | na  | Hashes without a trailing space parse as a paragraph.                    | holds |       |
+| markdown-4 | block | thematicBreak3   |      |      |       |         | thematicBreak    | rule       | na  | Three or more matching rule markers emit a rule.                         | holds |       |
+| markdown-5 | block | twoDashes        |      |      |       |         | degradesPara     | paragraph  | na  | Two dashes fall short of a thematic break and parse as a paragraph.      | holds |       |
+| markdown-6 | block | blockquoteMarker |      |      |       |         | nestedBlockquote | blockquote | na  | Leading greater-than markers group lines into a blockquote.              | holds |       |
+| markdown-7 | block | listBulletMarker |      |      |       |         | listBlock        | list       | na  | Bullet and ordered item markers open a list block.                       | holds |       |
+| markdown-8 | block | quoteAtMaxDepth  |      |      |       |         | degradesPara     | paragraph  | na  | Nesting at or past MAX_DEPTH caps recursion and degrades to a paragraph. | holds |       |
 
 ## Fenced code blocks
 
 How backtick and tilde fences open, reject mismatched closers, and terminate.
 
-| id          | area  | condition          | flag | from | event | hasNext | behavior       | element   | to  | why                                                              | state | today |
-| ----------- | ----- | ------------------ | ---- | ---- | ----- | ------- | -------------- | --------- | --- | ---------------------------------------------------------------- | ----- | ----- |
-| markdown-9  | fence | backtickMatchClose |      |      |       |         | closedVerbatim | codeBlock | na  | Matching backtick fences capture verbatim body lines verbatim.   | holds |       |
-| markdown-10 | fence | tildeInBacktick    |      |      |       |         | staysOpen      | codeBlock | na  | A tilde run leaves a backtick fence open.                        | holds |       |
-| markdown-11 | fence | backtickInTilde    |      |      |       |         | staysOpen      | codeBlock | na  | A backtick run leaves a tilde fence open.                        | holds |       |
-| markdown-12 | fence | longerCloseRun     |      |      |       |         | closedVerbatim | codeBlock | na  | A closing fence at least as long as its opener closes the block. | holds |       |
-| markdown-13 | fence | unterminatedFence  |      |      |       |         | runsToEof      | codeBlock | na  | An unterminated fence runs through end of input verbatim.        | holds |       |
+| id          | area  | condition          | flag | from | event | hasNext | behavior       | element | to  | why                                                              | state | today |
+| ----------- | ----- | ------------------ | ---- | ---- | ----- | ------- | -------------- | ------- | --- | ---------------------------------------------------------------- | ----- | ----- |
+| markdown-9  | fence | backtickMatchClose |      |      |       |         | closedVerbatim | fence   | na  | Matching backtick fences capture verbatim body lines verbatim.   | holds |       |
+| markdown-10 | fence | tildeInBacktick    |      |      |       |         | staysOpen      | fence   | na  | A tilde run leaves a backtick fence open.                        | holds |       |
+| markdown-11 | fence | backtickInTilde    |      |      |       |         | staysOpen      | fence   | na  | A backtick run leaves a tilde fence open.                        | holds |       |
+| markdown-12 | fence | longerCloseRun     |      |      |       |         | closedVerbatim | fence   | na  | A closing fence at least as long as its opener closes the block. | holds |       |
+| markdown-13 | fence | unterminatedFence  |      |      |       |         | runsToEof      | fence   | na  | An unterminated fence runs through end of input verbatim.        | holds |       |
 
 ## GFM tables
 
@@ -69,8 +69,8 @@ How emphasis, code spans, balanced links, images, and trailing spaces resolve.
 | ----------- | ------ | ------------------ | ---- | ---- | ----- | ------- | --------------- | -------- | --- | ------------------------------------------------------------------- | ----- | ----- |
 | markdown-18 | inline | emphasisMatched    |      |      |       |         | wrappedEmphasis | emphasis | na  | Matched delimiters wrap inline content in an emphasis node.         | holds |       |
 | markdown-19 | inline | emphasisSpaceAfter |      |      |       |         | literalText     | text     | na  | A delimiter followed by whitespace remains literal text.            | holds |       |
-| markdown-20 | inline | codeSpanPadded     |      |      |       |         | trimmedOneSpace | codeSpan | na  | Code spans trim one leading and trailing padding space around text. | holds |       |
-| markdown-21 | inline | codeSpanAllSpaces  |      |      |       |         | keptWhitespace  | codeSpan | na  | All-whitespace code spans preserve spaces literally.                | holds |       |
+| markdown-20 | inline | codeSpanPadded     |      |      |       |         | trimmedOneSpace | code     | na  | Code spans trim one leading and trailing padding space around text. | holds |       |
+| markdown-21 | inline | codeSpanAllSpaces  |      |      |       |         | keptWhitespace  | code     | na  | All-whitespace code spans preserve spaces literally.                | holds |       |
 | markdown-22 | inline | linkBalanced       |      |      |       |         | parsedLink      | link     | na  | Balanced bracket labels and escaped destinations parse into a link. | holds |       |
 | markdown-23 | inline | imageWithDest      |      |      |       |         | parsedImage     | image    | na  | Exclamation brackets with a destination parse into an image.        | holds |       |
 | markdown-24 | inline | imageNoDest        |      |      |       |         | literalText     | text     | na  | Exclamation brackets without a destination remain literal text.     | holds |       |

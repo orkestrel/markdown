@@ -72,7 +72,7 @@ import {
 // entries) live in parsers.ts: a helper is a functional-core leaf, a parser is the
 // phase it names. A construct scanner calls back into its phase entry, so helpers.ts
 // and parsers.ts are mutually recursive by design. Inline scanning is index-based (no
-// backtracking regex) so it is linear-time — no ReDoS on adversarial input.
+// backtracking regex) so it is linear-time — no ReDoS on untrusted input.
 //
 // This file imports no implementation class: the class-driving renderer that composes
 // {@link markdownToHTML} with `@orkestrel/html`'s sanitizer lives in compilers.ts.
@@ -1214,7 +1214,7 @@ export function collectList(
 				const children: readonly BlockNode[] = child === undefined ? [paragraph] : [child]
 				const parsed = chain[cursor]
 				if (parsed === undefined) return child
-				const item: ListItemNode = { element: 'listItem', children }
+				const item: ListItemNode = { element: 'entry', children }
 				const parent: ListNode = {
 					element: 'list',
 					ordered: parsed.ordered,
@@ -1242,7 +1242,7 @@ export function collectList(
 		if (position < index) return index
 		const parsed = extractListItem(text[index] ?? '')
 		// A sibling item shares the list's (top) indent + ordering; anything else stops
-		// the top loop (a deeper item is a nested list, gathered as continuation below).
+		// the top loop (a deeper item is a nested list, gathered as continuation in the inner pass).
 		if (!parsed || parsed.indent > topIndent || parsed.ordered !== ordered) {
 			positions.return(undefined)
 			return index
@@ -1286,7 +1286,7 @@ export function collectList(
 		const segment = tail?.segments[tail.segments.length - 1]
 		const itemEnd = next === lines.length && end !== undefined ? end : segment?.end
 		const item: ListItemNode = {
-			element: 'listItem',
+			element: 'entry',
 			children: parseBlocks(itemLines, depth + 1, spans, itemEnd),
 		}
 		const source = joinSources(lines.slice(itemStart, next), '\n')
@@ -1356,7 +1356,7 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 				case 'blockquote':
 					for (const child of current.children) if (child !== undefined) children.push(child)
 					break
-				case 'listItem': {
+				case 'entry': {
 					const only = current.children[0]
 					if (current.children.length === 1 && only !== undefined && only.element === 'paragraph') {
 						for (const child of only.children) if (child !== undefined) children.push(child)
@@ -1387,7 +1387,7 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 									for (const child of cell) if (child !== undefined) children.push(child)
 					break
 			}
-			if (current.element === 'codeBlock' && frame.depth + 2 > MAX_DEPTH) {
+			if (current.element === 'fence' && frame.depth + 2 > MAX_DEPTH) {
 				values.push(undefined)
 				continue
 			}
@@ -1437,7 +1437,7 @@ export function projectMarkdownNode(
 			}
 		case 'paragraph':
 			return { category: 'element', name: 'p', attributes: [], children: projected }
-		case 'thematicBreak':
+		case 'rule':
 			return { category: 'element', name: 'hr', attributes: [], children: [] }
 		case 'blockquote':
 			return {
@@ -1446,7 +1446,7 @@ export function projectMarkdownNode(
 				attributes: [],
 				children: projected,
 			}
-		case 'codeBlock':
+		case 'fence':
 			return {
 				category: 'element',
 				name: 'pre',
@@ -1473,7 +1473,7 @@ export function projectMarkdownNode(
 						: [],
 				children: projected,
 			}
-		case 'listItem':
+		case 'entry':
 			return { category: 'element', name: 'li', attributes: [], children: projected }
 		case 'table': {
 			const outputs = children.values()
@@ -1567,7 +1567,7 @@ export function projectMarkdownNode(
 				attributes: [],
 				children: projected,
 			}
-		case 'codeSpan':
+		case 'code':
 			return {
 				category: 'element',
 				name: 'code',
@@ -1669,7 +1669,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			switch (current.element) {
 				case 'document':
 				case 'blockquote':
-				case 'listItem':
+				case 'entry':
 					groups.push(current.children)
 					adjacent.push(false)
 					break
@@ -1749,7 +1749,7 @@ export function renderMarkdown(node: MarkdownNode): string {
  *
  * @example
  * ```ts
- * renderMarkdownNode({ element: 'thematicBreak' }, [], '', 0) // '---'
+ * renderMarkdownNode({ element: 'rule' }, [], '', 0) // '---'
  * ```
  */
 export function renderMarkdownNode(
@@ -1759,15 +1759,15 @@ export function renderMarkdownNode(
 	emphasis: number,
 ): string {
 	switch (current.element) {
-		case 'codeBlock':
-		case 'codeSpan': {
-			const body = current.element === 'codeBlock' ? current.code : current.value
+		case 'fence':
+		case 'code': {
+			const body = current.element === 'fence' ? current.code : current.value
 			const longest = Iterator.from(body.matchAll(/`+/g)).reduce(
 				(maximum, match) => Math.max(maximum, match[0].length),
 				0,
 			)
-			const fence = '`'.repeat(Math.max(current.element === 'codeBlock' ? 3 : 1, longest + 1))
-			if (current.element === 'codeBlock') {
+			const fence = '`'.repeat(Math.max(current.element === 'fence' ? 3 : 1, longest + 1))
+			if (current.element === 'fence') {
 				const lang = current.lang === undefined ? '' : current.lang
 				return `${fence}${lang}\n${current.code}\n${fence}`
 			}
@@ -1788,7 +1788,7 @@ export function renderMarkdownNode(
 		}
 		case 'paragraph':
 			return children.join('')
-		case 'thematicBreak':
+		case 'rule':
 			return '---'
 		case 'blockquote':
 			return children
@@ -1820,7 +1820,7 @@ export function renderMarkdownNode(
 			}, current.start)
 			return items.join('\n')
 		}
-		case 'listItem':
+		case 'entry':
 			return children.join('\n\n')
 		case 'table': {
 			const outputs = children.values()
@@ -1909,10 +1909,10 @@ export function renderMarkdownNode(
  * @example
  * ```ts
  * createProjection({
- *   blocks: [{ element: 'thematicBreak' }],
+ *   blocks: [{ element: 'rule' }],
  *   inlines: [{ element: 'text', value: 'discarded' }],
  * })
- * // { blocks: [{ element: 'thematicBreak' }], inlines: [], text: '', cells: [], rows: [] }
+ * // { blocks: [{ element: 'rule' }], inlines: [], text: '', cells: [], rows: [] }
  * ```
  */
 export function createProjection(parts: Partial<MarkdownProjection> = {}): MarkdownProjection {
@@ -2027,9 +2027,9 @@ export function normalizeInlines(
  * ```ts
  * mergeProjections([
  *   createProjection({ inlines: [{ element: 'text', value: 'a' }], text: 'a' }),
- *   createProjection({ blocks: [{ element: 'thematicBreak' }] }),
+ *   createProjection({ blocks: [{ element: 'rule' }] }),
  * ]).blocks
- * // [{ element: 'paragraph', children: [...] }, { element: 'thematicBreak' }]
+ * // [{ element: 'paragraph', children: [...] }, { element: 'rule' }]
  * ```
  */
 export function mergeProjections(children: readonly MarkdownProjection[]): MarkdownProjection {
@@ -2214,7 +2214,7 @@ export function projectHTMLLeaf(
  * @example
  * ```ts
  * projectHTMLNode({ category: 'element', name: 'hr', attributes: [], children: [] }, []).blocks
- * // [{ element: 'thematicBreak' }]
+ * // [{ element: 'rule' }]
  * ```
  */
 export function projectHTMLNode(
@@ -2251,7 +2251,7 @@ export function projectHTMLNode(
 			})
 		case 'hr':
 			return createProjection({
-				blocks: [{ element: 'thematicBreak' }],
+				blocks: [{ element: 'rule' }],
 				text: '',
 			})
 		case 'br':
@@ -2288,7 +2288,7 @@ export function projectHTMLNode(
 					? body.trim()
 					: body
 			return createProjection({
-				inlines: isEmptyString(value) ? [] : [{ element: 'codeSpan', value }],
+				inlines: isEmptyString(value) ? [] : [{ element: 'code', value }],
 				text: merged.text,
 			})
 		}
@@ -2308,7 +2308,7 @@ export function projectHTMLNode(
 				return createProjection({
 					blocks: [
 						{
-							element: 'codeBlock',
+							element: 'fence',
 							...(lang === undefined ? {} : { lang }),
 							code: projected.text.replace(/\r\n?/g, '\n'),
 						},
@@ -2317,7 +2317,7 @@ export function projectHTMLNode(
 				})
 			}
 			return createProjection({
-				blocks: [{ element: 'codeBlock', code: renderText(node).replace(/\r\n?/g, '\n') }],
+				blocks: [{ element: 'fence', code: renderText(node).replace(/\r\n?/g, '\n') }],
 				text: merged.text,
 			})
 		}
@@ -2388,10 +2388,10 @@ export function projectHTMLNode(
 				const source = node.children[index]
 				const blocks = projectionToBlocks(child)
 				if (source?.category === 'element' && source.name === 'li') {
-					items.push({ element: 'listItem', children: blocks })
+					items.push({ element: 'entry', children: blocks })
 					continue
 				}
-				if (isNonEmptyArray(blocks)) items.push({ element: 'listItem', children: blocks })
+				if (isNonEmptyArray(blocks)) items.push({ element: 'entry', children: blocks })
 			}
 			if (!isNonEmptyArray(items)) return createProjection({ text: merged.text })
 			const ordered = node.name === 'ol'
@@ -2486,12 +2486,12 @@ export function projectHTMLNode(
  * **Engine.** One total handler table — {@link projectHTMLNode} for the containers,
  * {@link projectHTMLLeaf} for the leaves — folded by `@orkestrel/html`'s own `foldNode`, so
  * depth capping, cycle safety, and bottom-up ordering are inherited rather than
- * rebuilt. Total: hostile, cyclic, and pathologically deep input degrades instead of
+ * rebuilt. Total: untrusted, cyclic, and pathologically deep input degrades instead of
  * throwing.
  *
  * **Composed depth.** Both packages cap recursion at {@link MAX_DEPTH}, and html's cap is reached
  * first: a document nested past it projects to a chain bounded by that cap, with the
- * content below it truncated before markdown ever sees it. Since the projected chain
+ * deeper content truncated before markdown ever sees it. Because the projected chain
  * can be a level or two deeper than {@link MAX_DEPTH}, the serializer's own cap can
  * then truncate again — so the anchor law that follows is a law within the depth budget, and
  * beyond it only totality is promised.
@@ -2552,8 +2552,8 @@ export function htmlToMarkdown(node: HTMLNode): MarkdownDocument {
  *
  * @example
  * ```ts
- * const doc = { element: 'document', children: [{ element: 'thematicBreak' }] } as const
- * [...walkMarkdownNodes(doc)].map((node) => node.element) // ['document', 'thematicBreak']
+ * const doc = { element: 'document', children: [{ element: 'rule' }] } as const
+ * [...walkMarkdownNodes(doc)].map((node) => node.element) // ['document', 'rule']
  * ```
  */
 export function* walkMarkdownNodes(node: MarkdownNode): Generator<MarkdownNode> {
@@ -2625,7 +2625,7 @@ export function foldMarkdownTree<T>(
 					case 'heading':
 					case 'paragraph':
 					case 'blockquote':
-					case 'listItem':
+					case 'entry':
 					case 'emphasis':
 					case 'link':
 					case 'image':
@@ -2689,24 +2689,24 @@ export function foldMarkdownNode<T>(
 			return handlers.heading(node, children)
 		case 'paragraph':
 			return handlers.paragraph(node, children)
-		case 'thematicBreak':
-			return handlers.thematicBreak(node, children)
+		case 'rule':
+			return handlers.rule(node, children)
 		case 'blockquote':
 			return handlers.blockquote(node, children)
-		case 'codeBlock':
-			return handlers.codeBlock(node, children)
+		case 'fence':
+			return handlers.fence(node, children)
 		case 'list':
 			return handlers.list(node, children)
-		case 'listItem':
-			return handlers.listItem(node, children)
+		case 'entry':
+			return handlers.entry(node, children)
 		case 'table':
 			return handlers.table(node, children)
 		case 'text':
 			return handlers.text(node, children)
 		case 'emphasis':
 			return handlers.emphasis(node, children)
-		case 'codeSpan':
-			return handlers.codeSpan(node, children)
+		case 'code':
+			return handlers.code(node, children)
 		case 'break':
 			return handlers.break(node, children)
 		case 'link':
@@ -2728,7 +2728,7 @@ export function foldMarkdownNode<T>(
  * associates each rebuilt output with its input node. When `rewrite` returns a node
  * whose `element` does not fit the slot it was called for (a block slot handed a
  * non-{@link BlockNode}, an inline slot handed a non-{@link InlineNode}, a list-item
- * slot handed a non-`listItem`), the ill-fitting result is discarded and the accepted
+ * slot handed a non-`entry`), the ill-fitting result is discarded and the accepted
  * input child is reused — `rewriteMarkdownDocument` stays total and never produces a
  * structurally invalid document.
  *
@@ -2736,7 +2736,7 @@ export function foldMarkdownNode<T>(
  * {@link foldMarkdownTree} observe: at `depth >= MAX_DEPTH` the subtree is passed through
  * unchanged (by reference, not rebuilt, and `rewrite` is not invoked on it) instead of
  * recursing further, so a pathologically deep adopted document cannot exhaust the
- * call stack. {@link MarkdownInterface.map} inherits this cap since it delegates here.
+ * call stack. {@link MarkdownInterface.map} inherits this cap because it delegates here.
  *
  * @param document - The document AST to rewrite
  * @param rewrite - The bottom-up {@link MarkdownRewriteHandler}
@@ -2776,7 +2776,7 @@ export function rewriteMarkdownDocument(
 				case 'heading':
 				case 'paragraph':
 				case 'blockquote':
-				case 'listItem':
+				case 'entry':
 				case 'emphasis':
 				case 'link':
 				case 'image':
@@ -2851,7 +2851,7 @@ export function rebuildMarkdownNode(
 	switch (current.element) {
 		case 'document':
 		case 'blockquote':
-		case 'listItem': {
+		case 'entry': {
 			const pairs = Iterator.from(current.children)
 				.filter((child) => child !== undefined)
 				.map((block): readonly [BlockNode, BlockNode] => {
@@ -2886,7 +2886,7 @@ export function rebuildMarkdownNode(
 				.filter((item) => item !== undefined)
 				.map((item): readonly [ListItemNode, ListItemNode] => {
 					const child = outputs.next().value
-					return [item, child?.element === 'listItem' ? child : item]
+					return [item, child?.element === 'entry' ? child : item]
 				})
 				.toArray()
 			return pairs.some(([input, output]) => input !== output)
@@ -2946,7 +2946,7 @@ export function rebuildMarkdownCell(
  * @example
  * ```ts
  * const original: TextRun = { element: 'text', value: 'hi' }
- * acceptMarkdownNode(original, original, { element: 'thematicBreak' }) === original // true
+ * acceptMarkdownNode(original, original, { element: 'rule' }) === original // true
  * ```
  */
 export function acceptMarkdownNode(
@@ -2957,7 +2957,7 @@ export function acceptMarkdownNode(
 	switch (current.element) {
 		case 'text':
 		case 'emphasis':
-		case 'codeSpan':
+		case 'code':
 		case 'break':
 		case 'link':
 		case 'image':
@@ -2966,12 +2966,12 @@ export function acceptMarkdownNode(
 		case 'paragraph':
 		case 'list':
 		case 'table':
-		case 'codeBlock':
+		case 'fence':
 		case 'blockquote':
-		case 'thematicBreak':
+		case 'rule':
 			return isBlockNode(result) ? result : rebuilt
-		case 'listItem':
-			return result.element === 'listItem' ? result : rebuilt
+		case 'entry':
+			return result.element === 'entry' ? result : rebuilt
 	}
 	return rebuilt
 }
@@ -2993,7 +2993,7 @@ export function acceptMarkdownNode(
  * ```ts
  * flattenText({ element: 'paragraph', children: [
  *   { element: 'text', value: 'a ' },
- *   { element: 'codeSpan', value: 'b' },
+ *   { element: 'code', value: 'b' },
  * ] })
  * // 'a b'
  * ```
@@ -3006,10 +3006,10 @@ export function flattenText(node: MarkdownNode): string {
 		if (frame === undefined || frame.depth >= MAX_DEPTH) continue
 		switch (frame.node.element) {
 			case 'text':
-			case 'codeSpan':
+			case 'code':
 				parts.push(frame.node.value)
 				break
-			case 'codeBlock':
+			case 'fence':
 				parts.push(frame.node.code)
 				break
 		}
@@ -3199,7 +3199,7 @@ export function scanMarkdownInline(
 	}
 	if (character === '`') {
 		const span = scanCode(source.text, index, to)
-		if (span) return { node: { element: 'codeSpan', value: span.value }, end: span.end }
+		if (span) return { node: { element: 'code', value: span.value }, end: span.end }
 	}
 	if (character === '!' && source.text[index + 1] === '[') {
 		const link = locateLink(source.text, index + 1, to)
@@ -3307,7 +3307,7 @@ export function listChildren(node: MarkdownNode): readonly MarkdownNode[] {
 		case 'heading':
 		case 'paragraph':
 		case 'blockquote':
-		case 'listItem':
+		case 'entry':
 		case 'emphasis':
 		case 'link':
 		case 'image':

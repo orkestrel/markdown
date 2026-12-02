@@ -79,7 +79,7 @@ export function createTextContract(): ContractInterface<TextRun> {
  * import { createCodeSpanContract } from '@src/core'
  *
  * const codeSpan = createCodeSpanContract()
- * codeSpan.is({ element: 'codeSpan', value: 'const x = 1' }) // true
+ * codeSpan.is({ element: 'code', value: 'const x = 1' }) // true
  * ```
  */
 export function createCodeSpanContract(): ContractInterface<CodeSpanNode> {
@@ -115,7 +115,7 @@ export function createLineBreakContract(): ContractInterface<LineBreakNode> {
  * import { createCodeBlockContract } from '@src/core'
  *
  * const codeBlock = createCodeBlockContract()
- * codeBlock.is({ element: 'codeBlock', code: 'x' }) // true
+ * codeBlock.is({ element: 'fence', code: 'x' }) // true
  * ```
  */
 export function createCodeBlockContract(): ContractInterface<CodeBlockNode> {
@@ -134,7 +134,7 @@ export function createCodeBlockContract(): ContractInterface<CodeBlockNode> {
  * import { createThematicBreakContract } from '@src/core'
  *
  * const thematicBreak = createThematicBreakContract()
- * thematicBreak.is({ element: 'thematicBreak' }) // true
+ * thematicBreak.is({ element: 'rule' }) // true
  * ```
  */
 export function createThematicBreakContract(): ContractInterface<ThematicBreakNode> {

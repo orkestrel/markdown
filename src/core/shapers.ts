@@ -43,11 +43,11 @@ export const textRunShape = objectShape({
  * import { codeSpanShape } from '@src/core'
  *
  * const codeSpan = createContract(codeSpanShape)
- * codeSpan.is({ element: 'codeSpan', value: 'const x = 1' }) // true
+ * codeSpan.is({ element: 'code', value: 'const x = 1' }) // true
  * ```
  */
 export const codeSpanShape = objectShape({
-	element: literalShape(['codeSpan']),
+	element: literalShape(['code']),
 	value: stringShape(),
 })
 
@@ -77,12 +77,12 @@ export const lineBreakShape = objectShape({
  * import { codeBlockShape } from '@src/core'
  *
  * const codeBlock = createContract(codeBlockShape)
- * codeBlock.is({ element: 'codeBlock', code: 'x' })                    // true
- * codeBlock.is({ element: 'codeBlock', code: 'x', lang: 'ts' })        // true
+ * codeBlock.is({ element: 'fence', code: 'x' })                    // true
+ * codeBlock.is({ element: 'fence', code: 'x', lang: 'ts' })        // true
  * ```
  */
 export const codeBlockShape = objectShape({
-	element: literalShape(['codeBlock']),
+	element: literalShape(['fence']),
 	lang: optionalShape(stringShape()),
 	code: stringShape(),
 })
@@ -97,11 +97,11 @@ export const codeBlockShape = objectShape({
  * import { thematicBreakShape } from '@src/core'
  *
  * const thematicBreak = createContract(thematicBreakShape)
- * thematicBreak.is({ element: 'thematicBreak' }) // true
+ * thematicBreak.is({ element: 'rule' }) // true
  * ```
  */
 export const thematicBreakShape = objectShape({
-	element: literalShape(['thematicBreak']),
+	element: literalShape(['rule']),
 })
 
 /**

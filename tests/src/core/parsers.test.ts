@@ -310,19 +310,19 @@ describe('parseMarkdown — lists', () => {
 		const list = assertListNode(firstBlock('- parent\n  - child\n  - child2\n- sibling'))
 		expect(list.items).toHaveLength(2)
 		const nested = list.items[0]?.children.find((child) => child.element === 'list')
-		expect(assertListNode(nested ?? { element: 'thematicBreak' }).items).toHaveLength(2)
+		expect(assertListNode(nested ?? { element: 'rule' }).items).toHaveLength(2)
 	})
 
 	it('nests a three-level indented list structurally correctly', () => {
 		const list = assertListNode(firstBlock(buildDeepListInput(3, 'leaf')))
 		const level2 = assertListNode(
 			list.items[0]?.children.find((child) => child.element === 'list') ?? {
-				element: 'thematicBreak',
+				element: 'rule',
 			},
 		)
 		const level3 = assertListNode(
 			level2.items[0]?.children.find((child) => child.element === 'list') ?? {
-				element: 'thematicBreak',
+				element: 'rule',
 			},
 		)
 		expect(inlineText(assertParagraphNode(level3.items[0]?.children[0]).children)).toBe('leaf')
@@ -381,7 +381,7 @@ describe('parseMarkdown — GFM tables', () => {
 
 	it('parses inline content inside a cell', () => {
 		const table = assertTableNode(firstBlock('| api | kind |\n| - | - |\n| `parse` | function |'))
-		expect(table.rows[0]?.[0]?.[0]?.element).toBe('codeSpan')
+		expect(table.rows[0]?.[0]?.[0]?.element).toBe('code')
 	})
 
 	it('pads a short body row to the header column count', () => {
@@ -441,7 +441,7 @@ describe('parseMarkdown — fenced code blocks', () => {
 	})
 
 	it('supports a ~~~ fence too', () => {
-		expect(firstBlock('~~~\ncode\n~~~').element).toBe('codeBlock')
+		expect(firstBlock('~~~\ncode\n~~~').element).toBe('fence')
 	})
 
 	it('runs an unterminated fence to EOF, capturing all remaining lines as code', () => {
@@ -471,12 +471,12 @@ describe('parseMarkdown — fenced code blocks', () => {
 describe('parseMarkdown — thematic breaks', () => {
 	it('parses ---, ***, ___ as a thematic break', () => {
 		for (const rule of ['---', '***', '___']) {
-			expect(firstBlock(rule).element).toBe('thematicBreak')
+			expect(firstBlock(rule).element).toBe('rule')
 		}
 	})
 
 	it('parses a spaced thematic break variant (- - -)', () => {
-		expect(firstBlock('- - -').element).toBe('thematicBreak')
+		expect(firstBlock('- - -').element).toBe('rule')
 	})
 
 	it('parses a two-character run (--) as a paragraph rather than a thematic break', () => {
@@ -508,14 +508,14 @@ describe('parseMarkdown — blockquotes', () => {
 
 	it('nests a blockquote two levels deep with correct AST shape', () => {
 		const outer = assertBlockquoteNode(firstBlock('> > inner text'))
-		const inner = assertBlockquoteNode(outer.children[0] ?? { element: 'thematicBreak' })
+		const inner = assertBlockquoteNode(outer.children[0] ?? { element: 'rule' })
 		expect(inlineText(assertParagraphNode(inner.children[0]).children)).toBe('inner text')
 	})
 
 	it('nests a blockquote three levels deep with correct AST shape', () => {
 		const level1 = assertBlockquoteNode(firstBlock(buildDeepQuoteInput(3, 'deep leaf')))
-		const level2 = assertBlockquoteNode(level1.children[0] ?? { element: 'thematicBreak' })
-		const level3 = assertBlockquoteNode(level2.children[0] ?? { element: 'thematicBreak' })
+		const level2 = assertBlockquoteNode(level1.children[0] ?? { element: 'rule' })
+		const level3 = assertBlockquoteNode(level2.children[0] ?? { element: 'rule' })
 		expect(inlineText(assertParagraphNode(level3.children[0]).children)).toBe('deep leaf')
 	})
 
@@ -619,7 +619,7 @@ describe('parseInline — coalescing and mixed runs', () => {
 			'text',
 			'emphasis',
 			'text',
-			'codeSpan',
+			'code',
 			'text',
 			'link',
 		])
@@ -693,9 +693,9 @@ describe('parseMarkdown — round-trip over a self-contained composite document'
 			'list',
 			'list',
 			'table',
-			'codeBlock',
+			'fence',
 			'blockquote',
-			'thematicBreak',
+			'rule',
 		])
 	})
 
@@ -714,7 +714,7 @@ describe('parseBlocks', () => {
 		expect(blocks).toHaveLength(150_000)
 		expect(blocks.slice(0, 3)).toEqual([
 			{ element: 'paragraph', children: [{ element: 'text', value: 'paragraph' }] },
-			{ element: 'codeBlock', code: 'code' },
+			{ element: 'fence', code: 'code' },
 			{
 				element: 'blockquote',
 				children: [{ element: 'paragraph', children: [{ element: 'text', value: 'quote' }] }],
@@ -951,7 +951,7 @@ describe('parseMarkdownProvenance — original-source spans', () => {
 		].join('\n')
 		const [document, spans] = parseMarkdownProvenance(markdown)
 		expect(JSON.stringify(document)).toBe(
-			'{"element":"document","children":[{"element":"heading","level":1,"children":[{"element":"text","value":"Head"}]},{"element":"paragraph","children":[{"element":"text","value":"Plain *literal* "},{"element":"emphasis","strong":true,"children":[{"element":"text","value":"bold"}]},{"element":"text","value":" "},{"element":"codeSpan","value":"code"},{"element":"text","value":" "},{"element":"link","href":"target","children":[{"element":"text","value":"link"}]},{"element":"text","value":" "},{"element":"image","src":"image","children":[{"element":"text","value":"alt"}]},{"element":"break"},{"element":"text","value":"next"}]},{"element":"blockquote","children":[{"element":"paragraph","children":[{"element":"text","value":"quote"}]}]},{"element":"list","ordered":false,"start":1,"items":[{"element":"listItem","children":[{"element":"paragraph","children":[{"element":"text","value":"item\\ncontinuation"}]}]}]},{"element":"table","header":[[{"element":"text","value":"head"}]],"rows":[[[{"element":"text","value":"cell"}]]],"align":[null]},{"element":"codeBlock","lang":"ts","code":"code"},{"element":"thematicBreak"}]}',
+			'{"element":"document","children":[{"element":"heading","level":1,"children":[{"element":"text","value":"Head"}]},{"element":"paragraph","children":[{"element":"text","value":"Plain *literal* "},{"element":"emphasis","strong":true,"children":[{"element":"text","value":"bold"}]},{"element":"text","value":" "},{"element":"code","value":"code"},{"element":"text","value":" "},{"element":"link","href":"target","children":[{"element":"text","value":"link"}]},{"element":"text","value":" "},{"element":"image","src":"image","children":[{"element":"text","value":"alt"}]},{"element":"break"},{"element":"text","value":"next"}]},{"element":"blockquote","children":[{"element":"paragraph","children":[{"element":"text","value":"quote"}]}]},{"element":"list","ordered":false,"start":1,"items":[{"element":"entry","children":[{"element":"paragraph","children":[{"element":"text","value":"item\\ncontinuation"}]}]}]},{"element":"table","header":[[{"element":"text","value":"head"}]],"rows":[[[{"element":"text","value":"cell"}]]],"align":[null]},{"element":"fence","lang":"ts","code":"code"},{"element":"rule"}]}',
 		)
 		for (const node of walkMarkdownNodes(document)) expect(spans.has(node)).toBe(true)
 		const nodes = new Set(walkMarkdownNodes(document))

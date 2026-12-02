@@ -87,7 +87,7 @@ export function parseBlocks(
 			const closed = body.at(-1)?.[1] ?? false
 			const next = (body.at(-1)?.[0] ?? index) + 1
 			const node: BlockNode = {
-				element: 'codeBlock',
+				element: 'fence',
 				...(fence.lang === undefined ? {} : { lang: fence.lang }),
 				code: joinSources(
 					body.flatMap(([, , source]) => (source === undefined ? [] : [source])),
@@ -102,7 +102,7 @@ export function parseBlocks(
 			return next
 		}
 		if (isThematicBreak(line)) {
-			const node: BlockNode = { element: 'thematicBreak' }
+			const node: BlockNode = { element: 'rule' }
 			const source = lines[index]
 			const span =
 				source === undefined ? undefined : projectMarkdownSpan(source, 0, source.text.length)

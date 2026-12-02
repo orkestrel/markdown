@@ -740,7 +740,7 @@ describe('coalesceText', () => {
 	it('leaves adjacent text nodes separate across a non-text node', () => {
 		const nodes = coalesceText([
 			{ element: 'text', value: 'a' },
-			{ element: 'codeSpan', value: 'c' },
+			{ element: 'code', value: 'c' },
 			{ element: 'text', value: 'b' },
 		])
 		expect(nodes).toHaveLength(3)
@@ -875,7 +875,7 @@ describe('scanInline', () => {
 	it('flushes the pending text run when a real construct interrupts it', () => {
 		expect(scanInline('a`c`', 0, 4)).toEqual([
 			{ element: 'text', value: 'a' },
-			{ element: 'codeSpan', value: 'c' },
+			{ element: 'code', value: 'c' },
 		])
 	})
 
@@ -987,7 +987,7 @@ describe('collectList', () => {
 			start: 1,
 			items: [
 				{
-					element: 'listItem',
+					element: 'entry',
 					children: [
 						{
 							element: 'list',
@@ -995,7 +995,7 @@ describe('collectList', () => {
 							start: 3,
 							items: [
 								{
-									element: 'listItem',
+									element: 'entry',
 									children: [
 										{
 											element: 'paragraph',
@@ -1458,7 +1458,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 	it('round-trips inline code containing backticks', () => {
 		const document: MarkdownDocument = {
 			element: 'document',
-			children: [{ element: 'paragraph', children: [{ element: 'codeSpan', value: 'a`b' }] }],
+			children: [{ element: 'paragraph', children: [{ element: 'code', value: 'a`b' }] }],
 		}
 		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
 	})
@@ -1467,7 +1467,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		const document = parseMarkdown('` `')
 		expect(document).toEqual({
 			element: 'document',
-			children: [{ element: 'paragraph', children: [{ element: 'codeSpan', value: ' ' }] }],
+			children: [{ element: 'paragraph', children: [{ element: 'code', value: ' ' }] }],
 		})
 		const rendered = renderMarkdown(document)
 		expect(parseMarkdown(rendered)).toEqual(document)
@@ -1478,7 +1478,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		const document = parseMarkdown('`   `')
 		expect(document).toEqual({
 			element: 'document',
-			children: [{ element: 'paragraph', children: [{ element: 'codeSpan', value: '   ' }] }],
+			children: [{ element: 'paragraph', children: [{ element: 'code', value: '   ' }] }],
 		})
 		const rendered = renderMarkdown(document)
 		expect(parseMarkdown(rendered)).toEqual(document)
@@ -1579,7 +1579,7 @@ describe('walkMarkdownNodes', () => {
 		const document: MarkdownDocument = {
 			element: 'document',
 			children: [
-				{ element: 'thematicBreak' },
+				{ element: 'rule' },
 				{
 					element: 'heading',
 					level: 1,
@@ -1591,7 +1591,7 @@ describe('walkMarkdownNodes', () => {
 			],
 		}
 		const sequence = [...walkMarkdownNodes(document)].map((node) => node.element)
-		expect(sequence).toEqual(['document', 'thematicBreak', 'heading', 'text', 'emphasis', 'text'])
+		expect(sequence).toEqual(['document', 'rule', 'heading', 'text', 'emphasis', 'text'])
 	})
 
 	it('is root-inclusive (the first yielded node is the passed-in node itself)', () => {
@@ -1603,7 +1603,7 @@ describe('walkMarkdownNodes', () => {
 	it('visits table cell inline nodes header-then-rows', () => {
 		const table = firstBlock('| a | b |\n| - | - |\n| `c` | d |')
 		const sequence = [...walkMarkdownNodes(table)].map((node) => node.element)
-		expect(sequence).toEqual(['table', 'text', 'text', 'codeSpan', 'text'])
+		expect(sequence).toEqual(['table', 'text', 'text', 'code', 'text'])
 	})
 
 	it('descends through image alternative content and visits hard breaks as leaves', () => {
@@ -1769,7 +1769,7 @@ describe('rewriteMarkdownDocument', () => {
 		const paragraph: ParagraphNode = { element: 'paragraph', children: [changed] }
 		const sibling: ParagraphNode = {
 			element: 'paragraph',
-			children: [{ element: 'codeSpan', value: 'same' }],
+			children: [{ element: 'code', value: 'same' }],
 		}
 		const document: MarkdownDocument = { element: 'document', children: [paragraph, sibling] }
 
@@ -1804,7 +1804,7 @@ describe('rewriteMarkdownDocument', () => {
 		const source: InlineNode = { element: 'text', value: 'source' }
 		const paragraph: ParagraphNode = { element: 'paragraph', children: [source] }
 		const document: MarkdownDocument = { element: 'document', children: [paragraph] }
-		const replacement: InlineNode = { element: 'codeSpan', value: 'replacement' }
+		const replacement: InlineNode = { element: 'code', value: 'replacement' }
 
 		const [rewritten, derivations] = rewriteMarkdownDocument(document, (node) =>
 			node === source ? replacement : node,
@@ -1835,16 +1835,16 @@ describe('rewriteMarkdownDocument', () => {
 		if (joined === undefined || normalized === undefined)
 			throw new Error('expected joined and normalized text')
 		const projection = mergeProjections([
-			buildProjection({ blocks: [{ element: 'thematicBreak' }] }),
+			buildProjection({ blocks: [{ element: 'rule' }] }),
 			buildProjection({
-				inlines: [joined, { element: 'codeSpan', value: 'separator' }, normalized],
+				inlines: [joined, { element: 'code', value: 'separator' }, normalized],
 			}),
 		])
 		const synthesized = projection.blocks[1]
 		if (synthesized?.element !== 'paragraph') throw new Error('expected a synthesized paragraph')
 		const source: BlockquoteNode = {
 			element: 'blockquote',
-			children: [{ element: 'codeBlock', code: 'source' }],
+			children: [{ element: 'fence', code: 'source' }],
 		}
 		const replacement: BlockquoteNode = { element: 'blockquote', children: projection.blocks }
 		const document: MarkdownDocument = { element: 'document', children: [source] }
@@ -1866,7 +1866,7 @@ describe('rewriteMarkdownDocument', () => {
 		const document: MarkdownDocument = { element: 'document', children: [paragraph] }
 
 		const [rewritten, derivations] = rewriteMarkdownDocument(document, (node) =>
-			node === child ? { element: 'thematicBreak' } : node,
+			node === child ? { element: 'rule' } : node,
 		)
 
 		expect(rewritten).toBe(document)
@@ -1993,16 +1993,16 @@ describe('rewriteMarkdownDocument', () => {
 })
 
 describe('flattenText', () => {
-	it('concatenates text + codeSpan + codeBlock content in order', () => {
+	it('concatenates text + code + fence content in order', () => {
 		const paragraph: ParagraphNode = {
 			element: 'paragraph',
 			children: [
 				{ element: 'text', value: 'a ' },
-				{ element: 'codeSpan', value: 'b' },
+				{ element: 'code', value: 'b' },
 			],
 		}
 		expect(flattenText(paragraph)).toBe('a b')
-		expect(flattenText({ element: 'codeBlock', code: 'c' })).toBe('c')
+		expect(flattenText({ element: 'fence', code: 'c' })).toBe('c')
 	})
 
 	it('flattens a heading', () => {
@@ -2049,11 +2049,11 @@ describe('createProjection', () => {
 	it('flushes inline content whenever block content is present', () => {
 		expect(
 			createProjection({
-				blocks: [{ element: 'thematicBreak' }],
+				blocks: [{ element: 'rule' }],
 				inlines: [{ element: 'text', value: 'discarded' }],
 			}),
 		).toEqual({
-			blocks: [{ element: 'thematicBreak' }],
+			blocks: [{ element: 'rule' }],
 			inlines: [],
 			text: '',
 			cells: [],
@@ -2067,12 +2067,12 @@ describe('trimInlines', () => {
 		expect(
 			trimInlines([
 				{ element: 'text', value: '  a' },
-				{ element: 'codeSpan', value: 'x' },
+				{ element: 'code', value: 'x' },
 				{ element: 'text', value: 'b  ' },
 			]),
 		).toEqual([
 			{ element: 'text', value: 'a' },
-			{ element: 'codeSpan', value: 'x' },
+			{ element: 'code', value: 'x' },
 			{ element: 'text', value: 'b' },
 		])
 	})
@@ -2081,10 +2081,10 @@ describe('trimInlines', () => {
 		expect(
 			trimInlines([
 				{ element: 'text', value: ' ' },
-				{ element: 'codeSpan', value: 'x' },
+				{ element: 'code', value: 'x' },
 				{ element: 'text', value: '\n' },
 			]),
-		).toEqual([{ element: 'codeSpan', value: 'x' }])
+		).toEqual([{ element: 'code', value: 'x' }])
 	})
 
 	it('leaves a non-text edge node untouched and returns an empty run unchanged', () => {
@@ -2149,7 +2149,7 @@ describe('mergeProjections', () => {
 		// Base: cc01cc6:src/core/helpers.ts:2286.
 		const projections = Array.from({ length: 20_000 }, (_, index) =>
 			createProjection({
-				inlines: [{ element: 'codeSpan', value: String(index) }],
+				inlines: [{ element: 'code', value: String(index) }],
 				cells: [{ align: undefined, inlines: [{ element: 'text', value: String(index) }] }],
 			}),
 		)
@@ -2172,11 +2172,11 @@ describe('mergeProjections', () => {
 
 	it('wraps an inline run into a paragraph IN ORDER once any child contributes a block', () => {
 		const merged = mergeProjections([
-			buildProjection({ blocks: [{ element: 'thematicBreak' }] }),
+			buildProjection({ blocks: [{ element: 'rule' }] }),
 			buildProjection({ inlines: [{ element: 'text', value: 'tail' }] }),
 		])
 		expect(merged.blocks).toEqual([
-			{ element: 'thematicBreak' },
+			{ element: 'rule' },
 			{ element: 'paragraph', children: [{ element: 'text', value: 'tail' }] },
 		])
 		expect(merged.inlines).toEqual([])
@@ -2184,11 +2184,11 @@ describe('mergeProjections', () => {
 
 	it('drops a whitespace-only run between two blocks', () => {
 		const merged = mergeProjections([
-			buildProjection({ blocks: [{ element: 'thematicBreak' }] }),
+			buildProjection({ blocks: [{ element: 'rule' }] }),
 			buildProjection({ inlines: [{ element: 'text', value: '\n  ' }] }),
-			buildProjection({ blocks: [{ element: 'thematicBreak' }] }),
+			buildProjection({ blocks: [{ element: 'rule' }] }),
 		])
-		expect(merged.blocks).toEqual([{ element: 'thematicBreak' }, { element: 'thematicBreak' }])
+		expect(merged.blocks).toEqual([{ element: 'rule' }, { element: 'rule' }])
 	})
 
 	it('keeps direct cells as one row before later row projections', () => {
@@ -2234,8 +2234,8 @@ describe('projectionToBlocks', () => {
 describe('projectionToInlines', () => {
 	it('returns the inline run of a pure-inline projection', () => {
 		expect(
-			projectionToInlines(buildProjection({ inlines: [{ element: 'codeSpan', value: 'x' }] })),
-		).toEqual([{ element: 'codeSpan', value: 'x' }])
+			projectionToInlines(buildProjection({ inlines: [{ element: 'code', value: 'x' }] })),
+		).toEqual([{ element: 'code', value: 'x' }])
 	})
 
 	it('flattens block content to one text node, joined by spaces', () => {
@@ -2252,9 +2252,7 @@ describe('projectionToInlines', () => {
 	})
 
 	it('flattens block content that carries no text to nothing', () => {
-		expect(
-			projectionToInlines(buildProjection({ blocks: [{ element: 'thematicBreak' }] })),
-		).toEqual([])
+		expect(projectionToInlines(buildProjection({ blocks: [{ element: 'rule' }] }))).toEqual([])
 	})
 
 	it('collapses every whitespace run of the flattened text and drops its edge whitespace', () => {
@@ -2300,15 +2298,15 @@ describe('projectHTMLNode', () => {
 	it('merges the children of a document root', () => {
 		expect(
 			projectHTMLNode({ category: 'document', children: [] }, [
-				buildProjection({ blocks: [{ element: 'thematicBreak' }] }),
+				buildProjection({ blocks: [{ element: 'rule' }] }),
 			]).blocks,
-		).toEqual([{ element: 'thematicBreak' }])
+		).toEqual([{ element: 'rule' }])
 	})
 
 	it('maps an element name to its markdown node', () => {
 		expect(
 			projectHTMLNode({ category: 'element', name: 'hr', attributes: [], children: [] }, []).blocks,
-		).toEqual([{ element: 'thematicBreak' }])
+		).toEqual([{ element: 'rule' }])
 	})
 
 	it('unwraps an unknown element to its children projection', () => {
@@ -2395,35 +2393,35 @@ describe('htmlToMarkdown — element mapping', () => {
 	it('projects inline code to a code span, collapsing a newline run to one space', () => {
 		expect(projectHTML('<p><code>a\n   b</code></p>').children[0]).toEqual({
 			element: 'paragraph',
-			children: [{ element: 'codeSpan', value: 'a b' }],
+			children: [{ element: 'code', value: 'a b' }],
 		})
 	})
 
 	it('projects a pre whose first element child is a code element to a verbatim code block', () => {
 		expect(projectHTML('<pre><code>  a\n  b\n</code></pre>')).toEqual({
 			element: 'document',
-			children: [{ element: 'codeBlock', code: '  a\n  b\n' }],
+			children: [{ element: 'fence', code: '  a\n  b\n' }],
 		})
 	})
 
 	it('reads the language from the first qualifying language- class token', () => {
 		expect(projectHTML('<pre><code class="x language-ts y">a</code></pre>').children[0]).toEqual({
-			element: 'codeBlock',
+			element: 'fence',
 			lang: 'ts',
 			code: 'a',
 		})
 		expect(
 			projectHTML('<pre><code class="language- language-js">a</code></pre>').children[0],
-		).toEqual({ element: 'codeBlock', lang: 'js', code: 'a' })
+		).toEqual({ element: 'fence', lang: 'js', code: 'a' })
 		expect(projectHTML('<pre><code class="language-">a</code></pre>').children[0]).toEqual({
-			element: 'codeBlock',
+			element: 'fence',
 			code: 'a',
 		})
 	})
 
 	it('projects any other pre through renderText', () => {
 		expect(projectHTML('<pre>plain  text\n  indented</pre>').children[0]).toEqual({
-			element: 'codeBlock',
+			element: 'fence',
 			code: 'plain  text\n  indented',
 		})
 	})
@@ -2474,7 +2472,7 @@ describe('htmlToMarkdown — element mapping', () => {
 	it('projects hr to a thematic break', () => {
 		expect(projectHTML('<hr>')).toEqual({
 			element: 'document',
-			children: [{ element: 'thematicBreak' }],
+			children: [{ element: 'rule' }],
 		})
 	})
 
@@ -2500,7 +2498,7 @@ describe('htmlToMarkdown — element mapping', () => {
 					start: 1,
 					items: [
 						{
-							element: 'listItem',
+							element: 'entry',
 							children: [{ element: 'paragraph', children: [{ element: 'text', value: 'a' }] }],
 						},
 					],
@@ -2524,7 +2522,7 @@ describe('htmlToMarkdown — element mapping', () => {
 			element: 'list',
 			ordered: false,
 			start: 1,
-			items: [{ element: 'listItem', children: [] }],
+			items: [{ element: 'entry', children: [] }],
 		})
 		expect(projectHTML('<ul>   </ul>')).toEqual({ element: 'document', children: [] })
 	})
@@ -2922,7 +2920,7 @@ describe('markdown node and scan operations', () => {
 		expect(rebuildMarkdownNode(original, [])).toBe(original)
 		expect(acceptMarkdownNode(original, original, text)).toBe(original)
 		const cell: readonly InlineNode[] = [text]
-		const replacement: InlineNode = { element: 'codeSpan', value: 'x' }
+		const replacement: InlineNode = { element: 'code', value: 'x' }
 		const pairs: Array<readonly [InlineNode, InlineNode]> = []
 		expect(rebuildMarkdownCell(cell, [replacement].values(), pairs)).toEqual([replacement])
 		expect(pairs).toEqual([[text, replacement]])
@@ -2971,7 +2969,7 @@ describe('inline derivations', () => {
 	it('splits text adjacency while retaining singleton node identities', () => {
 		const left: InlineNode = { element: 'text', value: 'a' }
 		const right: InlineNode = { element: 'text', value: 'b' }
-		const code: InlineNode = { element: 'codeSpan', value: 'c' }
+		const code: InlineNode = { element: 'code', value: 'c' }
 		expect(splitTextRuns([left, right, code, left])).toEqual([[left, right], [code], [left]])
 		expect(splitTextRuns([])).toEqual([])
 		expect(coalesceText([code, left])[0]).toBe(code)

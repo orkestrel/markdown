@@ -56,7 +56,7 @@ describe('projectKbdNode', () => {
 
 		expect(projection).toEqual({
 			blocks: [],
-			inlines: [{ element: 'codeSpan', value: 'Ctrl+C' }],
+			inlines: [{ element: 'code', value: 'Ctrl+C' }],
 			text: 'Ctrl+C',
 			cells: [],
 			rows: [],
@@ -72,7 +72,7 @@ describe('projectKbdNode', () => {
 		})
 
 		expect(projectKbdNode(buildElement('kbd'), [strong]).inlines).toEqual([
-			{ element: 'codeSpan', value: 'Esc' },
+			{ element: 'code', value: 'Esc' },
 		])
 	})
 
@@ -81,7 +81,7 @@ describe('projectKbdNode', () => {
 			{ element: 'emphasis', strong: true, children: [{ element: 'text', value: 'Esc' }] },
 		])
 		expect(projectKbdNode(buildElement('hr'), [])).toEqual({
-			blocks: [{ element: 'thematicBreak' }],
+			blocks: [{ element: 'rule' }],
 			inlines: [],
 			text: '',
 			cells: [],

@@ -47,7 +47,7 @@ describe('createMarkdown', () => {
 	it('parses inline content alone via parseInline', () => {
 		const nodes = parseInline('a `code` and *em*')
 
-		expect(nodes.map((node) => node.element)).toEqual(['text', 'codeSpan', 'text', 'emphasis'])
+		expect(nodes.map((node) => node.element)).toEqual(['text', 'code', 'text', 'emphasis'])
 	})
 
 	it('is total — malformed markdown degrades without throwing', () => {
@@ -109,9 +109,9 @@ describe('createCodeSpanContract', () => {
 	it('returns a working CodeSpanNode contract', () => {
 		const contract = createCodeSpanContract()
 
-		expect(contract.is({ element: 'codeSpan', value: 'x' })).toBe(true)
-		expect(contract.parse({ element: 'codeSpan', value: 'x' })).toEqual({
-			element: 'codeSpan',
+		expect(contract.is({ element: 'code', value: 'x' })).toBe(true)
+		expect(contract.parse({ element: 'code', value: 'x' })).toEqual({
+			element: 'code',
 			value: 'x',
 		})
 		expect(contract.schema.type).toBe('object')
@@ -138,8 +138,8 @@ describe('createCodeBlockContract', () => {
 	it('returns a working CodeBlockNode contract', () => {
 		const contract = createCodeBlockContract()
 
-		expect(contract.is({ element: 'codeBlock', code: 'x' })).toBe(true)
-		expect(contract.is({ element: 'codeBlock', code: 'x', lang: 'ts' })).toBe(true)
+		expect(contract.is({ element: 'fence', code: 'x' })).toBe(true)
+		expect(contract.is({ element: 'fence', code: 'x', lang: 'ts' })).toBe(true)
 		expect(contract.schema.type).toBe('object')
 		expect(contract.is(contract.generate(seededRandom(TEST_SEED)))).toBe(true)
 	})
@@ -190,8 +190,8 @@ describe('createThematicBreakContract', () => {
 	it('returns a working ThematicBreakNode contract', () => {
 		const contract = createThematicBreakContract()
 
-		expect(contract.is({ element: 'thematicBreak' })).toBe(true)
-		expect(contract.parse({ element: 'thematicBreak' })).toEqual({ element: 'thematicBreak' })
+		expect(contract.is({ element: 'rule' })).toBe(true)
+		expect(contract.parse({ element: 'rule' })).toEqual({ element: 'rule' })
 		expect(contract.schema.type).toBe('object')
 		expect(contract.is(contract.generate(seededRandom(TEST_SEED)))).toBe(true)
 	})
@@ -199,7 +199,7 @@ describe('createThematicBreakContract', () => {
 	it('accepts a real parser-produced ThematicBreakNode', () => {
 		const node = firstBlock('---')
 
-		expect(node.element).toBe('thematicBreak')
+		expect(node.element).toBe('rule')
 		expect(createThematicBreakContract().is(node)).toBe(true)
 	})
 

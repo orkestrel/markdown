@@ -106,11 +106,11 @@ export function isTableNode(node: MarkdownNode): node is TableNode {
  *
  * @example
  * ```ts
- * isCodeBlockNode({ element: 'codeBlock', code: 'x' }) // true
+ * isCodeBlockNode({ element: 'fence', code: 'x' }) // true
  * ```
  */
 export function isCodeBlockNode(node: MarkdownNode): node is CodeBlockNode {
-	return node.element === 'codeBlock'
+	return node.element === 'fence'
 }
 
 /**
@@ -136,11 +136,11 @@ export function isBlockquoteNode(node: MarkdownNode): node is BlockquoteNode {
  *
  * @example
  * ```ts
- * isThematicBreakNode({ element: 'thematicBreak' }) // true
+ * isThematicBreakNode({ element: 'rule' }) // true
  * ```
  */
 export function isThematicBreakNode(node: MarkdownNode): node is ThematicBreakNode {
-	return node.element === 'thematicBreak'
+	return node.element === 'rule'
 }
 
 // === Inline guards
@@ -180,18 +180,18 @@ export function isEmphasisNode(node: MarkdownNode): node is EmphasisNode {
  *
  * @remarks
  * Narrows to {@link CodeSpanNode} — the node whose `element` discriminant is
- * `'codeSpan'`.
+ * `'code'`.
  *
  * @param node - The AST node to test
  * @returns True if the node is a {@link CodeSpanNode}; false otherwise
  *
  * @example
  * ```ts
- * isCodeSpanNode({ element: 'codeSpan', value: 'x' }) // true
+ * isCodeSpanNode({ element: 'code', value: 'x' }) // true
  * ```
  */
 export function isCodeSpanNode(node: MarkdownNode): node is CodeSpanNode {
-	return node.element === 'codeSpan'
+	return node.element === 'code'
 }
 
 /**
@@ -241,8 +241,8 @@ export function isImageNode(node: MarkdownNode): node is ImageNode {
 
 // === From-unknown AST guards
 //
-// The node guards above narrow an already-parsed MarkdownNode by its `element`
-// tag. The guards below instead validate an arbitrary `unknown` value (untrusted
+// The preceding node guards narrow an already-parsed MarkdownNode by its `element`
+// tag. The following guards instead validate an arbitrary `unknown` value (untrusted
 // input — a deserialized AST, a value crossing a process/RPC boundary) against
 // the full node shape, field by field, composed from @orkestrel/contract
 // combinators. Each guard is its own hoisted composed value (compiled once at
@@ -250,8 +250,8 @@ export function isImageNode(node: MarkdownNode): node is ImageNode {
 // list items, blockquote children) resolves through `lazyOf`, closing over the
 // exported guard names themselves — legal because `lazyOf`'s thunk resolves per
 // call, strictly after module init has assigned every export. @orkestrel/contract
-// guarantees guard totality: `lazyOf`, `unionOf`, `recordOf`, and
-// every built-in guard are throw-contained, so a hostile getter, a structural
+// upholds guard totality: `lazyOf`, `unionOf`, `recordOf`, and
+// every built-in guard are throw-contained, so a throwing getter, a structural
 // cycle, or pathologically deep input returns `false` rather than throwing —
 // no additional `attempt` wrapping is needed here.
 
@@ -282,7 +282,7 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
 		strong: isBoolean,
 		children: arrayOf(lazyOf(() => isInlineNode)),
 	}),
-	recordOf({ element: literalOf('codeSpan'), value: isString }),
+	recordOf({ element: literalOf('code'), value: isString }),
 	recordOf({ element: literalOf('break') }),
 	recordOf({
 		element: literalOf('link'),
@@ -315,8 +315,8 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
  * ```ts
  * import { isBlockNode } from '@orkestrel/markdown'
  *
- * isBlockNode({ element: 'thematicBreak' }) // true
- * isBlockNode({ element: 'heading' })       // false - missing `level` / `children`
+ * isBlockNode({ element: 'rule' })    // true
+ * isBlockNode({ element: 'heading' }) // false - missing `level` / `children`
  * ```
  */
 export const isBlockNode: Guard<BlockNode> = unionOf(
@@ -327,7 +327,7 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 		ordered: isBoolean,
 		start: isNumber,
 		items: arrayOf(
-			recordOf({ element: literalOf('listItem'), children: arrayOf(lazyOf(() => isBlockNode)) }),
+			recordOf({ element: literalOf('entry'), children: arrayOf(lazyOf(() => isBlockNode)) }),
 		),
 	}),
 	recordOf({
@@ -336,9 +336,9 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 		rows: arrayOf(arrayOf(arrayOf(isInlineNode))),
 		align: arrayOf(nullableOf(literalOf('left', 'right', 'center'))),
 	}),
-	recordOf({ element: literalOf('codeBlock'), lang: isString, code: isString }, ['lang']),
+	recordOf({ element: literalOf('fence'), lang: isString, code: isString }, ['lang']),
 	recordOf({ element: literalOf('blockquote'), children: arrayOf(lazyOf(() => isBlockNode)) }),
-	recordOf({ element: literalOf('thematicBreak') }),
+	recordOf({ element: literalOf('rule') }),
 )
 
 /**
@@ -367,7 +367,7 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 export const isMarkdownNode: Guard<MarkdownNode> = unionOf(
 	lazyOf(() => isMarkdownDocument),
 	lazyOf(() => isBlockNode),
-	recordOf({ element: literalOf('listItem'), children: arrayOf(lazyOf(() => isBlockNode)) }),
+	recordOf({ element: literalOf('entry'), children: arrayOf(lazyOf(() => isBlockNode)) }),
 	lazyOf(() => isInlineNode),
 )
 

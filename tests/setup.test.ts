@@ -344,7 +344,7 @@ describe('deep node builders and traversal helpers', () => {
 	it('builds wide block lists and deep or wide HTML fixtures', () => {
 		const wideBlocks = buildWideBlocks()
 		expect(wideBlocks.length).toBe(150_000)
-		expect(wideBlocks[0]?.element).toBe('thematicBreak')
+		expect(wideBlocks[0]?.element).toBe('rule')
 
 		const htmlChain = buildHTMLChain()
 		expect(htmlChain.category).toBe('element')

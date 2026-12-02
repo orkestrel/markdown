@@ -101,7 +101,7 @@ export function assertParagraphNode(block: BlockNode | undefined): ParagraphNode
 
 export function assertCodeBlockNode(block: BlockNode | undefined): CodeBlockNode {
 	if (block === undefined || !isCodeBlockNode(block)) {
-		throw new Error(`expected codeBlock, got ${block?.element}`)
+		throw new Error(`expected fence, got ${block?.element}`)
 	}
 	return block
 }
@@ -122,7 +122,7 @@ export function assertEmphasisNode(node: InlineNode | undefined): EmphasisNode {
 
 export function assertCodeSpanNode(node: InlineNode | undefined): CodeSpanNode {
 	if (node === undefined || !isCodeSpanNode(node)) {
-		throw new Error(`expected codeSpan, got ${node?.element}`)
+		throw new Error(`expected code, got ${node?.element}`)
 	}
 	return node
 }
@@ -317,15 +317,15 @@ export const countHandlers: MarkdownHandlerMap<number> = {
 	document: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	heading: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	paragraph: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
-	thematicBreak: () => 1,
+	rule: () => 1,
 	blockquote: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
-	codeBlock: () => 1,
+	fence: () => 1,
 	list: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
-	listItem: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
+	entry: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	table: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	text: () => 1,
 	emphasis: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
-	codeSpan: () => 1,
+	code: () => 1,
 	break: () => 1,
 	link: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	image: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
@@ -335,15 +335,15 @@ export const cellHandlers: MarkdownHandlerMap<string> = {
 	document: (_node, children) => children.join(''),
 	heading: (_node, children) => children.join(''),
 	paragraph: (_node, children) => children.join(''),
-	thematicBreak: () => '',
+	rule: () => '',
 	blockquote: (_node, children) => children.join(''),
-	codeBlock: () => '',
+	fence: () => '',
 	list: (_node, children) => children.join(''),
-	listItem: (_node, children) => children.join(''),
+	entry: (_node, children) => children.join(''),
 	table: (_node, children) => children.join(','),
 	text: (node) => node.value,
 	emphasis: (_node, children) => children.join(''),
-	codeSpan: () => '',
+	code: () => '',
 	break: () => '',
 	link: (_node, children) => children.join(''),
 	image: (_node, children) => children.join(''),
@@ -353,15 +353,15 @@ export const htmlLikeHandlers: MarkdownHandlerMap<string> = {
 	document: (_node, children) => children.join('\n'),
 	heading: (node, children) => `<h${node.level}>${children.join('')}</h${node.level}>`,
 	paragraph: (_node, children) => `<p>${children.join('')}</p>`,
-	thematicBreak: () => '<hr>',
+	rule: () => '<hr>',
 	blockquote: (_node, children) => children.join(''),
-	codeBlock: () => '',
+	fence: () => '',
 	list: (_node, children) => children.join(''),
-	listItem: (_node, children) => children.join(''),
+	entry: (_node, children) => children.join(''),
 	table: (_node, children) => children.join(''),
 	text: (node) => node.value,
 	emphasis: (_node, children) => children.join(''),
-	codeSpan: () => '',
+	code: () => '',
 	break: () => '<br>',
 	link: (_node, children) => children.join(''),
 	image: (_node, children) => children.join(''),
@@ -380,18 +380,18 @@ export function createCappedHandlers(seenEmptyChildren: boolean[]): MarkdownHand
 		document: (_node, children) => children.length,
 		heading: (_node, children) => children.length,
 		paragraph: (_node, children) => children.length,
-		thematicBreak: () => 0,
+		rule: () => 0,
 		blockquote: (_node, children) => {
 			seenEmptyChildren.push(children.length === 0)
 			return children.length === 0 ? 0 : Math.max(...children)
 		},
-		codeBlock: () => 0,
+		fence: () => 0,
 		list: (_node, children) => children.length,
-		listItem: (_node, children) => children.length,
+		entry: (_node, children) => children.length,
 		table: (_node, children) => children.length,
 		text: () => 0,
 		emphasis: (_node, children) => children.length,
-		codeSpan: () => 0,
+		code: () => 0,
 		break: () => 0,
 		link: (_node, children) => children.length,
 		image: (_node, children) => children.length,
@@ -428,7 +428,7 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			order.push(node.element)
 			return node.element
 		},
-		thematicBreak: (node) => {
+		rule: (node) => {
 			order.push(node.element)
 			return node.element
 		},
@@ -436,7 +436,7 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			order.push(node.element)
 			return node.element
 		},
-		codeBlock: (node) => {
+		fence: (node) => {
 			order.push(node.element)
 			return node.element
 		},
@@ -444,7 +444,7 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			order.push(node.element)
 			return node.element
 		},
-		listItem: (node) => {
+		entry: (node) => {
 			order.push(node.element)
 			return node.element
 		},
@@ -460,7 +460,7 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			order.push(node.element)
 			return node.element
 		},
-		codeSpan: (node) => {
+		code: (node) => {
 			order.push(node.element)
 			return node.element
 		},
@@ -484,18 +484,18 @@ export function createTextHandlers(cells: string[]): MarkdownHandlerMap<string> 
 		document: (_, children) => children.join(''),
 		heading: (_, children) => children.join(''),
 		paragraph: (_, children) => children.join(''),
-		thematicBreak: () => '',
+		rule: () => '',
 		blockquote: (_, children) => children.join(''),
-		codeBlock: () => '',
+		fence: () => '',
 		list: (_, children) => children.join(''),
-		listItem: (_, children) => children.join(''),
+		entry: (_, children) => children.join(''),
 		table: (_, children) => {
 			cells.push(...children)
 			return children.join(',')
 		},
 		text: (node) => node.value,
 		emphasis: (_, children) => children.join(''),
-		codeSpan: (node) => node.value,
+		code: (node) => node.value,
 		break: () => '',
 		link: (_, children) => children.join(''),
 		image: (_, children) => children.join(''),
@@ -548,17 +548,17 @@ export const toHTML: MarkdownHandlerMap<string> = {
 	document: (_, children) => children.join('\n'),
 	heading: (node, children) => `<h${node.level}>${children.join('')}</h${node.level}>`,
 	paragraph: (_, children) => `<p>${children.join('')}</p>`,
-	thematicBreak: () => '<hr>',
+	rule: () => '<hr>',
 	blockquote: (_, children) => `<blockquote>${children.join('\n')}</blockquote>`,
-	codeBlock: (node) => `<pre><code>${node.code}</code></pre>`,
+	fence: (node) => `<pre><code>${node.code}</code></pre>`,
 	list: (node, children) =>
 		node.ordered ? `<ol>${children.join('')}</ol>` : `<ul>${children.join('')}</ul>`,
-	listItem: (_, children) => `<li>${children.join('')}</li>`,
+	entry: (_, children) => `<li>${children.join('')}</li>`,
 	table: (_, children) => `<table>${children.join('')}</table>`,
 	text: (node) => node.value,
 	emphasis: (node, children) =>
 		node.strong ? `<strong>${children.join('')}</strong>` : `<em>${children.join('')}</em>`,
-	codeSpan: (node) => `<code>${node.value}</code>`,
+	code: (node) => `<code>${node.value}</code>`,
 	break: () => '<br>',
 	link: (node, children) => `<a href="${node.href}">${children.join('')}</a>`,
 	image: (node, children) => `<img src="${node.src}" alt="${children.join('')}">`,
@@ -568,15 +568,15 @@ export const guideCountHandlers: MarkdownHandlerMap<number> = {
 	document: (_, children) => children.reduce((a, b) => a + b, 0),
 	heading: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	paragraph: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
-	thematicBreak: () => 1,
+	rule: () => 1,
 	blockquote: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
-	codeBlock: () => 1,
+	fence: () => 1,
 	list: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
-	listItem: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
+	entry: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	table: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	text: () => 1,
 	emphasis: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
-	codeSpan: () => 1,
+	code: () => 1,
 	break: () => 1,
 	link: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	image: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
@@ -668,7 +668,7 @@ export const BLOCK_CASES: ReadonlyArray<{
 	{ element: 'list', source: '- a', narrow: assertListNode },
 	{ element: 'table', source: '| a |\n| --- |\n| 1 |', narrow: assertTableNode },
 	{ element: 'paragraph', source: 'para', narrow: assertParagraphNode },
-	{ element: 'codeBlock', source: '```\nx\n```', narrow: assertCodeBlockNode },
+	{ element: 'fence', source: '```\nx\n```', narrow: assertCodeBlockNode },
 	{ element: 'blockquote', source: '> q', narrow: assertBlockquoteNode },
 ]
 
@@ -679,7 +679,7 @@ export const INLINE_CASES: ReadonlyArray<{
 	readonly narrow: (node: InlineNode | undefined) => InlineNode
 }> = [
 	{ element: 'emphasis', source: '*e*', narrow: assertEmphasisNode },
-	{ element: 'codeSpan', source: '`c`', narrow: assertCodeSpanNode },
+	{ element: 'code', source: '`c`', narrow: assertCodeSpanNode },
 	{ element: 'link', source: '[t](/u)', narrow: assertLinkNode },
 ]
 
@@ -690,7 +690,7 @@ export const OPTIONAL_CASES: ReadonlyArray<{
 }> = [
 	{ element: 'paragraph', narrow: assertParagraphNode },
 	{ element: 'emphasis', narrow: assertEmphasisNode },
-	{ element: 'codeSpan', narrow: assertCodeSpanNode },
+	{ element: 'code', narrow: assertCodeSpanNode },
 	{ element: 'link', narrow: assertLinkNode },
 ]
 
@@ -747,12 +747,12 @@ export const samples: readonly Sample[] = [
 		node: firstBlock('| a | b |\n| --- | --- |\n| 1 | 2 |'),
 		guard: isTableNode,
 	},
-	{ name: 'codeBlock', node: firstBlock('```\ncode\n```'), guard: isCodeBlockNode },
+	{ name: 'fence', node: firstBlock('```\ncode\n```'), guard: isCodeBlockNode },
 	{ name: 'blockquote', node: firstBlock('> q'), guard: isBlockquoteNode },
-	{ name: 'thematicBreak', node: firstBlock('---'), guard: isThematicBreakNode },
+	{ name: 'rule', node: firstBlock('---'), guard: isThematicBreakNode },
 	{ name: 'text', node: assertInlineNode('plain'), guard: isTextRun },
 	{ name: 'emphasis', node: assertInlineNode('*em*'), guard: isEmphasisNode },
-	{ name: 'codeSpan', node: assertInlineNode('`code`'), guard: isCodeSpanNode },
+	{ name: 'code', node: assertInlineNode('`code`'), guard: isCodeSpanNode },
 	{ name: 'break', node: { element: 'break' }, guard: isLineBreakNode },
 	{ name: 'link', node: assertInlineNode('[t](https://example.com)'), guard: isLinkNode },
 	{ name: 'image', node: assertInlineNode('![alt](image.png)'), guard: isImageNode },
@@ -762,8 +762,8 @@ export const blockCases: ReadonlyArray<{
 	readonly markdown: string
 	readonly kinds: readonly string[]
 }> = [
-	{ markdown: 'para\n```\ncode\n```', kinds: ['paragraph', 'codeBlock'] },
-	{ markdown: 'para\n---', kinds: ['paragraph', 'thematicBreak'] },
+	{ markdown: 'para\n```\ncode\n```', kinds: ['paragraph', 'fence'] },
+	{ markdown: 'para\n---', kinds: ['paragraph', 'rule'] },
 	{ markdown: 'para\n> quote', kinds: ['paragraph', 'blockquote'] },
 	{ markdown: 'para\n- item', kinds: ['paragraph', 'list'] },
 	{ markdown: 'para\n| a | b |\n| - | - |', kinds: ['paragraph', 'table'] },
@@ -788,7 +788,7 @@ export const cases = [
 
 export function buildWideBlocks(): readonly BlockNode[] {
 	return Array.from({ length: 150_000 }, (): BlockNode => ({
-		element: 'thematicBreak',
+		element: 'rule',
 	}))
 }
 

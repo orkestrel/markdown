@@ -122,7 +122,7 @@ export function projectKbdNode(
 	if (node.category === 'element' && node.name === 'kbd') {
 		const merged = mergeProjections(children)
 		return createProjection({
-			inlines: [{ element: 'codeSpan', value: merged.text }],
+			inlines: [{ element: 'code', value: merged.text }],
 			text: merged.text,
 		})
 	}
@@ -224,7 +224,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		label: 'block/thematicBreak3',
 		subject: buildMarkdownSubject({ area: 'block', condition: 'thematicBreak3' }),
 		observed: {
-			behavior: breakBlock?.element === 'thematicBreak' ? 'thematicBreak' : 'other',
+			behavior: breakBlock?.element === 'rule' ? 'thematicBreak' : 'other',
 			element: breakBlock?.element ?? 'clear',
 			to: 'na',
 		},
@@ -282,7 +282,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'fence', condition: 'backtickMatchClose' }),
 		observed: {
 			behavior:
-				backtickClosed?.element === 'codeBlock' && backtickClosed.code === 'code'
+				backtickClosed?.element === 'fence' && backtickClosed.code === 'code'
 					? 'closedVerbatim'
 					: 'other',
 			element: backtickClosed?.element ?? 'clear',
@@ -296,7 +296,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'fence', condition: 'tildeInBacktick' }),
 		observed: {
 			behavior:
-				tildeInside?.element === 'codeBlock' && tildeInside.code === 'code\n~~~\nmore'
+				tildeInside?.element === 'fence' && tildeInside.code === 'code\n~~~\nmore'
 					? 'staysOpen'
 					: 'other',
 			element: tildeInside?.element ?? 'clear',
@@ -310,7 +310,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'fence', condition: 'backtickInTilde' }),
 		observed: {
 			behavior:
-				backtickInside?.element === 'codeBlock' && backtickInside.code === 'code\n```\nmore'
+				backtickInside?.element === 'fence' && backtickInside.code === 'code\n```\nmore'
 					? 'staysOpen'
 					: 'other',
 			element: backtickInside?.element ?? 'clear',
@@ -324,7 +324,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'fence', condition: 'longerCloseRun' }),
 		observed: {
 			behavior:
-				longerClose?.element === 'codeBlock' && longerClose.code === 'code'
+				longerClose?.element === 'fence' && longerClose.code === 'code'
 					? 'closedVerbatim'
 					: 'other',
 			element: longerClose?.element ?? 'clear',
@@ -338,7 +338,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'fence', condition: 'unterminatedFence' }),
 		observed: {
 			behavior:
-				unterminated?.element === 'codeBlock' && unterminated.code === 'line1\nline2'
+				unterminated?.element === 'fence' && unterminated.code === 'line1\nline2'
 					? 'runsToEof'
 					: 'other',
 			element: unterminated?.element ?? 'clear',
@@ -429,9 +429,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'inline', condition: 'codeSpanPadded' }),
 		observed: {
 			behavior:
-				paddedCode?.element === 'codeSpan' && paddedCode.value === 'a'
-					? 'trimmedOneSpace'
-					: 'other',
+				paddedCode?.element === 'code' && paddedCode.value === 'a' ? 'trimmedOneSpace' : 'other',
 			element: paddedCode?.element ?? 'clear',
 			to: 'na',
 		},
@@ -443,7 +441,7 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 		subject: buildMarkdownSubject({ area: 'inline', condition: 'codeSpanAllSpaces' }),
 		observed: {
 			behavior:
-				blankCode?.element === 'codeSpan' && blankCode.value === '  ' ? 'keptWhitespace' : 'other',
+				blankCode?.element === 'code' && blankCode.value === '  ' ? 'keptWhitespace' : 'other',
 			element: blankCode?.element ?? 'clear',
 			to: 'na',
 		},
