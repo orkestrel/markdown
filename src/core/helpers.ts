@@ -50,8 +50,8 @@ import {
 	SAFE_URL_SCHEMES,
 	TABLE_ALIGNMENTS,
 	UNSAFE_ELEMENTS,
-	attributeOf,
 	collapseSpace,
+	findAttribute,
 	foldNode as foldHTMLNode,
 	renderText,
 	sanitizeURL,
@@ -2299,7 +2299,7 @@ export function projectHTMLNode(
 			const source = position === undefined ? undefined : node.children[position]
 			const projected = position === undefined ? undefined : children[position]
 			if (source?.category === 'element' && source.name === 'code' && projected !== undefined) {
-				const lang = (attributeOf(source, 'class') ?? '')
+				const lang = (findAttribute(source, 'class') ?? '')
 					.split(/\s+/)
 					.find(
 						(token) => token.startsWith('language-') && token.length > 9 && !token.includes('`'),
@@ -2326,19 +2326,19 @@ export function projectHTMLNode(
 				inlines: [
 					{
 						element: 'link',
-						href: sanitizeURL(attributeOf(node, 'href') ?? '', SAFE_URL_SCHEMES),
+						href: sanitizeURL(findAttribute(node, 'href') ?? '', SAFE_URL_SCHEMES),
 						children: normalizeInlines(projectionToInlines(merged), true),
 					},
 				],
 				text: merged.text,
 			})
 		case 'img': {
-			const alt = collapseSpace(attributeOf(node, 'alt') ?? '')
+			const alt = collapseSpace(findAttribute(node, 'alt') ?? '')
 			return createProjection({
 				inlines: [
 					{
 						element: 'image',
-						src: sanitizeURL(attributeOf(node, 'src') ?? '', SAFE_URL_SCHEMES),
+						src: sanitizeURL(findAttribute(node, 'src') ?? '', SAFE_URL_SCHEMES),
 						children: isEmptyString(alt) ? [] : [{ element: 'text', value: alt }],
 					},
 				],
@@ -2349,7 +2349,7 @@ export function projectHTMLNode(
 		case 'td': {
 			// html's set is the gate; the union is the bridge — an alignment markdown has no
 			// delimiter for stays absent rather than becoming a decorative label.
-			const declared = (attributeOf(node, 'align') ?? '').trim().toLowerCase()
+			const declared = (findAttribute(node, 'align') ?? '').trim().toLowerCase()
 			const align =
 				TABLE_ALIGNMENTS.includes(declared) &&
 				(declared === 'left' || declared === 'right' || declared === 'center')
@@ -2395,7 +2395,7 @@ export function projectHTMLNode(
 			}
 			if (!isNonEmptyArray(items)) return createProjection({ text: merged.text })
 			const ordered = node.name === 'ol'
-			const declared = parseInteger(attributeOf(node, 'start'))
+			const declared = parseInteger(findAttribute(node, 'start'))
 			// A start markdown cannot write as an ordinal (`\d{1,9}`) is no start at all.
 			const start =
 				ordered && declared !== undefined && declared >= 0 && declared <= 999_999_999 ? declared : 1
