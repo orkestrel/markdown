@@ -65,6 +65,14 @@ export interface FenceMatch {
 	readonly lang: string | undefined
 }
 
+/** Represents one parsed whole-input fenced code block and its optional language tag. */
+export interface FenceBlock {
+	/** Holds the fence's declared language tag when present. */
+	readonly language?: string
+	/** Holds the literal body text between the opening and closing fence lines. */
+	readonly text: string
+}
+
 /**
  * Represents the located extent of one inline code span — the value the inline phase's code
  * scanner returns for a matched backtick run.

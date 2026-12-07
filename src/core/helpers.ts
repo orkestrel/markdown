@@ -467,8 +467,8 @@ export function isThematicBreak(line: string): boolean {
 
 /**
  * Checks whether the pair (`header`, `delimiter`) opens a GFM table — `delimiter` is a row of
- * `|`-separated cells each matching `:?-+:?`, the GFM rule that a table requires a
- * header row immediately followed by a delimiter row.
+ * `|`-separated cells matching `:?-+:?` with the same cell count as `header`, the GFM §4.10
+ * rule that a table requires a header row immediately followed by a matching delimiter row.
  *
  * @param header - The candidate header line
  * @param delimiter - The line after it (the candidate delimiter)
@@ -482,7 +482,7 @@ export function isThematicBreak(line: string): boolean {
 export function isTableStart(header: string, delimiter: string | undefined): boolean {
 	if (delimiter === undefined || !header.includes('|')) return false
 	const cells = splitTableRow(delimiter)
-	if (cells.length === 0) return false
+	if (cells.length === 0 || splitTableRow(header).length !== cells.length) return false
 	return cells.every((cell) => /^:?-+:?$/.test(cell.trim()))
 }
 

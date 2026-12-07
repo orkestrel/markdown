@@ -1,5 +1,6 @@
 import type {
 	BlockNode,
+	FenceBlock,
 	InlineNode,
 	MarkdownDocument,
 	MarkdownNode,
@@ -262,4 +263,38 @@ export function parseMarkdownProvenance(markdown: string): MarkdownParseResult {
  */
 export function parseInline(text: string): readonly InlineNode[] {
 	return coalesceText(scanInline(text, 0, text.length))
+}
+
+/**
+ * Parses a whole string as a single closed fenced code block, rejecting surrounding non-blank lines,
+ * unclosed fences, and 4-space or tab-indented fence lines.
+ *
+ * @param text - The raw text to parse as one fenced code block.
+ * @returns The parsed fence block, or `undefined` when the input is not a single closed fence.
+ *
+ * @example
+ * ```ts
+ * parseFence('```ts\nconst x = 1\n```') // { language: 'ts', text: 'const x = 1' }
+ * ```
+ */
+export function parseFence(text: string): FenceBlock | undefined {
+	const lines = text.split(/\r?\n/u)
+	const first = lines.findIndex((line) => !isBlankLine(line))
+	if (first === -1) return undefined
+	const last = lines.findLastIndex((line) => !isBlankLine(line))
+	const openerLine = lines[first]
+	if (openerLine === undefined || /^(?:[ ]{4}|\t)/u.test(openerLine)) return undefined
+	const opener = extractFence(openerLine)
+	if (opener === undefined) return undefined
+	const bodyOffset = first + 1
+	const relativeClose = lines
+		.slice(bodyOffset, last + 1)
+		.findIndex((line) => !/^(?:[ ]{4}|\t)/u.test(line) && isFenceClose(line, opener.marker))
+	if (relativeClose === -1) return undefined
+	const close = bodyOffset + relativeClose
+	if (close < last) return undefined
+	return {
+		...(opener.lang === undefined ? {} : { language: opener.lang }),
+		text: lines.slice(bodyOffset, close).join('\n'),
+	}
 }

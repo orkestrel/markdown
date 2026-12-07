@@ -22,6 +22,7 @@ import {
 } from '../../setup.js'
 import {
 	parseBlocks,
+	parseFence,
 	parseMarkdown,
 	parseInline,
 	parseMarkdownProvenance,
@@ -373,10 +374,9 @@ describe('parseMarkdown — GFM tables', () => {
 		expect(table.align).toEqual(['left', 'center', 'right', null])
 	})
 
-	it('pads a short delimiter row with absent alignment entries', () => {
-		const table = assertTableNode(firstBlock('| a | b |\n| :- |'))
-
-		expect(table.align).toEqual(['left', null])
+	it('rejects a table whose delimiter cell count differs from the header (GFM §4.10)', () => {
+		expect(firstBlock('| a | b |\n| :- |').element).toBe('paragraph')
+		expect(firstBlock('| a |\n| :- | -: |').element).toBe('paragraph')
 	})
 
 	it('parses inline content inside a cell', () => {
@@ -971,5 +971,105 @@ describe('parseMarkdownProvenance — uncapped final tree', () => {
 		expect([...walkMarkdownNodes(document)]).not.toContain(text)
 		expect(spans.get(text)?.end).toBe(markdown.length)
 		expect(spans.has(text)).toBe(true)
+	})
+})
+
+describe('parseFence', () => {
+	it('parses a backtick fence with a language tag', () => {
+		expect(parseFence('```ts\nconst x = 1\n```')).toEqual({
+			language: 'ts',
+			text: 'const x = 1',
+		})
+	})
+
+	it('parses a tilde fence with a language tag and extra info-string words', () => {
+		expect(parseFence('~~~python title="demo"\nprint(1)\n~~~')).toEqual({
+			language: 'python',
+			text: 'print(1)',
+		})
+	})
+
+	it('omits the language key when the fence has no info string', () => {
+		const backtick = parseFence('```\nhello\n```')
+		expect(backtick).toEqual({ text: 'hello' })
+		if (backtick === undefined) throw new Error('expected fence block')
+		expect('language' in backtick).toBe(false)
+
+		const tilde = parseFence('~~~\nhello\n~~~')
+		expect(tilde).toEqual({ text: 'hello' })
+		if (tilde === undefined) throw new Error('expected fence block')
+		expect('language' in tilde).toBe(false)
+	})
+
+	it('supports longer fence runs containing shorter inner fences', () => {
+		expect(parseFence('````md\n```ts\nconst x = 1\n```\n````')).toEqual({
+			language: 'md',
+			text: '```ts\nconst x = 1\n```',
+		})
+		expect(parseFence('~~~~md\n~~~\nhi\n~~~\n~~~~')).toEqual({
+			language: 'md',
+			text: '~~~\nhi\n~~~',
+		})
+	})
+
+	it('normalizes CRLF line endings inside the fence', () => {
+		expect(parseFence('```ts\r\nline 1\r\nline 2\r\n```')).toEqual({
+			language: 'ts',
+			text: 'line 1\nline 2',
+		})
+	})
+
+	it('skips leading and trailing blank lines while preserving internal blank lines', () => {
+		expect(parseFence('\n  \n```js\n\nok\n\n```\n\t\n')).toEqual({
+			language: 'js',
+			text: '\nok\n',
+		})
+	})
+
+	it('parses an empty-body closed fence', () => {
+		const block = parseFence('```\n```')
+		expect(block).toEqual({ text: '' })
+		if (block === undefined) throw new Error('expected empty fence block')
+		expect('language' in block).toBe(false)
+	})
+
+	it('accepts up to three leading spaces on opener and closer and treats 4-space/tab inner lines as body', () => {
+		expect(parseFence('   ```ts\ncode\n    ```\n\t```\n   ```')).toEqual({
+			language: 'ts',
+			text: 'code\n    ```\n\t```',
+		})
+	})
+
+	it('returns undefined for unclosed fences', () => {
+		expect(parseFence('```ts\ncode')).toBeUndefined()
+		expect(parseFence('~~~\ncode')).toBeUndefined()
+	})
+
+	it('returns undefined when non-blank lines precede or follow the fence', () => {
+		expect(parseFence('intro\n```\ncode\n```')).toBeUndefined()
+		expect(parseFence('```\ncode\n```\noutro')).toBeUndefined()
+		expect(parseFence('```\na\n```\n\n```\nb\n```')).toBeUndefined()
+	})
+
+	it('returns undefined for inline code spans', () => {
+		expect(parseFence('`code`')).toBeUndefined()
+		expect(parseFence('``code``')).toBeUndefined()
+		expect(parseFence('```inline```')).toBeUndefined()
+	})
+
+	it('returns undefined when opener or closer is indented by four spaces or a tab', () => {
+		expect(parseFence('    ```\ncode\n```')).toBeUndefined()
+		expect(parseFence('\t```\ncode\n```')).toBeUndefined()
+		expect(parseFence('```\ncode\n    ```')).toBeUndefined()
+		expect(parseFence('```\ncode\n\t```')).toBeUndefined()
+	})
+
+	it('returns undefined for empty or whitespace-only text', () => {
+		expect(parseFence('')).toBeUndefined()
+		expect(parseFence('   \n\t\n')).toBeUndefined()
+	})
+
+	it('returns undefined for a backtick in a backtick fence info string', () => {
+		expect(parseFence('```ts`extra\ncode\n```')).toBeUndefined()
 	})
 })

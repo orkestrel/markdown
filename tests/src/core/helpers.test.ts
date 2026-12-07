@@ -469,6 +469,13 @@ describe('line predicates', () => {
 	it('rejects a table start with no delimiter line at all', () => {
 		expect(isTableStart('| a | b |', undefined)).toBe(false)
 	})
+
+	it('enforces GFM §4.10 cell-count parity between header and delimiter', () => {
+		expect(isTableStart('| a | b |', '| - |')).toBe(false)
+		expect(isTableStart('| a |', '| - | - |')).toBe(false)
+		expect(isTableStart('| a | b |', '| - | - |')).toBe(true)
+		expect(isTableStart('a | b', '- | -')).toBe(true)
+	})
 })
 
 describe('extractHeading', () => {
@@ -956,6 +963,12 @@ describe('collectTable', () => {
 		const { node, next } = collectTable(lines, 0)
 		expect(node.rows).toEqual([])
 		expect(next).toBe(2)
+	})
+
+	it('pads a short delimiter row with null when called directly', () => {
+		const lines = splitLines('| a | b |\n| :- |')
+		const { node } = collectTable(lines, 0)
+		expect(node.align).toEqual(['left', null])
 	})
 })
 
