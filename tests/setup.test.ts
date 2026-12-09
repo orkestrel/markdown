@@ -74,6 +74,8 @@ import {
 	shout,
 	toHTML,
 	upper,
+	yieldCompletedMarkdownIndices,
+	yieldTrackedMarkdownIndices,
 } from './setup.js'
 
 // The subject is `tests/setup.ts` — the behavior this workspace's suites import from it,
@@ -419,5 +421,17 @@ describe('fixture shape guards', () => {
 		expect(isHeadingNode(firstBlock('# a'))).toBe(true)
 		expect(doc.element).toBe('document')
 		expect(() => narrowFixture('bad', isMarkdownDocument)).toThrow('fabricated shape')
+	})
+
+	it('yields tracked and completed markdown index sequences', () => {
+		const state = { closed: 0 }
+		const tracked = yieldTrackedMarkdownIndices(state)
+		expect(tracked.next()).toEqual({ done: false, value: 0 })
+		expect(tracked.return(undefined)).toEqual({ done: true, value: undefined })
+		expect(state.closed).toBe(1)
+
+		const completed = yieldCompletedMarkdownIndices()
+		expect(completed.next()).toEqual({ done: false, value: 0 })
+		expect(completed.next()).toEqual({ done: true, value: 99 })
 	})
 })

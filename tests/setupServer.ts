@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveRoot } from '@orkestrel/test'
 import {
 	Markdown,
+	MarkdownLineIterator,
 	createProjection,
 	delimiterToAlignments,
 	flattenText,
@@ -19,7 +20,6 @@ import {
 	splitLines,
 	unescapeText,
 } from '@src/core'
-import { MarkdownLineIterator } from '../src/core/MarkdownLineIterator.js'
 import { buildDeepQuoteInput, buildProjection, readCapNode } from './setup.js'
 
 /** Holds the absolute workspace root every path in this module resolves against. */

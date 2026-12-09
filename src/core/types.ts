@@ -677,3 +677,33 @@ export interface MarkdownInterface {
 	 */
 	stream(): ReadableStream<BlockNode>
 }
+
+/**
+ * Declares a borrowed one-line-lookahead cursor over a block parse's line indices, exposing the
+ * unconsumed `value` property beside standard iterator stepping through the `next` method.
+ *
+ * @remarks
+ * Exposes only the `value` property and the `next` method without declaring a `return` method, so
+ * an early exit through a `break` statement or the `Iterator.prototype.take` method leaves the
+ * underlying iterator open for outer loops and caller-owned cleanup.
+ */
+export interface MarkdownLineIteratorInterface extends IteratorObject<number, undefined> {
+	/** Holds the next unconsumed line index, or the `undefined` value after the source iterator completes. */
+	readonly value: number | undefined
+	/**
+	 * Returns the lookahead step and advances the underlying iterator by one position.
+	 *
+	 * @returns The consumed line-index step, or the `{ done: true, value: undefined }` step when exhausted.
+	 *
+	 * @example
+	 * ```ts
+	 * import { MarkdownLineIterator } from '@orkestrel/markdown'
+	 *
+	 * const cursor = new MarkdownLineIterator([0, 1].values())
+	 * cursor.value // 0
+	 * cursor.next() // { value: 0, done: false }
+	 * cursor.value // 1
+	 * ```
+	 */
+	next(): IteratorResult<number, undefined>
+}

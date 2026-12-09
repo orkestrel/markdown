@@ -17,15 +17,8 @@ const PACKAGE_NAME = '@orkestrel/markdown'
 const GUIDE_SPEC = 'guides/markdown.md'
 /** Each import specifier this package's own guides may resolve against. */
 const MODULES = Object.freeze({ [PACKAGE_NAME]: 'src/core', '@src/core': 'src/core' })
-/**
- * Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings.
- *
- * A class that one-class-per-file evicted from its single consumer cannot become a
- * local, so it stays exported without being public. Naming it here is what makes that
- * intentional rather than forgotten — and the assertion that follows it fails when a name
- * here stops being stranded, so the list cannot rot.
- */
-const INTERNAL: readonly string[] = Object.freeze(['class MarkdownLineIterator'])
+/** Declarations deliberately kept out of the barrel, as `computeSymbolKey` strings. */
+const INTERNAL: readonly string[] = Object.freeze([])
 
 await new GuideCommand({
 	root: new URL('../', import.meta.url),
@@ -135,6 +128,10 @@ await new GuideCommand({
 
 		it('keeps behavioral interfaces and implementing classes in parity', () => {
 			expect(report.methods.filter((finding) => finding.spec === entry.spec)).toEqual([])
+		})
+
+		it('keeps documented method groups aligned with declared behavioral types', () => {
+			expect(report.declarations.filter((finding) => finding.spec === entry.spec)).toEqual([])
 		})
 
 		// The equality gate: a `Summary` cell against its export's description paragraph, a

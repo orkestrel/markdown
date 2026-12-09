@@ -815,3 +815,22 @@ export function readCapNode(node: BlockNode | undefined): BlockNode | undefined 
 		return block.children[0]
 	}, node)
 }
+
+/** Yields three line indices while recording when a `finally` block runs on early close. */
+export function* yieldTrackedMarkdownIndices(state: {
+	closed: number
+}): Generator<number, undefined> {
+	try {
+		yield 0
+		yield 1
+		yield 2
+	} finally {
+		state.closed += 1
+	}
+}
+
+/** Yields one line index and completes with a non-undefined return value. */
+export function* yieldCompletedMarkdownIndices(): Generator<number, number> {
+	yield 0
+	return 99
+}
