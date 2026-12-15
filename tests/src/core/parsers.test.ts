@@ -1205,4 +1205,36 @@ describe('parseLayout and parseLayoutProvenance', () => {
 		const totalNodes = verifyLayoutSpans(provenanceDoc, spans, docText.length)
 		expect(totalNodes).toBeGreaterThan(8)
 	})
+
+	it('separates consecutive cards from stacked blocks and preserves split-label stacks and no-blank-line stacks', () => {
+		const cards = parseLayout('Net mass\n78 kg\n\nGross mass\n120 kg')
+		expect(cards.children.map((node) => node.structure)).toEqual(['card', 'card'])
+
+		const cardAndTable = parseLayout(
+			'Net mass\n78 kg\n\nMetric      Target\nLatency     12 ms\nThroughput  540 req/s',
+		)
+		expect(cardAndTable.children.map((node) => node.structure)).toEqual(['card', 'table'])
+
+		const noBlank = parseLayout('A\nB\n10\n20')
+		expect(noBlank.children[0]).toMatchObject({ structure: 'stacked', interrupted: false })
+
+		const splitLabelText = 'A\nNote.\nB\n10\n20'
+		const [splitDoc, splitSpans] = parseLayoutProvenance(splitLabelText)
+		expect(splitDoc.children[0]).toMatchObject({ structure: 'stacked', interrupted: true })
+		verifyLayoutSpans(splitDoc, splitSpans, splitLabelText.length)
+	})
+
+	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {
+		const md = '| Name | Type |\n| --- | --- |\n| `parse` | `(x: string \\| number) => void` |\n'
+		const [doc, spans] = parseMarkdownProvenance(md)
+		const table = doc.children[0]
+		if (table?.element !== 'table') throw new Error('expected table block')
+		const typeCell = table.rows[0]?.[1]
+		const inline = typeCell?.[0]
+		if (inline?.element !== 'code') throw new Error('expected code inline')
+		expect(inline.value).toBe('(x: string | number) => void')
+		const span = spans.get(inline)
+		if (span === undefined) throw new Error('expected inline span')
+		expect(md.slice(span.start, span.end)).toBe('`(x: string \\| number) => void`')
+	})
 })

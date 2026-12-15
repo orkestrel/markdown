@@ -1061,7 +1061,26 @@ export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[
 		if (code === 96) {
 			const codeSpan = scanCode(text, state.index, length)
 			if (codeSpan !== undefined) {
-				state.index = codeSpan.end
+				while (state.index < codeSpan.end) {
+					if (
+						text.charCodeAt(state.index) === 92 &&
+						state.index + 1 < codeSpan.end &&
+						text.charCodeAt(state.index + 1) === 124
+					) {
+						if (state.start < state.index) {
+							pieces.push(sliceSource(source, state.start, state.index))
+						}
+						const span = projectMarkdownSpan(source, state.index, state.index + 2)
+						pieces.push({
+							text: '|',
+							segments: span === undefined ? [] : [{ offset: 0, start: span.start, end: span.end }],
+						})
+						state.index += 2
+						state.start = state.index
+						continue
+					}
+					state.index += 1
+				}
 				continue
 			}
 			state.index += countMarkdownRun(text, state.index, length)
@@ -4252,6 +4271,7 @@ export function unwrapLayoutSources(sources: readonly MarkdownSource[]): Markdow
 export function isLayoutLabel(line: string): boolean {
 	const trimmed = line.trim()
 	if (trimmed.length === 0 || trimmed.length > 48) return false
+	if (/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)) return false
 	if (trimmed.includes(': ') || trimmed.includes(' -- ')) return false
 	const lastChar = trimmed[trimmed.length - 1] ?? ''
 	if ('.?!;,:'.includes(lastChar)) return false
@@ -4669,6 +4689,7 @@ export function collectLayoutStacked(
 	lines: readonly MarkdownSource[],
 	start: number,
 ): { readonly stacked: LayoutStacked; readonly next: number } | undefined {
+	if (collectLayoutWhitespaceTable(lines, start) !== undefined) return undefined
 	const labels: MarkdownSource[] = []
 	const cursor = { index: start }
 	while (cursor.index < lines.length && labels.length < 16) {
@@ -4687,25 +4708,33 @@ export function collectLayoutStacked(
 		labels.push(trimSource(line))
 		cursor.index += 1
 	}
-	if (labels.length < 2) return undefined
-	const k = labels.length
-	const probe = { index: cursor.index, interrupted: false }
-	while (probe.index < lines.length && isBlankLine(lines[probe.index]?.text ?? '')) {
-		probe.index += 1
-	}
-	if (probe.index + k <= lines.length) {
-		const cleanValues: MarkdownSource[] = []
-		const cleanValid = { ok: probe.index > cursor.index }
-		if (cleanValid.ok) {
+	if (labels.length >= 2) {
+		const k = labels.length
+		const probe = { index: cursor.index }
+		while (probe.index < lines.length && isBlankLine(lines[probe.index]?.text ?? '')) {
+			probe.index += 1
+		}
+		const hasBlankBetween = probe.index > cursor.index
+		if (
+			probe.index + k <= lines.length &&
+			collectLayoutWhitespaceTable(lines, probe.index) === undefined
+		) {
+			const cleanValues: MarkdownSource[] = []
+			const cleanValid = { ok: true }
 			for (let j = 0; j < k; j += 1) {
 				const v = lines[probe.index + j]
+				if (v === undefined || isBlankLine(v.text)) {
+					cleanValid.ok = false
+					break
+				}
+				const trimmedVal = v.text.trim()
 				if (
-					v === undefined ||
-					isBlankLine(v.text) ||
-					v.text.trim().length > 64 ||
+					trimmedVal.length > 64 ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
-					isThematicBreak(v.text)
+					isThematicBreak(v.text) ||
+					/\S[ \t]{2,}\S/.test(v.text) ||
+					(!hasBlankBetween && (isLayoutLabel(v.text) || /[.?!;]$/.test(trimmedVal)))
 				) {
 					cleanValid.ok = false
 					break
@@ -4724,51 +4753,150 @@ export function collectLayoutStacked(
 				}
 			}
 		}
+		const noteScan = { index: cursor.index, sawProse: false, notes: 0 }
+		while (noteScan.index < lines.length && noteScan.notes < 3) {
+			const line = lines[noteScan.index]
+			if (line === undefined) break
+			if (isBlankLine(line.text)) {
+				noteScan.index += 1
+				continue
+			}
+			const trimmed = line.text.trim()
+			if (
+				!/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed) &&
+				(trimmed.length > 48 || /[.?!;]$/.test(trimmed) || trimmed.split(/\s+/).length > 5)
+			) {
+				noteScan.sawProse = true
+				noteScan.notes += 1
+				noteScan.index += 1
+				continue
+			}
+			break
+		}
+		while (noteScan.index < lines.length && isBlankLine(lines[noteScan.index]?.text ?? '')) {
+			noteScan.index += 1
+		}
+		if (
+			noteScan.sawProse &&
+			noteScan.index + k <= lines.length &&
+			collectLayoutWhitespaceTable(lines, noteScan.index) === undefined
+		) {
+			const interruptedValues: MarkdownSource[] = []
+			const intValid = { ok: true }
+			for (let j = 0; j < k; j += 1) {
+				const v = lines[noteScan.index + j]
+				if (
+					v === undefined ||
+					isBlankLine(v.text) ||
+					v.text.trim().length > 64 ||
+					extractFence(v.text) !== undefined ||
+					isQuote(v.text) ||
+					isThematicBreak(v.text) ||
+					/\S[ \t]{2,}\S/.test(v.text)
+				) {
+					intValid.ok = false
+					break
+				}
+				interruptedValues.push(trimSource(v))
+			}
+			const afterInt = lines[noteScan.index + k]
+			if (intValid.ok && (afterInt === undefined || isBlankLine(afterInt.text))) {
+				const entries: LayoutStackedEntry[] = labels.map((label, idx) => ({
+					label,
+					value: interruptedValues[idx] ?? { text: '', segments: [] },
+				}))
+				return {
+					stacked: { structure: 'stacked', entries, interrupted: true },
+					next: noteScan.index + k,
+				}
+			}
+		}
 	}
-	const noteScan = { index: cursor.index, sawProse: false, notes: 0 }
-	while (noteScan.index < lines.length && noteScan.notes < 3) {
-		const line = lines[noteScan.index]
+	const splitLabels: MarkdownSource[] = []
+	const splitScan = { index: start, notes: 0, sawProse: false, trailingBlank: false }
+	while (splitScan.index < lines.length && splitLabels.length < 16) {
+		const line = lines[splitScan.index]
 		if (line === undefined) break
 		if (isBlankLine(line.text)) {
-			noteScan.index += 1
+			if (splitLabels.length === 0) break
+			splitScan.trailingBlank = true
+			splitScan.index += 1
 			continue
 		}
 		const trimmed = line.text.trim()
-		if (trimmed.length > 48 || /[.?!;]$/.test(trimmed)) {
-			noteScan.sawProse = true
-			noteScan.notes += 1
-			noteScan.index += 1
+		if (
+			extractSectionHeader(line, lines[splitScan.index + 1]) !== undefined ||
+			extractOutlineMarker(line) !== undefined ||
+			extractFence(line.text) !== undefined ||
+			isQuote(line.text) ||
+			isThematicBreak(line.text) ||
+			/\S[ \t]{2,}\S/.test(line.text) ||
+			/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)
+		) {
+			break
+		}
+		if (isLayoutLabel(line.text)) {
+			splitLabels.push(trimSource(line))
+			splitScan.trailingBlank = false
+			splitScan.index += 1
+			continue
+		}
+		if (
+			splitLabels.length > 0 &&
+			splitScan.notes < 3 &&
+			(trimmed.length > 48 || /[.?!;]$/.test(trimmed) || trimmed.split(/\s+/).length > 5)
+		) {
+			splitScan.sawProse = true
+			splitScan.trailingBlank = false
+			splitScan.notes += 1
+			splitScan.index += 1
 			continue
 		}
 		break
 	}
-	if (noteScan.sawProse && noteScan.index + k <= lines.length) {
-		const interruptedValues: MarkdownSource[] = []
-		const intValid = { ok: true }
-		for (let j = 0; j < k; j += 1) {
-			const v = lines[noteScan.index + j]
-			if (
-				v === undefined ||
-				isBlankLine(v.text) ||
-				v.text.trim().length > 64 ||
-				extractFence(v.text) !== undefined ||
-				isQuote(v.text) ||
-				isThematicBreak(v.text)
-			) {
-				intValid.ok = false
-				break
-			}
-			interruptedValues.push(trimSource(v))
+	if (splitScan.sawProse && splitLabels.length >= 2) {
+		const splitCount = splitLabels.length
+		const valStart = { index: splitScan.index }
+		while (valStart.index < lines.length && isBlankLine(lines[valStart.index]?.text ?? '')) {
+			valStart.index += 1
 		}
-		const afterInt = lines[noteScan.index + k]
-		if (intValid.ok && (afterInt === undefined || isBlankLine(afterInt.text))) {
-			const entries: LayoutStackedEntry[] = labels.map((label, idx) => ({
-				label,
-				value: interruptedValues[idx] ?? { text: '', segments: [] },
-			}))
-			return {
-				stacked: { structure: 'stacked', entries, interrupted: true },
-				next: noteScan.index + k,
+		const hadBlankBeforeVal = splitScan.trailingBlank || valStart.index > splitScan.index
+		if (
+			valStart.index + splitCount <= lines.length &&
+			collectLayoutWhitespaceTable(lines, valStart.index) === undefined
+		) {
+			const splitValues: MarkdownSource[] = []
+			const splitValid = { ok: true }
+			for (let j = 0; j < splitCount; j += 1) {
+				const v = lines[valStart.index + j]
+				if (v === undefined || isBlankLine(v.text)) {
+					splitValid.ok = false
+					break
+				}
+				const trimmedVal = v.text.trim()
+				if (
+					trimmedVal.length > 64 ||
+					extractFence(v.text) !== undefined ||
+					isQuote(v.text) ||
+					isThematicBreak(v.text) ||
+					/\S[ \t]{2,}\S/.test(v.text) ||
+					(!hadBlankBeforeVal && (isLayoutLabel(v.text) || /[.?!;]$/.test(trimmedVal)))
+				) {
+					splitValid.ok = false
+					break
+				}
+				splitValues.push(trimSource(v))
+			}
+			const afterSplit = lines[valStart.index + splitCount]
+			if (splitValid.ok && (afterSplit === undefined || isBlankLine(afterSplit.text))) {
+				const entries: LayoutStackedEntry[] = splitLabels.map((label, idx) => ({
+					label,
+					value: splitValues[idx] ?? { text: '', segments: [] },
+				}))
+				return {
+					stacked: { structure: 'stacked', entries, interrupted: true },
+					next: valStart.index + splitCount,
+				}
 			}
 		}
 	}

@@ -72,6 +72,7 @@ import {
 	isFenceClose,
 	isFenceWhitespace,
 	isFlankingWhitespace,
+	isLayoutLabel,
 	isQuote,
 	isTableStart,
 	isThematicBreak,
@@ -3199,6 +3200,28 @@ describe('layout helpers', () => {
 		)
 		expect(wsTable?.table.format).toBe('whitespace')
 		expect(wsTable?.table.rows).toHaveLength(2)
+
+		expect(
+			collectLayoutStacked(
+				splitLines('Metric      Target\nLatency     12 ms\nThroughput  540 req/s'),
+				0,
+			),
+		).toBeUndefined()
+		expect(isLayoutLabel('78 kg')).toBe(false)
+		expect(isLayoutLabel('$120')).toBe(false)
+		expect(isLayoutLabel('Net mass')).toBe(true)
+
+		const noBlankStacked = collectLayoutStacked(splitLines('A\nB\n10\n20'), 0)
+		expect(noBlankStacked?.stacked.interrupted).toBe(false)
+		expect(noBlankStacked?.stacked.entries.map((entry) => entry.value.text)).toEqual(['10', '20'])
+
+		const splitLabelStacked = collectLayoutStacked(splitLines('A\nNote.\nB\n10\n20'), 0)
+		expect(splitLabelStacked?.stacked.interrupted).toBe(true)
+		expect(splitLabelStacked?.stacked.entries.map((entry) => entry.label.text)).toEqual(['A', 'B'])
+		expect(splitLabelStacked?.stacked.entries.map((entry) => entry.value.text)).toEqual([
+			'10',
+			'20',
+		])
 
 		const pipeTable = collectLayoutPipeTable(splitLines('| a | b |\n| - | - |\n| 1 | 2 |'), 0)
 		expect(pipeTable.table.format).toBe('pipe')
