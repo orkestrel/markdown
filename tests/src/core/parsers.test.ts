@@ -1257,6 +1257,53 @@ describe('parseLayout and parseLayoutProvenance', () => {
 		expect(rotatedDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'pair'])
 		expect(rotatedDoc.children[1]).toMatchObject({ structure: 'pair', direction: 'rotated' })
 		verifyLayoutSpans(rotatedDoc, rotatedSpans, rotatedFollowText.length)
+
+		const proseBeforePairText =
+			'The crew walked along the walkway during the warm\nRecorded load: 5.6 m.'
+		const [prosePairDoc, prosePairSpans] = parseLayoutProvenance(proseBeforePairText)
+		expect(prosePairDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'pair'])
+		expect(prosePairDoc.children[1]).toMatchObject({
+			structure: 'pair',
+			direction: 'forward',
+			label: { text: 'Recorded load' },
+			value: { text: '5.6 m.' },
+		})
+		verifyLayoutSpans(prosePairDoc, prosePairSpans, proseBeforePairText.length)
+
+		const blankMultiColText = [
+			'System trace - itemized statement',
+			'Code\n\nID-A\n\nID-B\n\nID-C',
+			'Metric\n\nPeak rate\n\nWindow span\n\nWindow span',
+			'Value\n\n25103\n\n14\n\n39',
+			'Unit\n\nops\n\nms\n\nms',
+		].join('\n\n')
+		const [blankMultiDoc, blankMultiSpans] = parseLayoutProvenance(blankMultiColText)
+		expect(blankMultiDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'stacked'])
+		expect(blankMultiDoc.children[1]).toMatchObject({
+			structure: 'stacked',
+			interrupted: false,
+		})
+		verifyLayoutSpans(blankMultiDoc, blankMultiSpans, blankMultiColText.length)
+
+		const splitWithTitleText = [
+			'Title Line Header Only',
+			'ID',
+			'Code',
+			'Routine batches stretched over 28 to 51 ms.',
+			'Metric A',
+			'Metric B',
+			'10',
+			'20',
+			'30 m',
+			'40 m',
+		].join('\n\n')
+		const [splitTitleDoc, splitTitleSpans] = parseLayoutProvenance(splitWithTitleText)
+		expect(splitTitleDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'stacked'])
+		expect(splitTitleDoc.children[1]).toMatchObject({
+			structure: 'stacked',
+			interrupted: true,
+		})
+		verifyLayoutSpans(splitTitleDoc, splitTitleSpans, splitWithTitleText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {

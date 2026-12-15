@@ -4905,6 +4905,192 @@ export function collectLayoutStacked(
 			}
 		}
 	}
+	const firstLine = lines[start]
+	if (firstLine !== undefined && !isBlankLine(firstLine.text) && isLayoutLabel(firstLine.text)) {
+		const cells: Array<{ readonly line: MarkdownSource; readonly lineIndex: number }> = []
+		const cellScan = { index: start, blankRun: 0 }
+		while (cellScan.index < lines.length && cells.length < 64) {
+			const cellLine = lines[cellScan.index]
+			if (cellLine === undefined) break
+			if (isBlankLine(cellLine.text)) {
+				cellScan.blankRun += 1
+				if (cellScan.blankRun > 2) break
+				cellScan.index += 1
+				continue
+			}
+			const trimmedCell = cellLine.text.trim()
+			if (
+				trimmedCell.length > 64 ||
+				/[.?!;]$/.test(trimmedCell) ||
+				extractSectionHeader(cellLine, lines[cellScan.index + 1]) !== undefined ||
+				extractOutlineMarker(cellLine) !== undefined ||
+				extractLayoutPair(cellLine) !== undefined ||
+				/\s(?:=|--|[-–—]|->)\s/.test(trimmedCell) ||
+				extractFence(cellLine.text) !== undefined ||
+				isQuote(cellLine.text) ||
+				isThematicBreak(cellLine.text) ||
+				/\S[ \t]{2,}\S/.test(cellLine.text)
+			) {
+				break
+			}
+			cells.push({ line: cellLine, lineIndex: cellScan.index })
+			cellScan.blankRun = 0
+			cellScan.index += 1
+		}
+		const firstNum = cells.findIndex((cell) => /^[(\s]*[+-]?[$€£¥]?\d/u.test(cell.line.text.trim()))
+		const labelsBeforeFirstNum =
+			firstNum >= 2 && cells.slice(0, firstNum).every((cell) => isLayoutLabel(cell.line.text))
+		if (labelsBeforeFirstNum) {
+			const valHeaderIdx = firstNum - 1
+			if (valHeaderIdx >= 2) {
+				for (let valColIdx = 1; valColIdx <= 4; valColIdx += 1) {
+					if (valHeaderIdx % valColIdx !== 0) continue
+					const stride = valHeaderIdx / valColIdx
+					const rowCount = stride - 1
+					if (rowCount < 2 || rowCount > 16) continue
+					if ((valColIdx + 1) * stride > cells.length) continue
+					const headersValid = { ok: true }
+					for (let col = 0; col <= valColIdx; col += 1) {
+						const headerCell = cells[col * stride]
+						if (
+							headerCell === undefined ||
+							!isLayoutLabel(headerCell.line.text) ||
+							!/^[A-Z]/u.test(headerCell.line.text.trim())
+						) {
+							headersValid.ok = false
+							break
+						}
+					}
+					if (!headersValid.ok) continue
+					const numericState = { count: 0 }
+					for (let r = 0; r < rowCount; r += 1) {
+						const vCell = cells[valHeaderIdx + 1 + r]
+						if (vCell !== undefined && /^[(\s]*[+-]?[$€£¥]?\d/u.test(vCell.line.text.trim())) {
+							numericState.count += 1
+						}
+					}
+					if (numericState.count < 1 || (rowCount >= 3 && numericState.count < 2)) continue
+					const afterVal = (valColIdx + 1) * stride
+					const consumed = { count: afterVal }
+					const trailHeader = cells[afterVal]
+					if (
+						trailHeader !== undefined &&
+						isLayoutLabel(trailHeader.line.text) &&
+						/^[A-Z]/u.test(trailHeader.line.text.trim())
+					) {
+						if (afterVal + 1 + rowCount <= cells.length) {
+							consumed.count = afterVal + 1 + rowCount
+						} else if (
+							numericState.count >= 1 &&
+							numericState.count < rowCount &&
+							afterVal + 1 + numericState.count <= cells.length
+						) {
+							consumed.count = afterVal + 1 + numericState.count
+						}
+					}
+					const nextUnconsumed = cells[consumed.count]
+					if (
+						nextUnconsumed !== undefined &&
+						/^[a-z0-9(+-]/u.test(nextUnconsumed.line.text.trim())
+					) {
+						continue
+					}
+					if (valColIdx === 1 && consumed.count === afterVal && cells.length === 2 * firstNum) {
+						continue
+					}
+					const bestCol = { index: valColIdx - 1, score: -1 }
+					for (let col = 0; col < valColIdx; col += 1) {
+						const colScore = { total: 0 }
+						for (let r = 0; r < rowCount; r += 1) {
+							const labelText = (cells[col * stride + 1 + r]?.line.text ?? '').trim()
+							const normalized = labelText.replace(/\s+/gu, ' ')
+							const wordCount = normalized.length === 0 ? 0 : normalized.split(' ').length
+							const hasLower = /[a-z]/u.test(normalized)
+							const isCodeToken =
+								wordCount === 1 &&
+								(/^[A-Z]{1,4}[-_][A-Z0-9-]+$/u.test(normalized) ||
+									/^[A-Z]{1,3}\d+$/u.test(normalized) ||
+									/^[A-Z]{1,3}$/u.test(normalized))
+							const tier = isCodeToken
+								? 1
+								: wordCount >= 2 && hasLower
+									? 4
+									: (hasLower && /^[A-Za-z]{2,}(?:'[A-Za-z]+)?$/u.test(normalized)) ||
+										  wordCount >= 2
+										? 3
+										: 2
+							colScore.total += tier
+						}
+						if (colScore.total >= bestCol.score) {
+							bestCol.score = colScore.total
+							bestCol.index = col
+						}
+					}
+					const entries: LayoutStackedEntry[] = []
+					for (let r = 0; r < rowCount; r += 1) {
+						const labelCell = cells[bestCol.index * stride + 1 + r]
+						const valueCell = cells[valColIdx * stride + 1 + r]
+						if (labelCell !== undefined && valueCell !== undefined) {
+							entries.push({
+								label: trimSource(labelCell.line),
+								value: trimSource(valueCell.line),
+							})
+						}
+					}
+					const lastCell = cells[consumed.count - 1]
+					const afterHeaded = lastCell === undefined ? undefined : lines[lastCell.lineIndex + 1]
+					if (
+						entries.length === rowCount &&
+						lastCell !== undefined &&
+						(afterHeaded === undefined || isBlankLine(afterHeaded.text))
+					) {
+						return {
+							stacked: { structure: 'stacked', entries, interrupted: false },
+							next: lastCell.lineIndex + 1,
+						}
+					}
+				}
+			}
+			const rowCount = firstNum
+			if (rowCount >= 2 && rowCount <= 16 && cells.length >= 2 * rowCount) {
+				const firstCell = cells[0]
+				const lastCell = cells[2 * rowCount - 1]
+				const afterBlock = cells[2 * rowCount]
+				const afterLine = lastCell === undefined ? undefined : lines[lastCell.lineIndex + 1]
+				const spanLen =
+					firstCell !== undefined && lastCell !== undefined
+						? lastCell.lineIndex - firstCell.lineIndex + 1
+						: 0
+				const hasBlankInside = spanLen > 2 * rowCount
+				if (
+					firstCell !== undefined &&
+					lastCell !== undefined &&
+					hasBlankInside &&
+					(afterBlock === undefined ||
+						!/^[(\s]*[+-]?[$€£¥]?\d/u.test(afterBlock.line.text.trim())) &&
+					(afterLine === undefined || isBlankLine(afterLine.text))
+				) {
+					const entries: LayoutStackedEntry[] = []
+					for (let r = 0; r < rowCount; r += 1) {
+						const labelCell = cells[r]
+						const valueCell = cells[rowCount + r]
+						if (labelCell !== undefined && valueCell !== undefined) {
+							entries.push({
+								label: trimSource(labelCell.line),
+								value: trimSource(valueCell.line),
+							})
+						}
+					}
+					if (entries.length === rowCount) {
+						return {
+							stacked: { structure: 'stacked', entries, interrupted: false },
+							next: lastCell.lineIndex + 1,
+						}
+					}
+				}
+			}
+		}
+	}
 	const splitLabels: MarkdownSource[] = []
 	const splitScan = { index: start, notes: 0, sawProse: false, trailingBlank: false }
 	while (splitScan.index < lines.length && splitLabels.length < 16) {
@@ -4961,13 +5147,27 @@ export function collectLayoutStacked(
 			collectLayoutWhitespaceTable(lines, valStart.index) === undefined
 		) {
 			const splitValues: MarkdownSource[] = []
-			const splitValid = { ok: true }
-			for (let j = 0; j < splitCount; j += 1) {
-				const v = lines[valStart.index + j]
-				if (v === undefined || isBlankLine(v.text)) {
-					splitValid.ok = false
-					break
+			const valCursor = {
+				index: valStart.index,
+				blankRun: 0,
+				sawBlankInValues: false,
+				lastLineIndex: valStart.index - 1,
+				ok: true,
+			}
+			while (valCursor.index < lines.length && splitValues.length < splitCount) {
+				const v = lines[valCursor.index]
+				if (v === undefined) break
+				if (isBlankLine(v.text)) {
+					valCursor.blankRun += 1
+					if (valCursor.blankRun > 2) {
+						valCursor.ok = false
+						break
+					}
+					valCursor.sawBlankInValues = true
+					valCursor.index += 1
+					continue
 				}
+				valCursor.blankRun = 0
 				const trimmedVal = v.text.trim()
 				if (
 					trimmedVal.length > 64 ||
@@ -4978,22 +5178,34 @@ export function collectLayoutStacked(
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||
 					/\S[ \t]{2,}\S/.test(v.text) ||
-					(!hadBlankBeforeVal && (isLayoutLabel(v.text) || /[.?!;]$/.test(trimmedVal)))
+					((!hadBlankBeforeVal || valCursor.sawBlankInValues) && /[.?!;]$/.test(trimmedVal)) ||
+					(!hadBlankBeforeVal && isLayoutLabel(v.text))
 				) {
-					splitValid.ok = false
+					valCursor.ok = false
 					break
 				}
 				splitValues.push(trimSource(v))
+				valCursor.lastLineIndex = valCursor.index
+				valCursor.index += 1
 			}
-			const afterSplit = lines[valStart.index + splitCount]
-			if (splitValid.ok && (afterSplit === undefined || isBlankLine(afterSplit.text))) {
+			const firstSplitValOk =
+				!valCursor.sawBlankInValues ||
+				/^[(\s]*[+-]?[$€£¥]?\d/u.test((splitValues[0]?.text ?? '').trim())
+			const nextIdx = valCursor.lastLineIndex + 1
+			const afterSplit = lines[nextIdx]
+			if (
+				valCursor.ok &&
+				splitValues.length === splitCount &&
+				firstSplitValOk &&
+				(afterSplit === undefined || isBlankLine(afterSplit.text))
+			) {
 				const entries: LayoutStackedEntry[] = splitLabels.map((label, idx) => ({
 					label,
 					value: splitValues[idx] ?? { text: '', segments: [] },
 				}))
 				return {
 					stacked: { structure: 'stacked', entries, interrupted: true },
-					next: valStart.index + splitCount,
+					next: nextIdx,
 				}
 			}
 		}

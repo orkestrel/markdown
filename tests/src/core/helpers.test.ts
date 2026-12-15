@@ -3325,6 +3325,157 @@ describe('layout helpers', () => {
 		expect(extractLayoutPair(goodPairB)).toMatchObject({ direction: 'forward' })
 	})
 
+	it('collects blank-line-separated 2-column, 3/4-column headed, and interrupted split-label stacks', () => {
+		const twoColBlank = collectLayoutStacked(
+			splitLines(
+				[
+					'Batch',
+					'',
+					'Code',
+					'',
+					'Peak load',
+					'',
+					'Target span',
+					'',
+					'Mode flag',
+					'',
+					'70969',
+					'',
+					'70966',
+					'',
+					'10.7 m',
+					'',
+					'97 m',
+					'',
+					'nominal',
+				].join('\n'),
+			),
+			0,
+		)
+		expect(twoColBlank?.stacked.interrupted).toBe(false)
+		expect(twoColBlank?.stacked.entries.map((entry) => entry.label.text)).toEqual([
+			'Batch',
+			'Code',
+			'Peak load',
+			'Target span',
+			'Mode flag',
+		])
+		expect(twoColBlank?.stacked.entries.map((entry) => entry.value.text)).toEqual([
+			'70969',
+			'70966',
+			'10.7 m',
+			'97 m',
+			'nominal',
+		])
+
+		const fourColHeaded = collectLayoutStacked(
+			splitLines(
+				[
+					'Code',
+					'ID-A',
+					'ID-B',
+					'ID-C',
+					'ID-D',
+					'ID-E',
+					'Metric',
+					'Peak rate',
+					'Queue depth',
+					'Window span',
+					'Window span',
+					'Health state',
+					'Value',
+					'25103',
+					'6572',
+					'14',
+					'39',
+					'valid',
+					'Unit',
+					'ops',
+					'ops',
+					'ms',
+					'ms',
+				].join('\n\n'),
+			),
+			0,
+		)
+		expect(fourColHeaded?.stacked.interrupted).toBe(false)
+		expect(fourColHeaded?.stacked.entries.map((entry) => entry.label.text)).toEqual([
+			'Peak rate',
+			'Queue depth',
+			'Window span',
+			'Window span',
+			'Health state',
+		])
+		expect(fourColHeaded?.stacked.entries.map((entry) => entry.value.text)).toEqual([
+			'25103',
+			'6572',
+			'14',
+			'39',
+			'valid',
+		])
+
+		const threeColHeaded = collectLayoutStacked(
+			splitLines(
+				[
+					'Metric',
+					'Peak rate',
+					'Queue depth',
+					'Window span',
+					'Value',
+					'120',
+					'45',
+					'14',
+					'Unit',
+					'ops',
+					'ops',
+					'ms',
+				].join('\n\n'),
+			),
+			0,
+		)
+		expect(threeColHeaded?.stacked.interrupted).toBe(false)
+		expect(threeColHeaded?.stacked.entries.map((entry) => entry.label.text)).toEqual([
+			'Peak rate',
+			'Queue depth',
+			'Window span',
+		])
+		expect(threeColHeaded?.stacked.entries.map((entry) => entry.value.text)).toEqual([
+			'120',
+			'45',
+			'14',
+		])
+
+		const splitBlank = collectLayoutStacked(
+			splitLines(
+				[
+					'ID',
+					'Code',
+					'Routine batches stretched over 28 to 51 ms.',
+					'Metric A',
+					'Metric B',
+					'10',
+					'20',
+					'30 m',
+					'40 m',
+				].join('\n\n'),
+			),
+			0,
+		)
+		expect(splitBlank?.stacked.interrupted).toBe(true)
+		expect(splitBlank?.stacked.entries.map((entry) => entry.label.text)).toEqual([
+			'ID',
+			'Code',
+			'Metric A',
+			'Metric B',
+		])
+		expect(splitBlank?.stacked.entries.map((entry) => entry.value.text)).toEqual([
+			'10',
+			'20',
+			'30 m',
+			'40 m',
+		])
+	})
+
 	it('walks and flattens LayoutTreeNodes iteratively within MARKDOWN_MAX_DEPTH', () => {
 		const seen: string[] = []
 		const sample = {
