@@ -646,8 +646,10 @@ export function parseLayoutBlocks(
 				(nextPair !== undefined &&
 					(nextPair.direction === 'rotated' ||
 						prevTrimmed.length === 0 ||
-						/[.?!:;]$/.test(prevTrimmed) ||
-						!/^[a-z]/u.test(candidate.text.trim())))
+						/[.?!;]$/.test(prevTrimmed) ||
+						(prevTrimmed.endsWith(':') || prevTrimmed.endsWith('=')
+							? !/^[a-z0-9(+-]/u.test(candidate.text.trim())
+							: !/^[a-z]/u.test(candidate.text.trim()))))
 			) {
 				break
 			}

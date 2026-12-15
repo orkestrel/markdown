@@ -4569,9 +4569,13 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 		if (
 			right.text.length > 0 &&
 			!right.text.endsWith(':') &&
-			!(/[.?!]\s+\S/.test(right.text) && right.text.includes(':')) &&
+			!(
+				/[.?!]\s+\S/u.test(right.text) &&
+				(right.text.includes(':') || !/[.?!;]$/.test(right.text))
+			) &&
 			left.text.length > 0 &&
 			left.text.length <= 64 &&
+			!/[.?!;]\s+\S/u.test(left.text) &&
 			!left.text.includes(' - ') &&
 			!left.text.includes(' -- ') &&
 			!left.text.includes(' = ') &&

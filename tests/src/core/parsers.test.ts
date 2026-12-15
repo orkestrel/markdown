@@ -1304,6 +1304,32 @@ describe('parseLayout and parseLayoutProvenance', () => {
 			interrupted: true,
 		})
 		verifyLayoutSpans(splitTitleDoc, splitTitleSpans, splitWithTitleText.length)
+
+		const wrappedAfterColonText =
+			'Alpha score: 728 pts. Beta ratio: 59.9 pct. Beta ratio:\n63.3 pct. Gamma span: 14 ms.'
+		const [afterColonDoc, afterColonSpans] = parseLayoutProvenance(wrappedAfterColonText)
+		expect(afterColonDoc.children).toHaveLength(1)
+		expect(afterColonDoc.children[0]?.structure).toBe('paragraph')
+		expect(flattenLayoutText(afterColonDoc)).toBe(
+			'Alpha score: 728 pts. Beta ratio: 59.9 pct. Beta ratio: 63.3 pct. Gamma span: 14 ms.',
+		)
+		verifyLayoutSpans(afterColonDoc, afterColonSpans, wrappedAfterColonText.length)
+
+		const wrappedMidLabelText = 'Alpha score: 728 pts. Beta\nratio: 63.3 pct.'
+		const [midLabelDoc, midLabelSpans] = parseLayoutProvenance(wrappedMidLabelText)
+		expect(midLabelDoc.children).toHaveLength(1)
+		expect(midLabelDoc.children[0]?.structure).toBe('paragraph')
+		expect(flattenLayoutText(midLabelDoc)).toBe('Alpha score: 728 pts. Beta ratio: 63.3 pct.')
+		verifyLayoutSpans(midLabelDoc, midLabelSpans, wrappedMidLabelText.length)
+
+		const introColonPairsText = 'Summary of readings:\nGross mass: 120 kg\nTare mass: 40 kg'
+		const [introPairsDoc, introPairsSpans] = parseLayoutProvenance(introColonPairsText)
+		expect(introPairsDoc.children.map((node) => node.structure)).toEqual([
+			'paragraph',
+			'pair',
+			'pair',
+		])
+		verifyLayoutSpans(introPairsDoc, introPairsSpans, introColonPairsText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {

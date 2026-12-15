@@ -3313,16 +3313,25 @@ describe('layout helpers', () => {
 			),
 		).toBeUndefined()
 
-		for (const badPair of ['Note - Metric: 10 m', 'Alpha: 10. Beta:', 'Alpha: 10. Beta: 20']) {
+		for (const badPair of [
+			'Note - Metric: 10 m',
+			'Alpha: 10. Beta:',
+			'Alpha: 10. Beta: 20',
+			'63.3 pct. Recorded span: 14 ms.',
+			'59.9 pct; Recorded span: 14 ms.',
+			'Alpha: 728 pts. Beta metric',
+		]) {
 			const line = splitLines(badPair)[0]
 			if (!line) throw new Error('expected pair line')
 			expect(extractLayoutPair(line)).toBeUndefined()
 		}
 		const goodPairA = splitLines('Timeout: 30 s')[0]
 		const goodPairB = splitLines('Max Latency: 12 ms')[0]
-		if (!goodPairA || !goodPairB) throw new Error('expected valid pair lines')
+		const goodPairC = splitLines('Note: First. Second.')[0]
+		if (!goodPairA || !goodPairB || !goodPairC) throw new Error('expected valid pair lines')
 		expect(extractLayoutPair(goodPairA)).toMatchObject({ direction: 'forward' })
 		expect(extractLayoutPair(goodPairB)).toMatchObject({ direction: 'forward' })
+		expect(extractLayoutPair(goodPairC)).toMatchObject({ direction: 'forward' })
 	})
 
 	it('collects blank-line-separated 2-column, 3/4-column headed, and interrupted split-label stacks', () => {
