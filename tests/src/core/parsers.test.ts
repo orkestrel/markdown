@@ -1251,6 +1251,12 @@ describe('parseLayout and parseLayoutProvenance', () => {
 			'Note - Alpha: 8.1 m. Note - Beta: 162 m. Note - Gamma status: ready.',
 		)
 		verifyLayoutSpans(wrappedDoc, wrappedSpans, wrappedColonText.length)
+
+		const rotatedFollowText = 'Width = 14 kg\n42 kg -- Tare weight'
+		const [rotatedDoc, rotatedSpans] = parseLayoutProvenance(rotatedFollowText)
+		expect(rotatedDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'pair'])
+		expect(rotatedDoc.children[1]).toMatchObject({ structure: 'pair', direction: 'rotated' })
+		verifyLayoutSpans(rotatedDoc, rotatedSpans, rotatedFollowText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {
