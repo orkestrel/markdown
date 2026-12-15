@@ -83,10 +83,10 @@
 		"@orkestrel/scaffold": "^0.0.166",
 		"@orkestrel/test": "^0.0.60",
 		"@types/node": "^26.6.12",
-		"oxfmt": "^0.82.0",
+		"oxfmt": "^0.83.0",
 		"oxlint": "1.96.0",
 		"typescript": "^7.0.2",
-		"vite": "^8.4.2",
+		"vite": "^8.4.4",
 		"vitest": "^5.1.2"
 	},
 	"engines": {
