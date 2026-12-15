@@ -59,7 +59,7 @@ export class Markdown implements MarkdownInterface {
 		if (isString(input)) {
 			const [document, spans] = parseMarkdownProvenance(input)
 			this.#document = document
-			this.#spans = new Map(spans)
+			this.#spans = spans instanceof Map ? spans : new Map(spans)
 		} else {
 			this.#document = input
 			this.#spans = new Map()

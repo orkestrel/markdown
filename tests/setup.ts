@@ -11,12 +11,14 @@ import type {
 	EmphasisNode,
 	HeadingNode,
 	InlineNode,
+	LayoutTreeNode,
 	LinkNode,
 	ListNode,
 	MarkdownDocument,
 	MarkdownNode,
 	MarkdownHandlerMap,
 	MarkdownProjection,
+	MarkdownSpan,
 	ParagraphNode,
 	TableNode,
 } from '@src/core'
@@ -763,7 +765,7 @@ export const blockCases: ReadonlyArray<{
 	readonly kinds: readonly string[]
 }> = [
 	{ markdown: 'para\n```\ncode\n```', kinds: ['paragraph', 'fence'] },
-	{ markdown: 'para\n---', kinds: ['paragraph', 'rule'] },
+	{ markdown: 'para\n***', kinds: ['paragraph', 'rule'] },
 	{ markdown: 'para\n> quote', kinds: ['paragraph', 'blockquote'] },
 	{ markdown: 'para\n- item', kinds: ['paragraph', 'list'] },
 	{ markdown: 'para\n| a | b |\n| - | - |', kinds: ['paragraph', 'table'] },
@@ -833,4 +835,65 @@ export function* yieldTrackedMarkdownIndices(state: {
 export function* yieldCompletedMarkdownIndices(): Generator<number, number> {
 	yield 0
 	return 99
+}
+
+/** Collects every valid node inside a `LayoutDocument` AST and verifies span bounds. */
+export function verifyLayoutSpans(
+	document: LayoutTreeNode,
+	spans: ReadonlyMap<LayoutTreeNode, MarkdownSpan>,
+	totalLength: number,
+): number {
+	const stack: LayoutTreeNode[] = [document]
+	const state = { count: 0 }
+	while (stack.length > 0) {
+		const node = stack.pop()
+		if (node === undefined) continue
+		const span = spans.get(node)
+		if (span === undefined || span.start < 0 || span.end < span.start || span.end > totalLength) {
+			throw new Error(`Missing or out-of-bounds span on ${node.structure}`)
+		}
+		state.count += 1
+		if (
+			node.structure === 'document' ||
+			node.structure === 'section' ||
+			node.structure === 'quote'
+		) {
+			for (const child of node.children) stack.push(child)
+		} else if (node.structure === 'outline') {
+			for (const entry of node.entries) stack.push(entry)
+		} else if (node.structure === 'entry') {
+			for (const child of node.children) stack.push(child)
+		}
+	}
+	return state.count
+}
+
+/** Builds a cyclic `LayoutSection` object to verify guard totality. */
+export function buildCyclicLayoutSection(): unknown {
+	const section: {
+		structure: string
+		level: number
+		title: { text: string; segments: unknown[] }
+		children: unknown[]
+	} = {
+		structure: 'section',
+		level: 1,
+		title: { text: 'cycle', segments: [] },
+		children: [],
+	}
+	section.children.push(section)
+	return section
+}
+
+/** Builds an arbitrarily deep `LayoutSection` chain to verify stack safety in layout guards. */
+export function buildDeepLayoutSection(levels: number): unknown {
+	return Array.from({ length: Math.ceil(levels) }).reduce<unknown>(
+		(child) => ({
+			structure: 'section',
+			level: 2,
+			title: { text: 'deep', segments: [] },
+			children: [child],
+		}),
+		{ structure: 'rule' },
+	)
 }

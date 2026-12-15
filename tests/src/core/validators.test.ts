@@ -8,8 +8,25 @@
 import {
 	isBlockNode,
 	isInlineNode,
+	isLayoutCard,
+	isLayoutCode,
+	isLayoutDocument,
+	isLayoutNode,
+	isLayoutOutline,
+	isLayoutOutlineEntry,
+	isLayoutPair,
+	isLayoutParagraph,
+	isLayoutQuote,
+	isLayoutRule,
+	isLayoutSection,
+	isLayoutStacked,
+	isLayoutStackedEntry,
+	isLayoutTable,
 	isMarkdownDocument,
 	isMarkdownNode,
+	isMarkdownSource,
+	isOutlineMarker,
+	parseLayout,
 	parseMarkdown,
 } from '@src/core'
 import { describe, expect, it } from 'vitest'
@@ -17,9 +34,11 @@ import {
 	samples,
 	assertInlineNode,
 	assertListNode,
+	buildCyclicLayoutSection,
 	buildCyclicNode,
 	buildDeepBlockNode,
 	buildDeepInlineNode,
+	buildDeepLayoutSection,
 	buildHostileNode,
 	firstBlock,
 } from '../../setup.js'
@@ -40,6 +59,99 @@ describe('parser AST validators', () => {
 			expect(guard(document)).toBe(false)
 			expect(guard(item)).toBe(false)
 		}
+	})
+})
+
+describe('layout AST validators', () => {
+	it('validates every parsed LayoutNode kind and full LayoutDocument', () => {
+		const layoutDoc = parseLayout(
+			'# Heading\n\n- bullet\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nKey: Value\n\nA\nB\n\n1\n2\n\n```\ncode\n```\n\n> quoted\n\n---\n\nParagraph text',
+		)
+		expect(isLayoutDocument(layoutDoc)).toBe(true)
+		for (const child of layoutDoc.children) {
+			expect(isLayoutNode(child)).toBe(true)
+		}
+		expect(
+			isOutlineMarker({
+				text: '1.',
+				format: 'decimal',
+				delimiter: '.',
+				ordinal: 1,
+				indent: 0,
+				span: { start: 0, end: 2 },
+			}),
+		).toBe(true)
+		expect(isMarkdownSource({ text: 'ok', segments: [{ offset: 0, start: 0, end: 2 }] })).toBe(true)
+		expect(
+			isLayoutStackedEntry({
+				label: { text: 'a', segments: [] },
+				value: { text: 'b', segments: [] },
+			}),
+		).toBe(true)
+		expect(isLayoutRule({ structure: 'rule' })).toBe(true)
+		expect(isLayoutParagraph({ structure: 'paragraph', source: { text: 'p', segments: [] } })).toBe(
+			true,
+		)
+		expect(isLayoutCode({ structure: 'code', source: { text: 'c', segments: [] } })).toBe(true)
+		expect(
+			isLayoutPair({
+				structure: 'pair',
+				direction: 'forward',
+				label: { text: 'k', segments: [] },
+				value: { text: 'v', segments: [] },
+			}),
+		).toBe(true)
+		expect(
+			isLayoutCard({
+				structure: 'card',
+				label: { text: 'k', segments: [] },
+				value: { text: 'v', segments: [] },
+			}),
+		).toBe(true)
+		expect(isLayoutStacked({ structure: 'stacked', entries: [], interrupted: false })).toBe(true)
+		expect(
+			isLayoutTable({ structure: 'table', format: 'pipe', header: [], rows: [], align: [] }),
+		).toBe(true)
+		expect(
+			isLayoutOutline({ structure: 'outline', format: 'bullet', delimiter: '-', entries: [] }),
+		).toBe(true)
+		expect(
+			isLayoutOutlineEntry({
+				structure: 'entry',
+				marker: {
+					text: '-',
+					format: 'bullet',
+					delimiter: '-',
+					indent: 0,
+					span: { start: 0, end: 1 },
+				},
+				content: { text: 'x', segments: [] },
+				children: [],
+			}),
+		).toBe(true)
+		expect(
+			isLayoutSection({
+				structure: 'section',
+				level: 1,
+				title: { text: 's', segments: [] },
+				children: [],
+			}),
+		).toBe(true)
+		expect(isLayoutQuote({ structure: 'quote', children: [] })).toBe(true)
+	})
+
+	it('remains total and returns false on malformed, cyclic, deep, or hostile values', () => {
+		const bogus = [null, undefined, 42, 'section', {}, { structure: 'unknown' }]
+		for (const input of bogus) {
+			expect(isLayoutDocument(input)).toBe(false)
+			expect(isLayoutNode(input)).toBe(false)
+		}
+		expect(isLayoutNode(buildCyclicLayoutSection())).toBe(false)
+		expect(isLayoutNode(buildHostileNode())).toBe(false)
+		expect(() => {
+			const deepResult = isLayoutNode(buildDeepLayoutSection(5000))
+			expect(typeof deepResult).toBe('boolean')
+		}).not.toThrow()
 	})
 })
 

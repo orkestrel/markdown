@@ -2,6 +2,16 @@ import type {
 	BlockNode,
 	FenceBlock,
 	InlineNode,
+	LayoutCode,
+	LayoutDocument,
+	LayoutNode,
+	LayoutOptions,
+	LayoutParagraph,
+	LayoutParseResult,
+	LayoutQuote,
+	LayoutRule,
+	LayoutSection,
+	LayoutTreeNode,
 	MarkdownDocument,
 	MarkdownNode,
 	MarkdownParseResult,
@@ -10,11 +20,20 @@ import type {
 } from './types.js'
 import {
 	coalesceText,
+	collectLayoutCard,
+	collectLayoutOutline,
+	collectLayoutPipeTable,
+	collectLayoutStacked,
+	collectLayoutWhitespaceTable,
 	collectList,
 	collectTable,
 	extractFence,
 	extractHeading,
+	extractLayoutPair,
 	extractListItem,
+	extractOutlineMarker,
+	extractSectionHeader,
+	extractSetextLevel,
 	isBlankLine,
 	isFenceClose,
 	isQuote,
@@ -30,8 +49,9 @@ import {
 	splitLines,
 	startsBlock,
 	stripQuote,
+	unwrapLayoutSources,
 } from './helpers.js'
-import { MAX_DEPTH } from '@orkestrel/html'
+import { DEFAULT_LAYOUT_TAB, MARKDOWN_MAX_DEPTH } from './constants.js'
 import { MarkdownLineIterator } from './MarkdownLineIterator.js'
 
 /**
@@ -52,19 +72,21 @@ import { MarkdownLineIterator } from './MarkdownLineIterator.js'
 export function parseBlocks(
 	lines: readonly MarkdownSource[],
 	depth: number,
-	spans = new Map<MarkdownNode, MarkdownSpan>(),
+	spans?: Map<MarkdownNode, MarkdownSpan>,
 	end?: number,
 ): readonly BlockNode[] {
 	const text = lines.map((line) => line.text)
-	if (depth >= MAX_DEPTH) {
+	if (depth >= MARKDOWN_MAX_DEPTH) {
 		if (lines.length === 0) return []
 		const source = joinSources(lines, '\n')
 		const inline: InlineNode = { element: 'text', value: source.text }
 		const paragraph: BlockNode = { element: 'paragraph', children: [inline] }
-		const span = projectMarkdownSpan(source, 0, source.text.length)
-		if (span !== undefined) {
-			spans.set(inline, span)
-			spans.set(paragraph, span)
+		if (spans !== undefined) {
+			const span = projectMarkdownSpan(source, 0, source.text.length)
+			if (span !== undefined) {
+				spans.set(inline, span)
+				spans.set(paragraph, span)
+			}
 		}
 		return [paragraph]
 	}
@@ -95,19 +117,23 @@ export function parseBlocks(
 					'\n',
 				).text,
 			}
-			const source = joinSources(lines.slice(start, next), '\n')
-			const span = projectMarkdownSpan(source, 0, source.text.length)
-			if (span !== undefined)
-				spans.set(node, !closed && end !== undefined ? { start: span.start, end } : span)
+			if (spans !== undefined) {
+				const source = joinSources(lines.slice(start, next), '\n')
+				const span = projectMarkdownSpan(source, 0, source.text.length)
+				if (span !== undefined)
+					spans.set(node, !closed && end !== undefined ? { start: span.start, end } : span)
+			}
 			blocks.push(node)
 			return next
 		}
 		if (isThematicBreak(line)) {
 			const node: BlockNode = { element: 'rule' }
-			const source = lines[index]
-			const span =
-				source === undefined ? undefined : projectMarkdownSpan(source, 0, source.text.length)
-			if (span !== undefined) spans.set(node, span)
+			if (spans !== undefined) {
+				const source = lines[index]
+				const span =
+					source === undefined ? undefined : projectMarkdownSpan(source, 0, source.text.length)
+				if (span !== undefined) spans.set(node, span)
+			}
 			blocks.push(node)
 			return index + 1
 		}
@@ -123,9 +149,11 @@ export function parseBlocks(
 				level: heading.level,
 				children: coalesceText(scanInlineSource(content, 0, content.text.length, spans), spans),
 			}
-			const span =
-				source === undefined ? undefined : projectMarkdownSpan(source, 0, source.text.length)
-			if (span !== undefined) spans.set(node, span)
+			if (spans !== undefined) {
+				const span =
+					source === undefined ? undefined : projectMarkdownSpan(source, 0, source.text.length)
+				if (span !== undefined) spans.set(node, span)
+			}
 			blocks.push(node)
 			return index + 1
 		}
@@ -142,8 +170,14 @@ export function parseBlocks(
 				quoted.push([cursor, stripQuote(quotedLine)])
 			}
 			const next = quoted.length === 0 ? index : (quoted.at(-1)?.[0] ?? index) + 1
-			const source = joinSources(lines.slice(start, next), '\n')
-			const span = projectMarkdownSpan(source, 0, source.text.length)
+			const span =
+				spans !== undefined || (next === lines.length && end !== undefined)
+					? projectMarkdownSpan(
+							joinSources(lines.slice(start, next), '\n'),
+							0,
+							joinSources(lines.slice(start, next), '\n').text.length,
+						)
+					: undefined
 			const node: BlockNode = {
 				element: 'blockquote',
 				children: parseBlocks(
@@ -153,7 +187,7 @@ export function parseBlocks(
 					next === lines.length && end !== undefined ? end : span?.end,
 				),
 			}
-			if (span !== undefined) spans.set(node, span)
+			if (spans !== undefined && span !== undefined) spans.set(node, span)
 			blocks.push(node)
 			return next
 		}
@@ -162,7 +196,8 @@ export function parseBlocks(
 			blocks.push(table.node)
 			return table.next
 		}
-		if (extractListItem(line)) {
+		const listItem = extractListItem(line)
+		if (listItem !== undefined && listItem.indent < 4) {
 			const list = collectList(lines, index, depth, spans, end)
 			blocks.push(list.node)
 			return list.next
@@ -172,13 +207,39 @@ export function parseBlocks(
 		while (
 			indices.value !== undefined &&
 			!isBlankLine(text[indices.value] ?? '') &&
+			extractSetextLevel(text[indices.value] ?? '') === undefined &&
 			!startsBlock(text, indices.value)
 		) {
 			const cursor = indices.next().value
 			if (cursor === undefined) break
 			paragraph.push([cursor, lines[cursor]])
 		}
-		const next = paragraph.length === 0 ? index : (paragraph.at(-1)?.[0] ?? index) + 1
+		const afterPara = (paragraph.at(-1)?.[0] ?? index) + 1
+		const setextLevel = extractSetextLevel(text[afterPara] ?? '')
+		if (setextLevel !== undefined && indices.value === afterPara) {
+			indices.next()
+			const next = afterPara + 1
+			const content = paragraph.flatMap(([, source]) => (source === undefined ? [] : [source]))
+			const source = joinSources(
+				content.map((paragraphLine, position) =>
+					normalizeParagraphLine(paragraphLine, position < content.length - 1),
+				),
+				'\n',
+			)
+			const node: BlockNode = {
+				element: 'heading',
+				level: setextLevel,
+				children: coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans),
+			}
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(node, span)
+			}
+			blocks.push(node)
+			return next
+		}
+		const next = afterPara
 		const content = paragraph.flatMap(([, source]) => (source === undefined ? [] : [source]))
 		const source = joinSources(
 			content.map((paragraphLine, position) =>
@@ -190,9 +251,11 @@ export function parseBlocks(
 			element: 'paragraph',
 			children: coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans),
 		}
-		const region = joinSources(lines.slice(start, next), '\n')
-		const span = projectMarkdownSpan(region, 0, region.text.length)
-		if (span !== undefined) spans.set(node, span)
+		if (spans !== undefined) {
+			const region = joinSources(lines.slice(start, next), '\n')
+			const span = projectMarkdownSpan(region, 0, region.text.length)
+			if (span !== undefined) spans.set(node, span)
+		}
 		blocks.push(node)
 		return next
 	}, 0)
@@ -213,8 +276,10 @@ export function parseBlocks(
  * ```
  */
 export function parseMarkdown(markdown: string): MarkdownDocument {
-	const [document] = parseMarkdownProvenance(markdown)
-	return document
+	return {
+		element: 'document',
+		children: parseBlocks(splitLines(markdown), 0),
+	}
 }
 
 /**
@@ -244,8 +309,8 @@ export function parseMarkdownProvenance(markdown: string): MarkdownParseResult {
 	const nodes: MarkdownNode[] = [document]
 	for (const node of nodes) for (const child of listChildren(node)) nodes.push(child)
 	const present = new Set(nodes)
-	const spans = new Map([...memo].filter(([node]) => present.has(node)))
-	return [document, spans]
+	for (const [node] of memo) if (!present.has(node)) memo.delete(node)
+	return [document, memo]
 }
 
 /**
@@ -297,4 +362,375 @@ export function parseFence(text: string): FenceBlock | undefined {
 		...(opener.lang === undefined ? {} : { language: opener.lang }),
 		text: lines.slice(bodyOffset, close).join('\n'),
 	}
+}
+
+/**
+ * Parses a slice of layout line sources into structured {@link LayoutNode} blocks with section
+ * hierarchy, nested outlines, tables, cards, key-value pairs, stacked declarations, verbatim
+ * code, quotes, thematic breaks, and unwrapped flowing paragraphs.
+ *
+ * @param lines - Line sources carrying original UTF-16 coordinates
+ * @param depth - Current nesting depth (capped at {@link MARKDOWN_MAX_DEPTH})
+ * @param tab - Tab-stop width in columns
+ * @param spans - Optional provenance map recording UTF-16 spans for every emitted node
+ * @returns Parsed `LayoutNode` sequence
+ *
+ * @example
+ * ```ts
+ * parseLayoutBlocks(splitLines('# Title\n\nBody text'), 0, 4).length // 1
+ * ```
+ */
+export function parseLayoutBlocks(
+	lines: readonly MarkdownSource[],
+	depth: number,
+	tab = DEFAULT_LAYOUT_TAB,
+	spans?: Map<LayoutTreeNode, MarkdownSpan>,
+): readonly LayoutNode[] {
+	if (depth >= MARKDOWN_MAX_DEPTH) {
+		if (lines.length === 0) return []
+		const degraded: LayoutParagraph = {
+			structure: 'paragraph',
+			source: joinSources(lines, '\n'),
+		}
+		if (spans !== undefined) {
+			const span = projectMarkdownSpan(degraded.source, 0, degraded.source.text.length)
+			if (span !== undefined) spans.set(degraded, span)
+		}
+		return [degraded]
+	}
+	const rootChildren: LayoutNode[] = []
+	const sectionStack: Array<{
+		readonly level: number
+		readonly marker: MarkdownSource | undefined
+		readonly title: MarkdownSource
+		readonly children: LayoutNode[]
+		readonly startLine: number
+		readonly endBox: { value: number }
+	}> = []
+	const cursor = { index: 0 }
+	while (cursor.index < lines.length) {
+		const line = lines[cursor.index]
+		if (line === undefined || isBlankLine(line.text)) {
+			cursor.index += 1
+			continue
+		}
+		const fence = extractFence(line.text)
+		if (fence !== undefined) {
+			const body: MarkdownSource[] = []
+			const scan = { endLine: cursor.index + 1 }
+			while (scan.endLine < lines.length) {
+				const candidate = lines[scan.endLine]
+				if (candidate === undefined) break
+				if (isFenceClose(candidate.text, fence.marker)) {
+					scan.endLine += 1
+					break
+				}
+				body.push(candidate)
+				scan.endLine += 1
+			}
+			const codeNode: LayoutCode = {
+				structure: 'code',
+				...(fence.lang === undefined ? {} : { lang: fence.lang }),
+				source: joinSources(body, '\n'),
+			}
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(cursor.index, scan.endLine), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(codeNode, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(codeNode)
+				for (const s of sectionStack) s.endBox.value = scan.endLine
+			} else {
+				rootChildren.push(codeNode)
+			}
+			cursor.index = scan.endLine
+			continue
+		}
+		if (isThematicBreak(line.text)) {
+			const ruleNode: LayoutRule = { structure: 'rule' }
+			if (spans !== undefined) {
+				const span = projectMarkdownSpan(line, 0, line.text.length)
+				if (span !== undefined) spans.set(ruleNode, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(ruleNode)
+				for (const s of sectionStack) s.endBox.value = cursor.index + 1
+			} else {
+				rootChildren.push(ruleNode)
+			}
+			cursor.index += 1
+			continue
+		}
+		if (isQuote(line.text)) {
+			const start = cursor.index
+			const quoted: MarkdownSource[] = []
+			while (cursor.index < lines.length) {
+				const q = lines[cursor.index]
+				if (q === undefined || !isQuote(q.text)) break
+				quoted.push(stripQuote(q))
+				cursor.index += 1
+			}
+			const quoteNode: LayoutQuote = {
+				structure: 'quote',
+				children: parseLayoutBlocks(quoted, depth + 1, tab, spans),
+			}
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, cursor.index), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(quoteNode, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(quoteNode)
+				for (const s of sectionStack) s.endBox.value = cursor.index
+			} else {
+				rootChildren.push(quoteNode)
+			}
+			continue
+		}
+		const sectionHeader = extractSectionHeader(line, lines[cursor.index + 1], tab)
+		if (sectionHeader !== undefined) {
+			while (sectionStack.length > 0) {
+				const top = sectionStack[sectionStack.length - 1]
+				if (top === undefined || top.level < sectionHeader.level) break
+				sectionStack.pop()
+				const built: LayoutSection = {
+					structure: 'section',
+					level: top.level,
+					...(top.marker === undefined ? {} : { marker: top.marker }),
+					title: top.title,
+					children: top.children,
+				}
+				if (spans !== undefined) {
+					const region = joinSources(lines.slice(top.startLine, top.endBox.value), '\n')
+					const span = projectMarkdownSpan(region, 0, region.text.length)
+					if (span !== undefined) spans.set(built, span)
+				}
+				const parent = sectionStack[sectionStack.length - 1]
+				if (parent !== undefined) parent.children.push(built)
+				else rootChildren.push(built)
+			}
+			sectionStack.push({
+				level: sectionHeader.level,
+				marker: sectionHeader.marker,
+				title: sectionHeader.title,
+				children: [],
+				startLine: cursor.index,
+				endBox: { value: cursor.index + sectionHeader.consumed },
+			})
+			for (let sIdx = 0; sIdx < sectionStack.length - 1; sIdx += 1) {
+				const outer = sectionStack[sIdx]
+				if (outer !== undefined) outer.endBox.value = cursor.index + sectionHeader.consumed
+			}
+			cursor.index += sectionHeader.consumed
+			continue
+		}
+		if (isTableStart(line.text, lines[cursor.index + 1]?.text)) {
+			const start = cursor.index
+			const pipeTable = collectLayoutPipeTable(lines, start)
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, pipeTable.next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(pipeTable.table, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(pipeTable.table)
+				for (const s of sectionStack) s.endBox.value = pipeTable.next
+			} else {
+				rootChildren.push(pipeTable.table)
+			}
+			cursor.index = pipeTable.next
+			continue
+		}
+		const wsTable = collectLayoutWhitespaceTable(lines, cursor.index, tab)
+		if (wsTable !== undefined) {
+			const start = cursor.index
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, wsTable.next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(wsTable.table, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(wsTable.table)
+				for (const s of sectionStack) s.endBox.value = wsTable.next
+			} else {
+				rootChildren.push(wsTable.table)
+			}
+			cursor.index = wsTable.next
+			continue
+		}
+		if (extractOutlineMarker(line, tab) !== undefined) {
+			const collected = collectLayoutOutline(lines, cursor.index, tab, spans)
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(collected.outline)
+				for (const s of sectionStack) s.endBox.value = collected.next
+			} else {
+				rootChildren.push(collected.outline)
+			}
+			cursor.index = collected.next
+			continue
+		}
+		const stacked = collectLayoutStacked(lines, cursor.index)
+		if (stacked !== undefined) {
+			const start = cursor.index
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, stacked.next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(stacked.stacked, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(stacked.stacked)
+				for (const s of sectionStack) s.endBox.value = stacked.next
+			} else {
+				rootChildren.push(stacked.stacked)
+			}
+			cursor.index = stacked.next
+			continue
+		}
+		const card = collectLayoutCard(lines, cursor.index, tab)
+		if (card !== undefined) {
+			const start = cursor.index
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, card.next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(card.card, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(card.card)
+				for (const s of sectionStack) s.endBox.value = card.next
+			} else {
+				rootChildren.push(card.card)
+			}
+			cursor.index = card.next
+			continue
+		}
+		const pair = extractLayoutPair(line)
+		if (pair !== undefined) {
+			if (spans !== undefined) {
+				const span = projectMarkdownSpan(line, 0, line.text.length)
+				if (span !== undefined) spans.set(pair, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(pair)
+				for (const s of sectionStack) s.endBox.value = cursor.index + 1
+			} else {
+				rootChildren.push(pair)
+			}
+			cursor.index += 1
+			continue
+		}
+		const start = cursor.index
+		const paraLines: MarkdownSource[] = [line]
+		cursor.index += 1
+		while (cursor.index < lines.length) {
+			const candidate = lines[cursor.index]
+			if (candidate === undefined || isBlankLine(candidate.text)) break
+			if (
+				extractFence(candidate.text) !== undefined ||
+				isThematicBreak(candidate.text) ||
+				isQuote(candidate.text) ||
+				extractSectionHeader(candidate, lines[cursor.index + 1], tab) !== undefined ||
+				isTableStart(candidate.text, lines[cursor.index + 1]?.text) ||
+				extractOutlineMarker(candidate, tab) !== undefined ||
+				extractLayoutPair(candidate) !== undefined
+			) {
+				break
+			}
+			paraLines.push(candidate)
+			cursor.index += 1
+		}
+		const paragraph: LayoutParagraph = {
+			structure: 'paragraph',
+			source: unwrapLayoutSources(paraLines),
+		}
+		if (spans !== undefined) {
+			const region = joinSources(lines.slice(start, cursor.index), '\n')
+			const span = projectMarkdownSpan(region, 0, region.text.length)
+			if (span !== undefined) spans.set(paragraph, span)
+		}
+		const activeSection = sectionStack[sectionStack.length - 1]
+		if (activeSection !== undefined) {
+			activeSection.children.push(paragraph)
+			for (const s of sectionStack) s.endBox.value = cursor.index
+		} else {
+			rootChildren.push(paragraph)
+		}
+	}
+	while (sectionStack.length > 0) {
+		const top = sectionStack.pop()
+		if (top === undefined) break
+		const built: LayoutSection = {
+			structure: 'section',
+			level: top.level,
+			...(top.marker === undefined ? {} : { marker: top.marker }),
+			title: top.title,
+			children: top.children,
+		}
+		if (spans !== undefined) {
+			const region = joinSources(lines.slice(top.startLine, top.endBox.value), '\n')
+			const span = projectMarkdownSpan(region, 0, region.text.length)
+			if (span !== undefined) spans.set(built, span)
+		}
+		const parent = sectionStack[sectionStack.length - 1]
+		if (parent !== undefined) parent.children.push(built)
+		else rootChildren.push(built)
+	}
+	return rootChildren
+}
+
+/**
+ * Parses a plain-text or PDF-extracted document into a structured {@link LayoutDocument} AST
+ * without building provenance maps.
+ *
+ * @param text - Raw plain text or extracted PDF text
+ * @param options - Optional layout configuration (`tab` column width)
+ * @returns Parsed `LayoutDocument` AST
+ *
+ * @example
+ * ```ts
+ * parseLayout('# Spec\n\nTarget: 42').children[0]?.structure // 'section'
+ * ```
+ */
+export function parseLayout(text: string, options?: LayoutOptions): LayoutDocument {
+	const tab =
+		options?.tab !== undefined && options.tab >= 1 ? Math.floor(options.tab) : DEFAULT_LAYOUT_TAB
+	return {
+		structure: 'document',
+		children: parseLayoutBlocks(splitLines(text), 0, tab, undefined),
+	}
+}
+
+/**
+ * Parses a plain-text or PDF-extracted document into a {@link LayoutDocument} paired with a
+ * UTF-16 `MarkdownSpan` provenance map covering the document and every structural node inside it.
+ *
+ * @param text - Raw plain text or extracted PDF text
+ * @param options - Optional layout configuration (`tab` column width)
+ * @returns Tuple `[document, spans]` with original-string UTF-16 ranges
+ *
+ * @example
+ * ```ts
+ * const [doc, spans] = parseLayoutProvenance('# Spec')
+ * spans.get(doc) // { start: 0, end: 6 }
+ * ```
+ */
+export function parseLayoutProvenance(text: string, options?: LayoutOptions): LayoutParseResult {
+	const tab =
+		options?.tab !== undefined && options.tab >= 1 ? Math.floor(options.tab) : DEFAULT_LAYOUT_TAB
+	const spans = new Map<LayoutTreeNode, MarkdownSpan>()
+	const document: LayoutDocument = {
+		structure: 'document',
+		children: parseLayoutBlocks(splitLines(text), 0, tab, spans),
+	}
+	spans.set(document, { start: 0, end: text.length })
+	return [document, spans]
 }

@@ -43,16 +43,31 @@ import {
 	trimLeading,
 	trimTrailing,
 	collectList,
+	collectLayoutCard,
+	collectLayoutOutline,
+	collectLayoutPipeTable,
+	collectLayoutStacked,
+	collectLayoutWhitespaceTable,
 	collectTable,
+	computeColumnIndent,
 	createProjection,
 	extractFence,
 	extractHeading,
+	extractLayoutPair,
+	extractListDelimiter,
 	extractListItem,
+	extractOutlineMarker,
+	extractSectionHeader,
+	extractSetextLevel,
+	flattenLayoutText,
 	flattenText,
 	foldMarkdownTree,
 	htmlToMarkdown,
 	countIndent,
 	isBlankLine,
+	stripColumnIndent,
+	unwrapLayoutSources,
+	walkLayoutNodes,
 	isEscapable,
 	isFenceClose,
 	isFenceWhitespace,
@@ -3044,5 +3059,169 @@ describe('inline derivations', () => {
 		}
 		expect(listChildren(table)).toEqual([first, last])
 		expect(listChildren(first)).toEqual([])
+	})
+})
+
+describe('CommonMark and GFM helper fixes', () => {
+	it('computes and strips tab-expanded column indents accurately', () => {
+		expect(computeColumnIndent('\tfoo')).toBe(4)
+		expect(computeColumnIndent('  \tfoo')).toBe(4)
+		expect(stripColumnIndent('\tfoo', 2)).toEqual({ text: '  foo', offset: 1 })
+		expect(stripColumnIndent('    foo', 2)).toEqual({ text: '  foo', offset: 2 })
+	})
+
+	it('extracts Setext levels, list delimiters, and 0-to-3 indented headings and fences', () => {
+		expect(extractSetextLevel('===')).toBe(1)
+		expect(extractSetextLevel('---  ')).toBe(2)
+		expect(extractSetextLevel('- - -')).toBeUndefined()
+		expect(extractSetextLevel('    ---')).toBeUndefined()
+		expect(extractListDelimiter('1) a')).toBe(')')
+		expect(extractListDelimiter('1. a')).toBe('.')
+		expect(extractListDelimiter('* a')).toBe('*')
+		expect(extractHeading('    # Too Indented')).toBeUndefined()
+		expect(extractFence('    ```ts')).toBeUndefined()
+		expect(extractListItem('-')).toEqual({
+			ordered: false,
+			start: 1,
+			content: '',
+			indent: 0,
+			marker: 2,
+		})
+	})
+
+	it('splits GFM table rows respecting backslash parity, backtick code spans, and outer pipes', () => {
+		expect(splitTableRow('| a \\\\| b |')).toEqual([' a \\\\', ' b '])
+		expect(splitTableRow('| `a|b` | c |')).toEqual([' `a|b` ', ' c '])
+		expect(splitTableRow('| | a |')).toEqual([' ', ' a '])
+		expect(extractHeading('###')).toEqual({ level: 3, text: '', offset: 3 })
+	})
+
+	it('scans inline code newline folds, backtick brackets in links, and angle destinations', () => {
+		expect(scanCode('`a\nb`', 0, 5)).toEqual({ value: 'a b', end: 5 })
+		expect(locateLink('[`a]` b](<hello world>)', 0, 23)).toEqual({ close: 7, end: 23 })
+		const link = scanLink('[x](<hello world>)', 0, 18)
+		expect(link?.node.href).toBe('hello world')
+	})
+
+	it('recognizes all 32 ASCII punctuation escapes and CommonMark emphasis flanking', () => {
+		for (const symbol of '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~') {
+			expect(isEscapable(symbol)).toBe(true)
+			expect(unescapeText(`\\${symbol}`)).toBe(symbol)
+		}
+		expect(scanInline('foo_bar_baz', 0, 11)).toEqual([{ element: 'text', value: 'foo_bar_baz' }])
+		expect(locateEmphasis('***abc***', 0, 9)).toEqual({
+			strong: false,
+			open: 1,
+			close: 8,
+			end: 9,
+		})
+	})
+
+	it('scans pathological alternating emphasis in linear time without backtracking', () => {
+		const pathological = '*a _b '.repeat(1000)
+		const start = performance.now()
+		const nodes = coalesceText(scanInline(pathological, 0, pathological.length))
+		const elapsed = performance.now() - start
+		expect(elapsed).toBeLessThan(50)
+		expect(nodes).toEqual([{ element: 'text', value: pathological }])
+	})
+})
+
+describe('layout helpers', () => {
+	it('unwraps soft-hyphenated and wrapped lines while keeping segment provenance', () => {
+		const raw = 'First speci-\nfication line\ncontinues here'
+		const unwrapped = unwrapLayoutSources(splitLines(raw))
+		expect(unwrapped.text).toBe('First specification line continues here')
+		const firstWordStart = unwrapped.text.indexOf('specification')
+		const span = projectMarkdownSpan(
+			unwrapped,
+			firstWordStart,
+			firstWordStart + 'specification'.length,
+		)
+		expect(span).toEqual({ start: 6, end: 21 })
+	})
+
+	it('extracts outline markers across bullets, decimals, alphas, and Roman numerals', () => {
+		const first = splitLines('  [12] Item body')[0]
+		const second = splitLines('    iv. Sub-item')[0]
+		const third = splitLines('    c) Third alpha')[0]
+		if (!first || !second || !third) throw new Error('expected outline fixture lines')
+		expect(extractOutlineMarker(first)?.marker).toMatchObject({
+			text: '[12]',
+			format: 'decimal',
+			delimiter: '[]',
+			ordinal: 12,
+			indent: 2,
+		})
+		expect(extractOutlineMarker(second)?.marker).toMatchObject({
+			text: 'iv.',
+			format: 'lowerRoman',
+			delimiter: '.',
+			ordinal: 4,
+			indent: 4,
+		})
+		expect(extractOutlineMarker(third)?.marker).toMatchObject({
+			text: 'c)',
+			format: 'lowerAlpha',
+			delimiter: ')',
+			ordinal: 3,
+			indent: 4,
+		})
+	})
+
+	it('extracts section headers, forward and rotated pairs, cards, stacked blocks, and tables', () => {
+		const partLines = splitLines('Part II Architecture')
+		const firstPart = partLines[0]
+		if (!firstPart) throw new Error('expected part line')
+		expect(extractSectionHeader(firstPart)?.level).toBe(1)
+
+		const pairLines = splitLines('Max Latency: 12 ms\n540 req/s -- Throughput')
+		if (!pairLines[0] || !pairLines[1]) throw new Error('expected pair lines')
+		expect(extractLayoutPair(pairLines[0])).toMatchObject({ direction: 'forward' })
+		expect(extractLayoutPair(pairLines[1])).toMatchObject({ direction: 'rotated' })
+		const urlLine = splitLines('https://orkestrel.dev:8080/path')[0]
+		if (!urlLine) throw new Error('expected url line')
+		expect(extractLayoutPair(urlLine)).toBeUndefined()
+
+		const card = collectLayoutCard(splitLines('Status\nReady'), 0, 4)
+		expect(card?.card.structure).toBe('card')
+
+		const stacked = collectLayoutStacked(
+			splitLines('Latency\nThroughput\nMeasured under steady load.\n12 ms\n540 req/s'),
+			0,
+		)
+		expect(stacked?.stacked.interrupted).toBe(true)
+		expect(stacked?.stacked.entries).toHaveLength(2)
+
+		const wsTable = collectLayoutWhitespaceTable(
+			splitLines('Metric      Target\nLatency     12 ms\nThroughput  540 req/s'),
+			0,
+		)
+		expect(wsTable?.table.format).toBe('whitespace')
+		expect(wsTable?.table.rows).toHaveLength(2)
+
+		const pipeTable = collectLayoutPipeTable(splitLines('| a | b |\n| - | - |\n| 1 | 2 |'), 0)
+		expect(pipeTable.table.format).toBe('pipe')
+
+		const outline = collectLayoutOutline(splitLines('- top\n  1. child'), 0, 4)
+		expect(outline.outline.entries).toHaveLength(1)
+	})
+
+	it('walks and flattens LayoutTreeNodes iteratively within MARKDOWN_MAX_DEPTH', () => {
+		const seen: string[] = []
+		const sample = {
+			structure: 'section' as const,
+			level: 1,
+			title: { text: 'Top', segments: [] },
+			children: [
+				{
+					structure: 'paragraph' as const,
+					source: { text: 'Body', segments: [] },
+				},
+			],
+		}
+		walkLayoutNodes(sample, (node) => seen.push(node.structure))
+		expect(seen).toEqual(['section', 'paragraph'])
+		expect(flattenLayoutText(sample)).toBe('Top\nBody')
 	})
 })

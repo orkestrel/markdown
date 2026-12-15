@@ -17,3 +17,23 @@ export const EMPTY_PROJECTION: MarkdownProjection = Object.freeze({
 	cells: Object.freeze([]),
 	rows: Object.freeze([]),
 })
+
+/**
+ * Caps recursive blockquote and nested list depth when parsing markdown and layout blocks.
+ *
+ * @example
+ * ```ts
+ * MARKDOWN_MAX_DEPTH // 64
+ * ```
+ */
+export const MARKDOWN_MAX_DEPTH = 64
+
+/**
+ * Defines the default column tab-stop width used when expanding leading indentation.
+ *
+ * @example
+ * ```ts
+ * DEFAULT_LAYOUT_TAB // 4
+ * ```
+ */
+export const DEFAULT_LAYOUT_TAB = 4

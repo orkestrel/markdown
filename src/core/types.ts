@@ -707,3 +707,247 @@ export interface MarkdownLineIteratorInterface extends IteratorObject<number, un
 	 */
 	next(): IteratorResult<number, undefined>
 }
+
+// === Delimiter and layout document AST
+
+/**
+ * Names the exact marker character that opened a list block (`-`, `*`, `+` for unordered
+ * bullets; `.` or `)` for ordered numerals) so adjacent lists with distinct delimiters split
+ * cleanly per CommonMark.
+ */
+export type ListDelimiter = '-' | '*' | '+' | '.' | ')'
+
+/**
+ * Names the numbering or bullet system of an extracted outline marker (`OutlineMarker`).
+ */
+export type OutlineFormat =
+	| 'bullet'
+	| 'decimal'
+	| 'lowerAlpha'
+	| 'upperAlpha'
+	| 'lowerRoman'
+	| 'upperRoman'
+
+/**
+ * Names the punctuation wrapper or bullet character of an extracted outline marker.
+ */
+export type OutlineDelimiter = '-' | '*' | '+' | '•' | '.' | ')' | '()' | '[]'
+
+/**
+ * Represents one syntactic outline marker stripped from the start of a line alongside its
+ * visual indent, format, delimiter, optional numeric ordinal, and original UTF-16 span.
+ */
+export interface OutlineMarker {
+	/** Holds the exact marker text as written on the source line. */
+	readonly text: string
+	/** Holds the structural marker format. */
+	readonly format: OutlineFormat
+	/** Holds the marker's punctuation wrapper or bullet symbol. */
+	readonly delimiter: OutlineDelimiter
+	/** Holds the 1-based ordinal for numbered, alphabetic, or Roman markers, when defined. */
+	readonly ordinal?: number
+	/** Holds the expanded column indent before the marker in source columns. */
+	readonly indent: number
+	/** Holds the half-open UTF-16 span covering the marker in the original string. */
+	readonly span: MarkdownSpan
+}
+
+/**
+ * Names how a `LayoutTable` was delimited in source text (`pipe` or `whitespace`-aligned columns).
+ */
+export type LayoutTableFormat = 'pipe' | 'whitespace'
+
+/**
+ * Names whether a `LayoutPair` placed its label before its separator (`forward`) or its value
+ * before `--` (`rotated`).
+ */
+export type LayoutPairDirection = 'forward' | 'rotated'
+
+/**
+ * Configures plain-text and PDF layout parsing (`parseLayout` and `parseLayoutProvenance`).
+ */
+export interface LayoutOptions {
+	/** Holds the tab stop width in columns used when expanding leading indentation; defaults to 4. */
+	readonly tab?: number
+}
+
+/**
+ * Represents a section heading or document division (`Part` header, ATX/Setext heading, or numbered
+ * header) together with the hierarchical body blocks nested under it.
+ */
+export interface LayoutSection {
+	readonly structure: 'section'
+	/** Holds the normalized section depth (1 through 6). */
+	readonly level: number
+	/** Holds the optional stripped section or outline prefix (such as `#`, `Part I`, or `1.`). */
+	readonly marker?: MarkdownSource
+	/** Holds the unwrapped section title with provenance intact. */
+	readonly title: MarkdownSource
+	/** Holds the nested layout blocks belonging to this section. */
+	readonly children: readonly LayoutNode[]
+}
+
+/**
+ * Represents one entry inside a hierarchical `LayoutOutline`, carrying its separated
+ * `OutlineMarker`, its unwrapped `content`, and any nested child blocks.
+ */
+export interface LayoutOutlineEntry {
+	readonly structure: 'entry'
+	/** Holds the syntactic outline marker isolated from the entry body. */
+	readonly marker: OutlineMarker
+	/** Holds the unwrapped item body with its original UTF-16 source mapping. */
+	readonly content: MarkdownSource
+	/** Holds nested outlines or sub-blocks indented under this entry. */
+	readonly children: readonly LayoutNode[]
+}
+
+/**
+ * Represents a contiguous outline run sharing one marker `format` and `delimiter`.
+ */
+export interface LayoutOutline {
+	readonly structure: 'outline'
+	/** Holds the shared outline numbering or bullet format. */
+	readonly format: OutlineFormat
+	/** Holds the shared outline delimiter wrapper or bullet symbol. */
+	readonly delimiter: OutlineDelimiter
+	/** Holds the outline's entries in source order. */
+	readonly entries: readonly LayoutOutlineEntry[]
+}
+
+/**
+ * Represents a pipe-delimited or space-aligned multi-column table in a plain-text or PDF layout.
+ */
+export interface LayoutTable {
+	readonly structure: 'table'
+	/** Holds whether columns came from `pipe` markers or aligned `whitespace` gutters. */
+	readonly format: LayoutTableFormat
+	/** Holds each column's unwrapped header cell source. */
+	readonly header: readonly MarkdownSource[]
+	/** Holds each body row as column-ordered unwrapped cell sources. */
+	readonly rows: ReadonlyArray<readonly MarkdownSource[]>
+	/** Holds per-column alignment markers (or `null` when undeclared). */
+	readonly align: ReadonlyArray<TableAlign | null>
+}
+
+/**
+ * Represents a standalone blank-line-delimited label-above-value card block.
+ */
+export interface LayoutCard {
+	readonly structure: 'card'
+	/** Holds the label line source. */
+	readonly label: MarkdownSource
+	/** Holds the paired value line source immediately below it. */
+	readonly value: MarkdownSource
+}
+
+/**
+ * Represents an explicit inline key-value line (`label: value` or `value -- label`).
+ */
+export interface LayoutPair {
+	readonly structure: 'pair'
+	/** Holds whether the line is `forward` (`label: value`) or `rotated` (`value -- label`). */
+	readonly direction: LayoutPairDirection
+	/** Holds the label source. */
+	readonly label: MarkdownSource
+	/** Holds the value source. */
+	readonly value: MarkdownSource
+}
+
+/**
+ * Pairs one extracted stacked column label with its aligned vertical value.
+ */
+export interface LayoutStackedEntry {
+	/** Holds the stacked column header label source. */
+	readonly label: MarkdownSource
+	/** Holds the aligned value source beneath the header block. */
+	readonly value: MarkdownSource
+}
+
+/**
+ * Represents a vertical stacked column block where short label lines precede aligned value lines.
+ *
+ * @remarks
+ * Sets `interrupted` to `true` when non-sentence label lines were gathered across an interjected
+ * prose note so downstream consumers can require corroboration or reject silent alignment shifts.
+ */
+export interface LayoutStacked {
+	readonly structure: 'stacked'
+	/** Holds the matched label-to-value entries in column order. */
+	readonly entries: readonly LayoutStackedEntry[]
+	/** Holds `true` when label lines spanned an interjected prose note; `false` otherwise. */
+	readonly interrupted: boolean
+}
+
+/**
+ * Represents an unwrapped flowing paragraph (hyphenation and wrapped continuations joined with
+ * original UTF-16 `MarkdownSegment` provenance preserved).
+ */
+export interface LayoutParagraph {
+	readonly structure: 'paragraph'
+	/** Holds the unwrapped paragraph source and segments mapping back to the raw document. */
+	readonly source: MarkdownSource
+}
+
+/**
+ * Represents a verbatim fenced or indented code block preserved without unwrapping.
+ */
+export interface LayoutCode {
+	readonly structure: 'code'
+	/** Holds the optional info-string language tag when present. */
+	readonly lang?: string
+	/** Holds the verbatim code body source and its original UTF-16 segments. */
+	readonly source: MarkdownSource
+}
+
+/**
+ * Represents a blockquote region in a layout document, wrapping nested parsed `LayoutNode` blocks.
+ */
+export interface LayoutQuote {
+	readonly structure: 'quote'
+	/** Holds the nested layout blocks inside the quote. */
+	readonly children: readonly LayoutNode[]
+}
+
+/**
+ * Represents a horizontal thematic break dividing layout sections.
+ */
+export interface LayoutRule {
+	readonly structure: 'rule'
+}
+
+/**
+ * Represents any block node in a parsed `LayoutDocument`, discriminated by `structure`.
+ */
+export type LayoutNode =
+	| LayoutSection
+	| LayoutOutline
+	| LayoutTable
+	| LayoutCard
+	| LayoutPair
+	| LayoutStacked
+	| LayoutParagraph
+	| LayoutCode
+	| LayoutQuote
+	| LayoutRule
+
+/**
+ * Represents the root of a parsed plain-text or PDF layout document.
+ */
+export interface LayoutDocument {
+	readonly structure: 'document'
+	/** Holds top-level layout sections and blocks in source order. */
+	readonly children: readonly LayoutNode[]
+}
+
+/**
+ * Represents any node stored inside a `LayoutDocument` AST that carries UTF-16 provenance.
+ */
+export type LayoutTreeNode = LayoutDocument | LayoutNode | LayoutOutlineEntry
+
+/**
+ * Pairs a parsed `LayoutDocument` with the exact UTF-16 `MarkdownSpan` of every node in it.
+ */
+export type LayoutParseResult = readonly [
+	document: LayoutDocument,
+	spans: ReadonlyMap<LayoutTreeNode, MarkdownSpan>,
+]

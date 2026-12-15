@@ -1,4 +1,4 @@
-import { blockCases, cases as malformedCases } from '../../setup.js'
+import { blockCases, cases as malformedCases, verifyLayoutSpans } from '../../setup.js'
 import { describe, expect, it } from 'vitest'
 import {
 	HEADING_LEVELS,
@@ -23,9 +23,12 @@ import {
 import {
 	parseBlocks,
 	parseFence,
+	parseLayout,
+	parseLayoutProvenance,
 	parseMarkdown,
 	parseInline,
 	parseMarkdownProvenance,
+	renderMarkdown,
 	splitLines,
 	walkMarkdownNodes,
 } from '@src/core'
@@ -1071,5 +1074,135 @@ describe('parseFence', () => {
 
 	it('returns undefined for a backtick in a backtick fence info string', () => {
 		expect(parseFence('```ts`extra\ncode\n```')).toBeUndefined()
+	})
+})
+
+describe('CommonMark block and span fixes', () => {
+	it('parses Setext H1 and H2 headings and keeps fixpoint escaping safe for literal underlines', () => {
+		const h1 = parseMarkdown('Title One\n===')
+		expect(h1.children[0]).toMatchObject({ element: 'heading', level: 1 })
+		const h2 = parseMarkdown('Title Two\n---')
+		expect(h2.children[0]).toMatchObject({ element: 'heading', level: 2 })
+
+		const docLiteral = {
+			element: 'document' as const,
+			children: [
+				{
+					element: 'paragraph' as const,
+					children: [{ element: 'text' as const, value: 'para\n---' }],
+				},
+			],
+		}
+		const rendered = renderMarkdown(docLiteral)
+		expect(parseMarkdown(rendered)).toEqual(docLiteral)
+	})
+
+	it('splits adjacent lists with distinct delimiters and keeps loose lists unified across blanks', () => {
+		const splitDelims = parseMarkdown('- a\n* b\n1. c\n2) d')
+		expect(splitDelims.children.map((b) => b.element)).toEqual(['list', 'list', 'list', 'list'])
+
+		const loose = parseMarkdown('- first\n\n\n  continued\n\n- second')
+		expect(loose.children).toHaveLength(1)
+		expect(loose.children[0]?.element === 'list' ? loose.children[0].items.length : 0).toBe(2)
+
+		const twoDigit = parseMarkdown('10. alpha\n    beta\n')
+		expect(twoDigit.children[0]?.element === 'list' ? twoDigit.children[0].start : 0).toBe(10)
+
+		const interrupt = parseMarkdown('para\n1. one\n\nother\n2. two')
+		expect(interrupt.children.map((b) => b.element)).toEqual(
+			['list', 'paragraph'].reverse().concat(['paragraph']).reverse(),
+		)
+	})
+
+	it('stops tables cleanly on block starters and parses triple emphasis combinations', () => {
+		const tableAndRule = parseMarkdown('| a | b |\n| - | - |\n| 1 | 2 |\n***\n# Next')
+		expect(tableAndRule.children.map((b) => b.element)).toEqual(['table', 'rule', 'heading'])
+
+		const triple = parseMarkdown('***abc***')
+		expect(triple.children[0]).toEqual({
+			element: 'paragraph',
+			children: [
+				{
+					element: 'emphasis',
+					strong: false,
+					children: [
+						{
+							element: 'emphasis',
+							strong: true,
+							children: [{ element: 'text', value: 'abc' }],
+						},
+					],
+				},
+			],
+		})
+	})
+
+	it('records exact UTF-16 spans for every table cell InlineNode and marker-start ListItemNode', () => {
+		const source = '  - 🚀 *one*\n\n| **H1** | `H2` |\n| --- | --- |\n| *v1* | a\\|b |'
+		const [doc, spans] = parseMarkdownProvenance(source)
+		const list = doc.children[0]
+		if (list?.element !== 'list' || list.items[0] === undefined) throw new Error('expected list')
+		const itemSpan = spans.get(list.items[0])
+		expect(itemSpan).toBeDefined()
+		if (itemSpan === undefined) throw new Error('expected item span')
+		expect(source.slice(itemSpan.start, itemSpan.end)).toBe('  - 🚀 *one*')
+
+		const table = doc.children[1]
+		if (table?.element !== 'table') throw new Error('expected table')
+		for (const cell of [...table.header, ...table.rows.flat()]) {
+			for (const inline of cell) {
+				const span = spans.get(inline)
+				expect(span).toBeDefined()
+				if (span === undefined) throw new Error('expected table cell inline span')
+				expect(span.start).toBeGreaterThanOrEqual(0)
+				expect(span.end).toBeLessThanOrEqual(source.length)
+				expect(span.start).toBeLessThanOrEqual(span.end)
+			}
+		}
+	})
+})
+
+describe('parseLayout and parseLayoutProvenance', () => {
+	it('parses mixed PDF/plain-text sections, outlines, tables, cards, pairs, stacked blocks, code, quotes, rules, and paragraphs', () => {
+		const docText = [
+			'Part I Overview',
+			'',
+			'First speci-',
+			'fication paragraph.',
+			'',
+			'1. Primary topic',
+			'   continued detail',
+			'   a) Nested alpha',
+			'',
+			'Name      Role',
+			'Alice     Author',
+			'Bob       Reviewer',
+			'',
+			'Budget',
+			'42 units',
+			'',
+			'Timeout: 30 s',
+			'120 ms -- Latency Cap',
+			'',
+			'P50',
+			'P99',
+			'Measured over steady warmup.',
+			'8 ms',
+			'15 ms',
+			'',
+			'```ts',
+			'const ready = true',
+			'```',
+			'',
+			'> Note line',
+			'',
+			'---',
+		].join('\n')
+		const fast = parseLayout(docText)
+		const [provenanceDoc, spans] = parseLayoutProvenance(docText)
+		expect(fast).toEqual(provenanceDoc)
+		expect(spans.get(provenanceDoc)).toEqual({ start: 0, end: docText.length })
+		const totalNodes = verifyLayoutSpans(provenanceDoc, spans, docText.length)
+		expect(totalNodes).toBeGreaterThan(8)
 	})
 })

@@ -14,9 +14,19 @@ import type {
 	FenceMatch,
 	HeadingMatch,
 	InlineNode,
+	LayoutCard,
+	LayoutNode,
+	LayoutOutline,
+	LayoutOutlineEntry,
+	LayoutPair,
+	LayoutStacked,
+	LayoutStackedEntry,
+	LayoutTable,
+	LayoutTreeNode,
 	LinkBounds,
 	LinkScan,
 	ListCollection,
+	ListDelimiter,
 	ListItemNode,
 	ListItemMatch,
 	ListNode,
@@ -31,11 +41,14 @@ import type {
 	MarkdownSegment,
 	MarkdownSource,
 	MarkdownSpan,
+	OutlineDelimiter,
+	OutlineFormat,
+	OutlineMarker,
 	TableAlign,
 	TableCollection,
 	TableNode,
 } from './types.js'
-import { EMPTY_PROJECTION } from './constants.js'
+import { DEFAULT_LAYOUT_TAB, EMPTY_PROJECTION, MARKDOWN_MAX_DEPTH } from './constants.js'
 import { isBlockNode, isInlineNode } from './validators.js'
 import { parseBlocks } from './parsers.js'
 import {
@@ -46,7 +59,6 @@ import {
 	parseInteger,
 } from '@orkestrel/contract'
 import {
-	MAX_DEPTH,
 	SAFE_URL_SCHEMES,
 	TABLE_ALIGNMENTS,
 	UNSAFE_ELEMENTS,
@@ -93,16 +105,34 @@ import {
  * ```
  */
 export function splitLines(markdown: string): readonly MarkdownSource[] {
-	return Iterator.from(markdown.matchAll(/([^\r\n]*)(?:\r\n|\r|\n|$)/g))
-		.filter((match) => match.index < markdown.length || markdown.length === 0)
-		.map((match): MarkdownSource => {
-			const text = match[1] ?? ''
-			return {
-				text,
-				segments: [{ offset: 0, start: match.index, end: match.index + text.length }],
-			}
+	const length = markdown.length
+	if (length === 0) return [{ text: '', segments: [{ offset: 0, start: 0, end: 0 }] }]
+	const lines: MarkdownSource[] = []
+	const cursor = {
+		index: 0,
+		nextLf: markdown.indexOf('\n'),
+		nextCr: markdown.indexOf('\r'),
+	}
+	while (cursor.index < length) {
+		const start = cursor.index
+		if (cursor.nextLf !== -1 && cursor.nextLf < start) cursor.nextLf = markdown.indexOf('\n', start)
+		if (cursor.nextCr !== -1 && cursor.nextCr < start) cursor.nextCr = markdown.indexOf('\r', start)
+		const lf = cursor.nextLf
+		const cr = cursor.nextCr
+		const lineEnd = cr !== -1 && (lf === -1 || cr < lf) ? cr : lf !== -1 ? lf : length
+		const nextIndex =
+			lineEnd === length
+				? length
+				: markdown.charCodeAt(lineEnd) === 13 && markdown.charCodeAt(lineEnd + 1) === 10
+					? lineEnd + 2
+					: lineEnd + 1
+		lines.push({
+			text: markdown.slice(start, lineEnd),
+			segments: [{ offset: 0, start, end: lineEnd }],
 		})
-		.toArray()
+		cursor.index = nextIndex
+	}
+	return lines
 }
 
 /**
@@ -121,39 +151,60 @@ export function splitLines(markdown: string): readonly MarkdownSource[] {
  * ```
  */
 export function sliceSource(source: MarkdownSource, from: number, to: number): MarkdownSource {
-	const start = Math.max(0, Math.min(from, source.text.length))
-	const end = Math.max(start, Math.min(to, source.text.length))
-	const segments = source.segments
-		.keys()
-		.flatMap((index): readonly MarkdownSegment[] => {
-			const segment = source.segments[index]
-			if (segment === undefined) return []
-			const next = source.segments[index + 1]
-			const limit = Math.min(
-				segment.offset + (segment.end - segment.start),
-				next === undefined ? source.text.length : next.offset,
-			)
-			const overlapStart = Math.max(start, segment.offset)
-			const overlapEnd = Math.min(end, limit)
-			const empty = segment.offset === limit && overlapStart === segment.offset
-			if (overlapStart >= overlapEnd && !empty) return []
-			const originalStart =
-				overlapStart === limit
-					? segment.end
-					: Math.min(segment.end, segment.start + overlapStart - segment.offset)
-			const originalEnd =
-				overlapEnd === limit
-					? segment.end
-					: Math.min(segment.end, segment.start + overlapEnd - segment.offset)
-			return [
-				{
-					offset: overlapStart - start,
-					start: originalStart,
-					end: originalEnd,
-				},
-			]
+	const length = source.text.length
+	const start = Math.max(0, Math.min(from, length))
+	const end = Math.max(start, Math.min(to, length))
+	const sourceSegments = source.segments
+	if (sourceSegments.length === 0) return { text: source.text.slice(start, end), segments: [] }
+	if (sourceSegments.length === 1) {
+		const segment = sourceSegments[0]
+		if (segment === undefined) return { text: source.text.slice(start, end), segments: [] }
+		const limit = Math.min(segment.offset + (segment.end - segment.start), length)
+		const overlapStart = Math.max(start, segment.offset)
+		const overlapEnd = Math.min(end, limit)
+		const empty = segment.offset === limit && overlapStart === segment.offset
+		if (overlapStart >= overlapEnd && !empty)
+			return { text: source.text.slice(start, end), segments: [] }
+		const originalStart =
+			overlapStart === limit
+				? segment.end
+				: Math.min(segment.end, segment.start + overlapStart - segment.offset)
+		const originalEnd =
+			overlapEnd === limit
+				? segment.end
+				: Math.min(segment.end, segment.start + overlapEnd - segment.offset)
+		return {
+			text: source.text.slice(start, end),
+			segments: [{ offset: overlapStart - start, start: originalStart, end: originalEnd }],
+		}
+	}
+	const segments: MarkdownSegment[] = []
+	for (let index = 0; index < sourceSegments.length; index += 1) {
+		const segment = sourceSegments[index]
+		if (segment === undefined) continue
+		const next = sourceSegments[index + 1]
+		const limit = Math.min(
+			segment.offset + (segment.end - segment.start),
+			next === undefined ? length : next.offset,
+		)
+		const overlapStart = Math.max(start, segment.offset)
+		const overlapEnd = Math.min(end, limit)
+		const empty = segment.offset === limit && overlapStart === segment.offset
+		if (overlapStart >= overlapEnd && !empty) continue
+		const originalStart =
+			overlapStart === limit
+				? segment.end
+				: Math.min(segment.end, segment.start + overlapStart - segment.offset)
+		const originalEnd =
+			overlapEnd === limit
+				? segment.end
+				: Math.min(segment.end, segment.start + overlapEnd - segment.offset)
+		segments.push({
+			offset: overlapStart - start,
+			start: originalStart,
+			end: originalEnd,
 		})
-		.toArray()
+	}
 	return { text: source.text.slice(start, end), segments }
 }
 
@@ -172,12 +223,15 @@ export function sliceSource(source: MarkdownSource, from: number, to: number): M
  * ```
  */
 export function joinSources(sources: readonly MarkdownSource[], separator: string): MarkdownSource {
+	if (sources.length === 0) return { text: '', segments: [] }
+	if (sources.length === 1 && sources[0] !== undefined) return sources[0]
 	const parts: string[] = []
 	const segments: MarkdownSegment[] = []
-	sources.keys().reduce((offset, index) => {
+	const state = { offset: 0 }
+	for (let index = 0; index < sources.length; index += 1) {
 		const source = sources[index]
-		if (source === undefined) return offset
-		if (index > 0) {
+		if (source === undefined) continue
+		if (parts.length > 0) {
 			const previous = sources[index - 1]
 			const left = previous?.segments[previous.segments.length - 1]
 			const right = source.segments[0]
@@ -187,10 +241,11 @@ export function joinSources(sources: readonly MarkdownSource[], separator: strin
 				right !== undefined &&
 				left.end < right.start
 			)
-				segments.push({ offset, start: left.end, end: right.start })
+				segments.push({ offset: state.offset, start: left.end, end: right.start })
 			parts.push(separator)
+			state.offset += separator.length
 		}
-		const start = offset + (index > 0 ? separator.length : 0)
+		const start = state.offset
 		for (const segment of source.segments) {
 			segments.push({
 				offset: start + segment.offset,
@@ -198,10 +253,9 @@ export function joinSources(sources: readonly MarkdownSource[], separator: strin
 				end: segment.end,
 			})
 		}
-		const text = source.text
-		parts.push(text)
-		return start + text.length
-	}, 0)
+		parts.push(source.text)
+		state.offset = start + source.text.length
+	}
 	return { text: parts.join(''), segments }
 }
 
@@ -225,44 +279,99 @@ export function projectMarkdownSpan(
 	from: number,
 	to: number,
 ): MarkdownSpan | undefined {
-	if (from < 0 || to < from || to > source.text.length) return undefined
-	const [spanStart, spanEnd] = source.segments
-		.keys()
-		.reduce<readonly [number | undefined, number | undefined, boolean]>(
-			([start, end, found], index) => {
-				if (found) return [start, end, found]
-				const segment = source.segments[index]
-				if (segment === undefined) return [start, end, false]
-				const next = source.segments[index + 1]
-				const limit = Math.min(
-					segment.offset + (segment.end - segment.start),
-					next === undefined ? source.text.length : next.offset,
-				)
-				if (from === to && from >= segment.offset && from <= limit) {
-					if (next !== undefined && from === next.offset) return [start, end, false]
-					const position =
-						from === limit
-							? segment.end
-							: Math.min(segment.end, segment.start + from - segment.offset)
-					return [position, position, true]
-				}
-				return [
-					start === undefined && from >= segment.offset && from < limit
-						? segment.start + from - segment.offset
-						: start,
-					to > segment.offset && to <= limit
-						? to === limit
-							? segment.end
-							: Math.min(segment.end, segment.start + to - segment.offset)
-						: end,
-					false,
-				]
-			},
-			[undefined, undefined, false],
+	const length = source.text.length
+	if (from < 0 || to < from || to > length) return undefined
+	const segments = source.segments
+	const count = segments.length
+	if (count === 0) return undefined
+	if (count === 1) {
+		const segment = segments[0]
+		if (segment === undefined) return undefined
+		const limit = Math.min(segment.offset + (segment.end - segment.start), length)
+		if (from === to) {
+			if (from < segment.offset || from > limit) return undefined
+			const position =
+				from === limit ? segment.end : Math.min(segment.end, segment.start + from - segment.offset)
+			return { start: position, end: position }
+		}
+		if (from < segment.offset || from >= limit || to <= segment.offset || to > limit)
+			return undefined
+		return {
+			start: segment.start + from - segment.offset,
+			end: to === limit ? segment.end : Math.min(segment.end, segment.start + to - segment.offset),
+		}
+	}
+	if (from === to) {
+		const search = { low: 0, high: count - 1, match: -1 }
+		while (search.low <= search.high) {
+			const mid = (search.low + search.high) >> 1
+			const candidate = segments[mid]
+			if (candidate !== undefined && candidate.offset <= from) {
+				search.match = mid
+				search.low = mid + 1
+			} else {
+				search.high = mid - 1
+			}
+		}
+		if (search.match === -1) return undefined
+		const segment = segments[search.match]
+		if (segment === undefined) return undefined
+		const next = segments[search.match + 1]
+		const limit = Math.min(
+			segment.offset + (segment.end - segment.start),
+			next === undefined ? length : next.offset,
 		)
-	return spanStart === undefined || spanEnd === undefined
-		? undefined
-		: { start: spanStart, end: spanEnd }
+		if (from > limit) return undefined
+		const position =
+			from === limit ? segment.end : Math.min(segment.end, segment.start + from - segment.offset)
+		return { start: position, end: position }
+	}
+	const startSearch = { low: 0, high: count - 1, match: -1 }
+	while (startSearch.low <= startSearch.high) {
+		const mid = (startSearch.low + startSearch.high) >> 1
+		const candidate = segments[mid]
+		if (candidate !== undefined && candidate.offset <= from) {
+			startSearch.match = mid
+			startSearch.low = mid + 1
+		} else {
+			startSearch.high = mid - 1
+		}
+	}
+	if (startSearch.match === -1) return undefined
+	const startSegment = segments[startSearch.match]
+	if (startSegment === undefined) return undefined
+	const nextAfterStart = segments[startSearch.match + 1]
+	const startLimit = Math.min(
+		startSegment.offset + (startSegment.end - startSegment.start),
+		nextAfterStart === undefined ? length : nextAfterStart.offset,
+	)
+	if (from >= startLimit) return undefined
+	const spanStart = startSegment.start + from - startSegment.offset
+	const endSearch = { low: startSearch.match, high: count - 1, match: -1 }
+	while (endSearch.low <= endSearch.high) {
+		const mid = (endSearch.low + endSearch.high) >> 1
+		const candidate = segments[mid]
+		if (candidate !== undefined && candidate.offset < to) {
+			endSearch.match = mid
+			endSearch.low = mid + 1
+		} else {
+			endSearch.high = mid - 1
+		}
+	}
+	if (endSearch.match === -1) return undefined
+	const endSegment = segments[endSearch.match]
+	if (endSegment === undefined) return undefined
+	const nextAfterEnd = segments[endSearch.match + 1]
+	const endLimit = Math.min(
+		endSegment.offset + (endSegment.end - endSegment.start),
+		nextAfterEnd === undefined ? length : nextAfterEnd.offset,
+	)
+	if (to > endLimit) return undefined
+	const spanEnd =
+		to === endLimit
+			? endSegment.end
+			: Math.min(endSegment.end, endSegment.start + to - endSegment.offset)
+	return { start: spanStart, end: spanEnd }
 }
 
 /**
@@ -278,8 +387,14 @@ export function projectMarkdownSpan(
  * ```
  */
 export function trimSource(source: MarkdownSource): MarkdownSource {
-	const start = source.text.length - source.text.trimStart().length
-	const end = source.text.trimEnd().length
+	const raw = source.text
+	const length = raw.length
+	if (length === 0) return source
+	const firstCode = raw.charCodeAt(0)
+	const lastCode = raw.charCodeAt(length - 1)
+	if (firstCode > 32 && firstCode < 128 && lastCode > 32 && lastCode < 128) return source
+	const start = length - raw.trimStart().length
+	const end = raw.trimEnd().length
 	return sliceSource(source, start, Math.max(start, end))
 }
 
@@ -322,7 +437,91 @@ export function normalizeParagraphLine(source: MarkdownSource, breaks: boolean):
  * ```
  */
 export function countIndent(line: string): number {
-	return line.match(/^[ \t]*/)?.[0].length ?? 0
+	const state = { count: 0 }
+	for (let index = 0; index < line.length; index += 1) {
+		const code = line.charCodeAt(index)
+		if (code !== 32 && code !== 9) break
+		state.count += 1
+	}
+	return state.count
+}
+
+/**
+ * Computes expanded leading indentation width in columns using `tab` column stops.
+ *
+ * @param line - The line whose leading whitespace to measure
+ * @param tab - The tab-stop width in columns (defaults to {@link DEFAULT_LAYOUT_TAB})
+ * @returns The expanded column count of leading whitespace
+ *
+ * @example
+ * ```ts
+ * computeColumnIndent('\ttext') // 4
+ * computeColumnIndent('  \ttext') // 4
+ * ```
+ */
+export function computeColumnIndent(line: string, tab = DEFAULT_LAYOUT_TAB): number {
+	const width = tab >= 1 ? Math.floor(tab) : DEFAULT_LAYOUT_TAB
+	const state = { columns: 0 }
+	for (let index = 0; index < line.length; index += 1) {
+		const code = line.charCodeAt(index)
+		if (code === 32) {
+			state.columns += 1
+			continue
+		}
+		if (code === 9) {
+			state.columns += width - (state.columns % width)
+			continue
+		}
+		break
+	}
+	return state.columns
+}
+
+/**
+ * Strips up to `columns` expanded leading columns from `line`, expanding partially crossed
+ * tabs into spaces.
+ *
+ * @param line - The raw source line
+ * @param columns - The column count to strip
+ * @param tab - The tab-stop width in columns (defaults to {@link DEFAULT_LAYOUT_TAB})
+ * @returns The remaining text and the consumed UTF-16 character offset
+ *
+ * @example
+ * ```ts
+ * stripColumnIndent('    code', 2) // { text: '  code', offset: 2 }
+ * stripColumnIndent('\tcode', 2) // { text: '  code', offset: 1 }
+ * ```
+ */
+export function stripColumnIndent(
+	line: string,
+	columns: number,
+	tab = DEFAULT_LAYOUT_TAB,
+): { readonly text: string; readonly offset: number } {
+	if (columns <= 0) return { text: line, offset: 0 }
+	const width = tab >= 1 ? Math.floor(tab) : DEFAULT_LAYOUT_TAB
+	const state = { current: 0, offset: 0 }
+	for (let index = 0; index < line.length && state.current < columns; index += 1) {
+		const code = line.charCodeAt(index)
+		if (code === 32) {
+			state.current += 1
+			state.offset = index + 1
+			continue
+		}
+		if (code === 9) {
+			const next = state.current + (width - (state.current % width))
+			state.offset = index + 1
+			if (next > columns) {
+				return {
+					text: ' '.repeat(next - columns) + line.slice(state.offset),
+					offset: state.offset,
+				}
+			}
+			state.current = next
+			continue
+		}
+		break
+	}
+	return { text: line.slice(state.offset), offset: state.offset }
 }
 
 //  Line + character structural predicates
@@ -350,8 +549,56 @@ export function isFlankingWhitespace(character: string): boolean {
 }
 
 /**
- * Checks whether `character` is escapable by a leading backslash — the ASCII punctuation
- * markdown gives meaning to (so `\*` becomes `*` but `\.` stays `\.`).
+ * Checks whether `character` is CommonMark whitespace (`undefined`, empty string, ASCII
+ * whitespace, or a Unicode `Zs` separator).
+ *
+ * @param character - The character to test, or `undefined` at a string boundary
+ * @returns True if CommonMark counts it as whitespace; false otherwise
+ *
+ * @example
+ * ```ts
+ * isCommonMarkWhitespace(' ') // true
+ * isCommonMarkWhitespace(undefined) // true
+ * ```
+ */
+export function isCommonMarkWhitespace(character: string | undefined): boolean {
+	if (character === undefined || character.length === 0) return true
+	const code = character.charCodeAt(0)
+	if (code === 32 || (code >= 9 && code <= 13)) return true
+	if (code < 128) return false
+	return character === '\u00a0' || /\p{Zs}/u.test(character)
+}
+
+/**
+ * Checks whether `character` is CommonMark Unicode punctuation (ASCII punctuation or Unicode
+ * General Category `P` / `S`).
+ *
+ * @param character - The character to test, or `undefined` at a string boundary
+ * @returns True if CommonMark counts it as punctuation; false otherwise
+ *
+ * @example
+ * ```ts
+ * isCommonMarkPunctuation('(') // true
+ * isCommonMarkPunctuation('a') // false
+ * ```
+ */
+export function isCommonMarkPunctuation(character: string | undefined): boolean {
+	if (character === undefined || character.length === 0) return false
+	const code = character.charCodeAt(0)
+	if (code < 128) {
+		return (
+			(code >= 33 && code <= 47) ||
+			(code >= 58 && code <= 64) ||
+			(code >= 91 && code <= 96) ||
+			(code >= 123 && code <= 126)
+		)
+	}
+	return /[\p{P}\p{S}]/u.test(character)
+}
+
+/**
+ * Checks whether `character` is escapable by a leading backslash — any of the 32 CommonMark
+ * ASCII punctuation characters.
  *
  * @param character - The single character after a backslash
  * @returns True if a backslash before it is an escape; false otherwise
@@ -363,7 +610,14 @@ export function isFlankingWhitespace(character: string): boolean {
  * ```
  */
 export function isEscapable(character: string): boolean {
-	return /[\\`*_{}[\]()#+\-.!>~|]/.test(character)
+	if (character.length !== 1) return false
+	const code = character.charCodeAt(0)
+	return (
+		(code >= 33 && code <= 47) ||
+		(code >= 58 && code <= 64) ||
+		(code >= 91 && code <= 96) ||
+		(code >= 123 && code <= 126)
+	)
 }
 
 /**
@@ -380,7 +634,13 @@ export function isEscapable(character: string): boolean {
  * ```
  */
 export function isBlankLine(line: string): boolean {
-	return isEmptyString(line.trim())
+	if (line.length === 0) return true
+	for (let index = 0; index < line.length; index += 1) {
+		const code = line.charCodeAt(index)
+		if (code >= 128) return line.trim().length === 0
+		if (code !== 32 && (code < 9 || code > 13)) return false
+	}
+	return true
 }
 
 /**
@@ -396,12 +656,26 @@ export function isBlankLine(line: string): boolean {
  * ```
  */
 export function isQuote(line: string): boolean {
-	return /^\s{0,3}>/.test(line)
+	const state = { spaces: 0 }
+	for (let index = 0; index < line.length && index < 4; index += 1) {
+		const code = line.charCodeAt(index)
+		if (code === 62) return state.spaces <= 3
+		if (code === 32) {
+			state.spaces += 1
+			continue
+		}
+		if (code >= 9 && code <= 13) {
+			state.spaces += 1
+			continue
+		}
+		return false
+	}
+	return false
 }
 
 /**
  * Checks whether `line` closes a fence opened by `marker` — the same fence character, a run
- * at least as long, and nothing else but surrounding whitespace.
+ * at least as long, up to three leading spaces, and nothing else but trailing whitespace.
  *
  * @param line - The candidate closing line
  * @param marker - The opening fence's marker run (from {@link extractFence})
@@ -413,11 +687,28 @@ export function isQuote(line: string): boolean {
  * ```
  */
 export function isFenceClose(line: string, marker: string): boolean {
-	const character = marker[0] === '~' ? '~' : '`'
-	const trimmed = line.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '')
-	return (
-		trimmed.length >= marker.length && Iterator.from(trimmed).every((value) => value === character)
-	)
+	const targetCode = marker.charCodeAt(0) === 126 ? 126 : 96
+	const state = { index: 0, spaces: 0 }
+	while (state.index < line.length && state.spaces <= 3) {
+		const char = line[state.index]
+		if (char === ' ') {
+			state.spaces += 1
+			state.index += 1
+			continue
+		}
+		if (isFenceWhitespace(char)) {
+			state.index += 1
+			continue
+		}
+		break
+	}
+	if (state.spaces > 3) return false
+	const run = countMarkdownRun(line, state.index, line.length)
+	if (run < marker.length || line.charCodeAt(state.index) !== targetCode) return false
+	for (let cursor = state.index + run; cursor < line.length; cursor += 1) {
+		if (!isFenceWhitespace(line[cursor])) return false
+	}
+	return true
 }
 
 /**
@@ -445,9 +736,9 @@ export function isFenceWhitespace(character: string | undefined): boolean {
 }
 
 /**
- * Checks whether `line` is a thematic break (horizontal rule) — three or more of the same
- * marker `-`, `*`, or `_` (optionally space-separated) and nothing else (`---`,
- * `***`, `___`, `- - -`).
+ * Checks whether `line` is a thematic break (horizontal rule) — up to three leading spaces,
+ * three or more of the same marker `-`, `*`, or `_` (optionally space-separated), and
+ * nothing else (`---`, `***`, `___`, `- - -`).
  *
  * @param line - The candidate line
  * @returns True if the line is a thematic break; false otherwise
@@ -458,11 +749,28 @@ export function isFenceWhitespace(character: string | undefined): boolean {
  * ```
  */
 export function isThematicBreak(line: string): boolean {
-	const stripped = line.trim().replace(/\s+/g, '')
-	if (stripped.length < 3) return false
-	const marker = stripped[0]
-	if (marker !== '-' && marker !== '*' && marker !== '_') return false
-	return [...stripped].every((character) => character === marker)
+	const state = { spaces: 0, marker: 0, count: 0 }
+	for (let index = 0; index < line.length; index += 1) {
+		const code = line.charCodeAt(index)
+		if (state.marker === 0) {
+			if (code === 32) {
+				state.spaces += 1
+				if (state.spaces > 3) return false
+				continue
+			}
+			if (code === 9) return false
+			if (code !== 45 && code !== 42 && code !== 95) return false
+			state.marker = code
+			state.count = 1
+			continue
+		}
+		if (code === state.marker) {
+			state.count += 1
+			continue
+		}
+		if (code !== 32 && code !== 9) return false
+	}
+	return state.count >= 3
 }
 
 /**
@@ -480,19 +788,64 @@ export function isThematicBreak(line: string): boolean {
  * ```
  */
 export function isTableStart(header: string, delimiter: string | undefined): boolean {
-	if (delimiter === undefined || !header.includes('|')) return false
+	if (delimiter === undefined || !header.includes('|') || countIndent(delimiter) >= 4) return false
 	const cells = splitTableRow(delimiter)
 	if (cells.length === 0 || splitTableRow(header).length !== cells.length) return false
-	return cells.every((cell) => /^:?-+:?$/.test(cell.trim()))
+	for (const cell of cells) {
+		if (!/^:?-+:?$/.test(cell.trim())) return false
+	}
+	return true
 }
 
 //  Block-level detection
 
 /**
- * Extracts an ATX heading line (`#` … `######` followed by text) into its level,
- * trimmed text, and the text's offset inside the line. A run of more than 6 `#`s, or
- * `#`s not followed by whitespace + text, is not a heading; an optional closing
- * `###` run is stripped.
+ * Extracts a Setext heading underline (`===` -> level 1, `---` -> level 2) with up to three
+ * leading spaces and optional trailing spaces or tabs.
+ *
+ * @param line - The candidate Setext underline
+ * @returns Heading level `1` or `2`, or `undefined` when not a Setext underline
+ *
+ * @example
+ * ```ts
+ * extractSetextLevel('===') // 1
+ * extractSetextLevel('---') // 2
+ * ```
+ */
+export function extractSetextLevel(line: string): 1 | 2 | undefined {
+	const state: { spaces: number; marker: number; seenTrailingWs: boolean } = {
+		spaces: 0,
+		marker: 0,
+		seenTrailingWs: false,
+	}
+	for (let index = 0; index < line.length; index += 1) {
+		const code = line.charCodeAt(index)
+		if (state.marker === 0) {
+			if (code === 32) {
+				state.spaces += 1
+				if (state.spaces > 3) return undefined
+				continue
+			}
+			if (code !== 61 && code !== 45) return undefined
+			state.marker = code
+			continue
+		}
+		if (code === state.marker) {
+			if (state.seenTrailingWs) return undefined
+			continue
+		}
+		if (code === 32 || code === 9) {
+			state.seenTrailingWs = true
+			continue
+		}
+		return undefined
+	}
+	return state.marker === 61 ? 1 : state.marker === 45 ? 2 : undefined
+}
+
+/**
+ * Extracts an ATX heading line (`#` … `######` with up to three leading spaces) into its
+ * level, trimmed text, and text offset.
  *
  * @param line - The candidate line
  * @returns The heading level (1–6), raw inline text, and text offset, or `undefined`
@@ -503,8 +856,14 @@ export function isTableStart(header: string, delimiter: string | undefined): boo
  * ```
  */
 export function extractHeading(line: string): HeadingMatch | undefined {
-	const trimmed = line.trimStart()
-	const match = /^(#{1,6})(?:\s+(.*))?$/.exec(trimmed)
+	const state = { spaces: 0 }
+	for (let index = 0; index < line.length && line.charCodeAt(index) === 32; index += 1) {
+		state.spaces += 1
+		if (state.spaces > 3) return undefined
+	}
+	const trimmed = line.slice(state.spaces)
+	if (trimmed.charCodeAt(0) !== 35) return undefined
+	const match = /^(#{1,6})(?:[ \t]+(.*))?$/.exec(trimmed)
 	if (!match || match[1] === undefined) return undefined
 	const level = match[1].length
 	const raw = match[2] ?? ''
@@ -512,20 +871,13 @@ export function extractHeading(line: string): HeadingMatch | undefined {
 	const text = withoutClosing.trim()
 	const found = raw.length === 0 ? trimmed.length : trimmed.indexOf(raw, level)
 	const content = found < 0 ? trimmed.length : found
-	const offset =
-		line.length -
-		trimmed.length +
-		content +
-		withoutClosing.length -
-		withoutClosing.trimStart().length
+	const offset = state.spaces + content + withoutClosing.length - withoutClosing.trimStart().length
 	return { level, text, offset }
 }
 
 /**
- * Extracts a fenced-code opening line (```` ``` ```` or `~~~`, optionally with an info
- * string) into its `{ marker, lang }`, or `undefined` when `line` is not a fence
- * opener. `marker` is the exact fence run (the closer must match the same character +
- * at least the same length); `lang` is the first word of the info string.
+ * Extracts a fenced-code opening line (```` ``` ```` or `~~~` with up to three leading spaces,
+ * optionally with an info string) into its `{ marker, lang }`.
  *
  * @param line - The candidate line
  * @returns The fence marker run and its language tag, or `undefined`
@@ -536,7 +888,7 @@ export function extractHeading(line: string): HeadingMatch | undefined {
  * ```
  */
 export function extractFence(line: string): FenceMatch | undefined {
-	const match = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line)
+	const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/.exec(line)
 	if (!match || match[1] === undefined) return undefined
 	const info = (match[2] ?? '').trim()
 	// A backtick in a backtick fence's info string is invalid (ambiguous with a span).
@@ -546,10 +898,30 @@ export function extractFence(line: string): FenceMatch | undefined {
 }
 
 /**
- * Extracts a list-item line (`-` / `*` / `+` bullet, or `1.` / `1)` ordinal, followed by
- * a space) into its {@link ListItemMatch}, or `undefined` when `line` is not a list
- * item. `content` is the text after the marker; `marker` is the full marker-plus-space
- * width (for measuring a continuation's indent).
+ * Extracts the exact delimiter character that opens a markdown list marker (`-`, `*`, `+`, `.`,
+ * or `)`) so sibling lists with different delimiters split per CommonMark.
+ *
+ * @param line - The candidate line
+ * @returns The list delimiter character, or `undefined` when not a list item
+ *
+ * @example
+ * ```ts
+ * extractListDelimiter('1) item') // ')'
+ * extractListDelimiter('- item') // '-'
+ * ```
+ */
+export function extractListDelimiter(line: string): ListDelimiter | undefined {
+	const bullet = /^[ \t]*([-*+])(?:[ \t]|$)/.exec(line)
+	if (bullet?.[1] === '-' || bullet?.[1] === '*' || bullet?.[1] === '+') return bullet[1]
+	const ordered = /^[ \t]*\d{1,9}([.)])(?:[ \t]|$)/.exec(line)
+	if (ordered?.[1] === '.' || ordered?.[1] === ')') return ordered[1]
+	return undefined
+}
+
+/**
+ * Extracts a list-item line (`-` / `*` / `+` bullet, or `1.` / `1)` ordinal) into its
+ * {@link ListItemMatch}, including empty items, tab-expanded indent columns, and the
+ * CommonMark 5-space indented-code marker width cap.
  *
  * @param line - The candidate line
  * @returns The list-item parts, or `undefined` when not a list item
@@ -560,25 +932,51 @@ export function extractFence(line: string): FenceMatch | undefined {
  * ```
  */
 export function extractListItem(line: string): ListItemMatch | undefined {
-	const unordered = /^(\s*)([-*+])\s+(.*)$/.exec(line)
-	if (unordered && unordered[1] !== undefined) {
-		const indent = unordered[1].length
-		const content = unordered[3] ?? ''
-		return { ordered: false, start: 1, content, indent, marker: line.length - content.length }
+	const match = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))(?:([ \t]*)(.*))?$/.exec(line)
+	if (!match || match[1] === undefined) return undefined
+	const bullet = match[2]
+	const digits = match[3]
+	const orderedDelimiter = match[4]
+	const markerWidth =
+		bullet !== undefined ? 1 : (digits?.length ?? 0) + (orderedDelimiter?.length ?? 0)
+	const postWs = match[5] ?? ''
+	const rest = match[6] ?? ''
+	if (postWs.length === 0 && rest.length > 0) return undefined
+	const indent = computeColumnIndent(match[1])
+	const ordered = bullet === undefined
+	const start = ordered ? (parseInteger(digits) ?? 1) : 1
+	if (rest.length === 0) {
+		return { ordered, start, content: '', indent, marker: indent + markerWidth + 1 }
 	}
-	const ordered = /^(\s*)(\d{1,9})[.)]\s+(.*)$/.exec(line)
-	if (ordered && ordered[1] !== undefined && ordered[2] !== undefined) {
-		const indent = ordered[1].length
-		const content = ordered[3] ?? ''
-		return {
-			ordered: true,
-			start: parseInteger(ordered[2]) ?? 1,
-			content,
-			indent,
-			marker: line.length - content.length,
+	const afterMarkerCol = indent + markerWidth
+	const postState = { cols: 0 }
+	for (let index = 0; index < postWs.length; index += 1) {
+		const code = postWs.charCodeAt(index)
+		if (code === 32) {
+			postState.cols += 1
+		} else if (code === 9) {
+			const width = DEFAULT_LAYOUT_TAB
+			const cur = afterMarkerCol + postState.cols
+			postState.cols += width - (cur % width)
 		}
 	}
-	return undefined
+	if (postState.cols >= 5) {
+		const content = stripColumnIndent(postWs, 1).text + rest
+		return {
+			ordered,
+			start,
+			content,
+			indent,
+			marker: indent + markerWidth + 1,
+		}
+	}
+	return {
+		ordered,
+		start,
+		content: rest,
+		indent,
+		marker: indent + markerWidth + postState.cols,
+	}
 }
 
 /**
@@ -602,10 +1000,8 @@ export function stripQuote(source: MarkdownSource): MarkdownSource {
 
 /**
  * Splits one GFM table row into its cell strings — outer pipes are optional, a pipe
- * escaped by a leading backslash inside a cell is not a separator (it becomes a literal
- * pipe character), and the empty leading / trailing cell an outer pipe produces is
- * dropped. Derives the string form from {@link splitTableSources}, which owns the
- * escaped-pipe splitting rule.
+ * escaped by an odd backslash run is literal, pipes inside inline backtick code spans do not
+ * split cells, and a single leading/trailing outer pipe is stripped.
  *
  * @param row - The raw table row line
  * @returns The row's cells, in column order
@@ -620,8 +1016,8 @@ export function splitTableRow(row: string): readonly string[] {
 }
 
 /**
- * Splits an offset-bearing GFM table row into offset-bearing cells, retaining the
- * complete source spelling of an escaped pipe while exposing its literal value.
+ * Splits an offset-bearing GFM table row into offset-bearing cells, honoring backslash parity,
+ * backtick code spans, and strict outer pipe stripping.
  *
  * @param row - The offset-bearing table row
  * @returns The row's cells with their original-string coordinates
@@ -633,32 +1029,71 @@ export function splitTableRow(row: string): readonly string[] {
  */
 export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[] {
 	const source = trimSource(row)
+	const text = source.text
+	const length = text.length
 	const cells: MarkdownSource[] = []
 	const pieces: MarkdownSource[] = []
-	const [tailStart, tailOffset] = Iterator.from(source.text.matchAll(/\\\||\|/g)).reduce<
-		readonly [number, number]
-	>(
-		([start, offset], match) => {
-			const index = match.index
-			pieces.push(sliceSource(source, start, index))
-			if (match[0] === '\\|') {
-				const span = projectMarkdownSpan(source, index, index + 2)
-				pieces.push({
-					text: '|',
-					segments: span === undefined ? [] : [{ offset: 0, start: span.start, end: span.end }],
-				})
-				return [index + 2, offset]
+	const state = {
+		start: 0,
+		pieceOffset: 0,
+		trailingPipe: false,
+		pipeCount: 0,
+		index: 0,
+	}
+	const hasLeadingPipe = length > 0 && text.charCodeAt(0) === 124
+	while (state.index < length) {
+		const code = text.charCodeAt(state.index)
+		if (code === 92 && state.index + 1 < length && text.charCodeAt(state.index + 1) === 124) {
+			if (state.start < state.index) pieces.push(sliceSource(source, state.start, state.index))
+			const span = projectMarkdownSpan(source, state.index, state.index + 2)
+			pieces.push({
+				text: '|',
+				segments: span === undefined ? [] : [{ offset: 0, start: span.start, end: span.end }],
+			})
+			state.index += 2
+			state.start = state.index
+			continue
+		}
+		if (code === 92 && state.index + 1 < length) {
+			state.index += 2
+			continue
+		}
+		if (code === 96) {
+			const codeSpan = scanCode(text, state.index, length)
+			if (codeSpan !== undefined) {
+				state.index = codeSpan.end
+				continue
 			}
-			cells.push(joinSources(pieces.slice(offset), ''))
-			return [index + 1, pieces.length]
-		},
-		[0, 0],
-	)
-	pieces.push(sliceSource(source, tailStart, source.text.length))
-	cells.push(joinSources(pieces.slice(tailOffset), ''))
-	const first = isEmptyString((cells[0]?.text ?? '').trim()) ? 1 : 0
-	const end = isEmptyString((cells.at(-1)?.text ?? '').trim()) ? cells.length - 1 : cells.length
-	return cells.slice(first, end)
+			state.index += countMarkdownRun(text, state.index, length)
+			continue
+		}
+		if (code === 124) {
+			if (state.start < state.index || pieces.length === state.pieceOffset) {
+				pieces.push(sliceSource(source, state.start, state.index))
+			}
+			cells.push(joinSources(pieces.slice(state.pieceOffset), ''))
+			state.pieceOffset = pieces.length
+			state.pipeCount += 1
+			state.trailingPipe = state.index === length - 1
+			state.index += 1
+			state.start = state.index
+			continue
+		}
+		state.index += 1
+	}
+	if (state.start < length || pieces.length > state.pieceOffset || cells.length === 0) {
+		pieces.push(sliceSource(source, state.start, length))
+	}
+	cells.push(joinSources(pieces.slice(state.pieceOffset), ''))
+	const first = hasLeadingPipe && cells[0] !== undefined && isEmptyString(cells[0].text) ? 1 : 0
+	const end =
+		state.trailingPipe &&
+		cells.length - first > 0 &&
+		cells[cells.length - 1] !== undefined &&
+		isEmptyString(cells[cells.length - 1]?.text ?? '')
+			? cells.length - 1
+			: cells.length
+	return first >= end ? [] : cells.slice(first, end)
 }
 
 /**
@@ -689,11 +1124,8 @@ export function delimiterToAlignments(delimiter: string): ReadonlyArray<TableAli
 //  Block phase
 
 /**
- * Checks whether the line at `index` starts a new block kind (heading / fence / thematic
- * break / blockquote / list / table) — the paragraph collector stops at such a line
- * so a block following a paragraph without a blank line still parses (a trusted-input
- * caller writing a `##` heading directly under a paragraph, with no intervening blank
- * line).
+ * Checks whether the line at `index` starts a new block kind that interrupts a paragraph
+ * (heading / fence / thematic break / blockquote / non-empty unordered or `1.` list / table).
  *
  * @param lines - The document's lines
  * @param index - The line index to test
@@ -706,12 +1138,16 @@ export function delimiterToAlignments(delimiter: string): ReadonlyArray<TableAli
  */
 export function startsBlock(lines: readonly string[], index: number): boolean {
 	const line = lines[index] ?? ''
+	const list = extractListItem(line)
 	return (
 		extractHeading(line) !== undefined ||
 		extractFence(line) !== undefined ||
 		isThematicBreak(line) ||
 		isQuote(line) ||
-		extractListItem(line) !== undefined ||
+		(list !== undefined &&
+			list.indent < 4 &&
+			(!list.ordered || list.start === 1) &&
+			list.content.length > 0) ||
 		isTableStart(line, lines[index + 1])
 	)
 }
@@ -755,50 +1191,53 @@ export function coalesceText(
 	nodes: readonly InlineNode[],
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 ): readonly InlineNode[] {
-	const result = Iterator.from(nodes).reduce<{
-		readonly first: InlineNode | undefined
-		readonly last: InlineNode | undefined
-		readonly value: string | undefined
-		readonly complete: boolean
-		readonly log: InlineNode[]
-	}>(
-		({ first, last, value, complete, log }, node) => {
-			if (node.element === 'text' && first?.element === 'text') {
-				return {
-					first,
-					last: node,
-					value: (value ?? first.value) + node.value,
-					complete: complete && (spans?.has(node) ?? false),
-					log,
-				}
+	const log: InlineNode[] = []
+	const state: {
+		first: InlineNode | undefined
+		last: InlineNode | undefined
+		value: string | undefined
+		complete: boolean
+	} = { first: undefined, last: undefined, value: undefined, complete: false }
+	for (const node of nodes) {
+		if (node.element === 'text' && state.first?.element === 'text') {
+			state.last = node
+			state.value = (state.value ?? state.first.value) + node.value
+			state.complete = state.complete && (spans?.has(node) ?? false)
+			continue
+		}
+		if (state.first !== undefined) {
+			const merged: InlineNode =
+				state.value === undefined ? state.first : { element: 'text', value: state.value }
+			if (spans !== undefined && state.value !== undefined && state.complete) {
+				const left = spans.get(state.first)
+				const right = state.last === undefined ? undefined : spans.get(state.last)
+				if (left !== undefined && right !== undefined)
+					spans.set(merged, { start: left.start, end: right.end })
 			}
-			if (first !== undefined) {
-				const merged: InlineNode = value === undefined ? first : { element: 'text', value }
-				const left = spans?.get(first)
-				const right = last === undefined ? undefined : spans?.get(last)
-				if (value !== undefined && complete && left !== undefined && right !== undefined)
-					spans?.set(merged, { start: left.start, end: right.end })
-				log.push(merged)
-			}
-			return { first: node, last: node, value: undefined, complete: spans?.has(node) ?? false, log }
-		},
-		{ first: undefined, last: undefined, value: undefined, complete: false, log: [] },
-	)
-	if (result.first === undefined) return result.log
+			log.push(merged)
+		}
+		state.first = node
+		state.last = node
+		state.value = undefined
+		state.complete = spans?.has(node) ?? false
+	}
+	if (state.first === undefined) return log
 	const merged: InlineNode =
-		result.value === undefined ? result.first : { element: 'text', value: result.value }
-	const left = spans?.get(result.first)
-	const right = result.last === undefined ? undefined : spans?.get(result.last)
-	if (result.value !== undefined && result.complete && left !== undefined && right !== undefined)
-		spans?.set(merged, { start: left.start, end: right.end })
-	return [...result.log, merged]
+		state.value === undefined ? state.first : { element: 'text', value: state.value }
+	if (spans !== undefined && state.value !== undefined && state.complete) {
+		const left = spans.get(state.first)
+		const right = state.last === undefined ? undefined : spans.get(state.last)
+		if (left !== undefined && right !== undefined)
+			spans.set(merged, { start: left.start, end: right.end })
+	}
+	log.push(merged)
+	return log
 }
 
 /**
  * Scans an inline code span at `start` (a `` ` ``-run … a matching `` ` ``-run of the
- * same length, the CommonMark rule that lets a span contain backticks). Returns the
- * span's literal text + end index, or `undefined` when no matching closer exists (it
- * then degrades to literal backticks).
+ * same length, folding line breaks to spaces per CommonMark). Returns the span's literal text +
+ * end index, or `undefined` when no matching closer exists.
  *
  * @param source - The inline source text
  * @param start - The index of the opening backtick
@@ -811,37 +1250,34 @@ export function coalesceText(
  * ```
  */
 export function scanCode(source: string, start: number, to: number): CodeSpanMatch | undefined {
-	const run = source[start] === '`' ? countMarkdownRun(source, start, to) : 0
+	if (start >= to || source.charCodeAt(start) !== 96) return undefined
+	const run = countMarkdownRun(source, start, to)
+	if (run === 0) return undefined
 	const open = '`'.repeat(run)
-	const attempts = walkMarkdownCharacters(source, 0, source.length + 2)
-	const [, result] = attempts.reduce<readonly [number, CodeSpanMatch | undefined]>(
-		([search]) => {
-			const closeAt = source.indexOf(open, search)
-			if (closeAt === -1 || closeAt + run > to) {
-				attempts.return(undefined)
-				return [search, undefined]
-			}
-			if (source[closeAt - 1] !== '`' && source[closeAt + run] !== '`') {
-				attempts.return(undefined)
-				const raw = source.slice(start + run, closeAt)
-				const value =
-					raw.length > 2 && raw.startsWith(' ') && raw.endsWith(' ') && raw.trim().length > 0
-						? raw.slice(1, -1)
-						: raw
-				return [search, { value, end: closeAt + run }]
-			}
-			return [closeAt + 1, undefined]
-		},
-		[start + run, undefined],
-	)
-	return result
+	const search = { at: start + run }
+	while (search.at < to) {
+		const closeAt = source.indexOf(open, search.at)
+		if (closeAt === -1 || closeAt + run > to) return undefined
+		if (source.charCodeAt(closeAt - 1) !== 96 && source.charCodeAt(closeAt + run) !== 96) {
+			const raw = source.slice(start + run, closeAt)
+			const folded = raw.includes('\n') ? raw.replaceAll('\n', ' ') : raw
+			const value =
+				folded.length >= 2 &&
+				folded.charCodeAt(0) === 32 &&
+				folded.charCodeAt(folded.length - 1) === 32 &&
+				/[^ ]/.test(folded)
+					? folded.slice(1, -1)
+					: folded
+			return { value, end: closeAt + run }
+		}
+		search.at = closeAt + countMarkdownRun(source, closeAt, to)
+	}
+	return undefined
 }
 
 /**
- * Locates a link `[text](href)` at `start` — the text runs to a balanced `]`, then `(`
- * must immediately follow and the destination runs to the matching `)` (both respect
- * nested delimiters + escapes). Returns the label close and syntax end, or `undefined` when the shape
- * does not hold (it then degrades to a literal `[`).
+ * Locates a link `[text](href)` or `[text](<href>)` at `start` — the text runs to a balanced
+ * `]`, then `(` must immediately follow and the destination runs to the matching `)`.
  *
  * @param source - The inline source text
  * @param start - The index of the opening `[`
@@ -854,25 +1290,61 @@ export function scanCode(source: string, start: number, to: number): CodeSpanMat
  * ```
  */
 export function locateLink(source: string, start: number, to: number): LinkBounds | undefined {
+	const parenFollow = source.indexOf('](', start)
+	if (parenFollow === -1 || parenFollow + 2 > to) return undefined
 	const close = locateMarkdownDelimiter(source, start, to, '[', ']')
 	if (close === undefined || source[close + 1] !== '(') return undefined
+	const destStart = close + 2
+	if (source[destStart] === '<') {
+		const angle = { index: destStart + 1 }
+		while (angle.index < to) {
+			const ch = source[angle.index]
+			if (ch === '\\') {
+				angle.index += 2
+				continue
+			}
+			if (ch === '\n' || ch === '<') break
+			if (ch === '>') {
+				const tail = source.indexOf(')', angle.index + 1)
+				if (tail !== -1 && tail < to && source.slice(angle.index + 1, tail).trim().length === 0)
+					return { close, end: tail + 1 }
+				break
+			}
+			angle.index += 1
+		}
+	}
 	const end = locateMarkdownDelimiter(source, close + 1, to, '(', ')')
 	return end === undefined ? undefined : { close, end: end + 1 }
 }
 
 /**
- * Scans a link `[text](href)` at `start` — the text runs to a balanced `]`, then `(`
- * must immediately follow and the destination runs to the matching `)` (both respect
- * nested delimiters + escapes) through {@link locateLink}, and returns the parsed node
- * and end index. Returns `undefined` when the shape does not hold (it then degrades to
- * a literal `[`).
+ * Extracts the trimmed, unescaped destination string from `[text](dest)` bounds, unwrapping
+ * optional CommonMark angle brackets `<dest>`.
+ *
+ * @param raw - The slice inside parentheses
+ * @returns The cleaned destination string
+ *
+ * @example
+ * ```ts
+ * extractLinkDestination(' <a b> ') // 'a b'
+ * ```
+ */
+export function extractLinkDestination(raw: string): string {
+	const trimmed = raw.trim()
+	const inner =
+		trimmed.length >= 2 && trimmed.startsWith('<') && trimmed.endsWith('>')
+			? trimmed.slice(1, -1)
+			: trimmed
+	return unescapeText(inner)
+}
+
+/**
+ * Scans a link `[text](href)` at `start` and returns the parsed node and end index.
  *
  * @param source - The inline source text
  * @param start - The index of the opening `[`
  * @param to - The exclusive end of the scan window
- * @param depth - The current inline-recursion depth, forwarded to {@link scanInline}
- *   incremented by one for the link text's children. At {@link MAX_DEPTH} that
- *   recursion emits the text as a single literal text node instead of scanning it.
+ * @param depth - The current inline-recursion depth, capped at {@link MARKDOWN_MAX_DEPTH}
  * @returns The parsed link and end index, or `undefined` when the shape does not hold
  *
  * @example
@@ -889,18 +1361,147 @@ export function scanLink(
 ): LinkScan | undefined {
 	const located = locateLink(source, start, to)
 	if (located === undefined) return undefined
-	const href = unescapeText(source.slice(located.close + 2, located.end - 1).trim())
+	const href = extractLinkDestination(source.slice(located.close + 2, located.end - 1))
 	const children = scanInline(source, start + 1, located.close, depth + 1)
 	return { node: { element: 'link', href, children }, end: located.end }
 }
 
 /**
- * Locates an emphasis run at `start` (`*` / `_`, doubled for strong) — finds the nearest
- * matching closing run of the same marker + width while skipping complete nested
- * runs from the other marker family, and requires non-space immediately inside both
- * delimiters (the CommonMark flanking simplification that blocks `* x *`). Returns
- * the content and syntax bounds, or `undefined` when no valid closer exists (it then degrades to
- * a literal marker).
+ * Computes CommonMark emphasis pairing bounds across `[from, to)` in linear time using
+ * delimiter flanking, intraword `_` refusal, mod-3 rule, and `openersBottom` memoization.
+ *
+ * @param source - The inline source text
+ * @param from - The inclusive scan start
+ * @param to - The exclusive scan end
+ * @returns Map from opening delimiter index to its resolved emphasis bounds
+ *
+ * @example
+ * ```ts
+ * collectEmphasisBounds('**text**', 0, 8).get(0) // { strong: true, open: 2, close: 6, end: 8 }
+ * ```
+ */
+export function collectEmphasisBounds(
+	source: string,
+	from: number,
+	to: number,
+): ReadonlyMap<number, EmphasisBounds> {
+	const bounds = new Map<number, EmphasisBounds>()
+	const stack: Array<{
+		readonly marker: '*' | '_'
+		readonly start: number
+		readonly origLen: number
+		curLen: number
+		readonly canOpen: boolean
+		readonly canClose: boolean
+	}> = []
+	const openersBottom: Record<string, number> = {}
+	const failedBackticks = new Set<number>()
+	const cursor = { index: from }
+	while (cursor.index < to) {
+		const code = source.charCodeAt(cursor.index)
+		if (code === 92) {
+			cursor.index += 2
+			continue
+		}
+		if (code === 96) {
+			const backtickRun = countMarkdownRun(source, cursor.index, to)
+			if (!failedBackticks.has(backtickRun)) {
+				const codeSpan = scanCode(source, cursor.index, to)
+				if (codeSpan !== undefined) {
+					cursor.index = codeSpan.end
+					continue
+				}
+				failedBackticks.add(backtickRun)
+			}
+			cursor.index += backtickRun
+			continue
+		}
+		if (code === 91) {
+			const link = locateLink(source, cursor.index, to)
+			if (link !== undefined) {
+				cursor.index = link.end
+				continue
+			}
+			cursor.index += 1
+			continue
+		}
+		if (code !== 42 && code !== 95) {
+			cursor.index += 1
+			continue
+		}
+		const marker: '*' | '_' = code === 42 ? '*' : '_'
+		const run = countMarkdownRun(source, cursor.index, to)
+		const runStart = cursor.index
+		const runEnd = runStart + run
+		const before = runStart > 0 ? source[runStart - 1] : undefined
+		const after = runEnd < to ? source[runEnd] : undefined
+		const beforeWs = isCommonMarkWhitespace(before)
+		const afterWs = isCommonMarkWhitespace(after)
+		const beforePunct = isCommonMarkPunctuation(before)
+		const afterPunct = isCommonMarkPunctuation(after)
+		const leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct)
+		const rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct)
+		const canOpen = marker === '*' ? leftFlanking : leftFlanking && (!rightFlanking || beforePunct)
+		const canClose = marker === '*' ? rightFlanking : rightFlanking && (!leftFlanking || afterPunct)
+		const closeState = { remaining: canClose ? run : 0, pos: runStart }
+		while (closeState.remaining > 0) {
+			const bottomKey = marker + ':' + String(run % 3) + ':' + (canOpen ? '1' : '0')
+			const bottomPos = openersBottom[bottomKey] ?? -1
+			const search = { found: -1 }
+			for (let idx = stack.length - 1; idx >= 0; idx -= 1) {
+				const candidate = stack[idx]
+				if (candidate === undefined) continue
+				if (candidate.start <= bottomPos) break
+				if (candidate.marker !== marker || !candidate.canOpen || candidate.curLen === 0) continue
+				if (
+					(canOpen || candidate.canClose) &&
+					(run + candidate.origLen) % 3 === 0 &&
+					(run % 3 !== 0 || candidate.origLen % 3 !== 0)
+				) {
+					continue
+				}
+				search.found = idx
+				break
+			}
+			if (search.found === -1) {
+				const top = stack[stack.length - 1]
+				if (top !== undefined && top.start > bottomPos) openersBottom[bottomKey] = top.start
+				break
+			}
+			const opener = stack[search.found]
+			if (opener === undefined) break
+			const useRun = opener.curLen >= 2 && closeState.remaining >= 2 ? 2 : 1
+			const matchOpenPos = opener.start + opener.curLen - useRun
+			bounds.set(matchOpenPos, {
+				strong: useRun === 2,
+				open: opener.start + opener.curLen,
+				close: closeState.pos,
+				end: closeState.pos + useRun,
+			})
+			opener.curLen -= useRun
+			closeState.pos += useRun
+			closeState.remaining -= useRun
+			stack.length = opener.curLen === 0 ? search.found : search.found + 1
+		}
+		const leftover = run - (closeState.pos - runStart)
+		if (canOpen && leftover > 0) {
+			stack.push({
+				marker,
+				start: closeState.pos,
+				origLen: run,
+				curLen: leftover,
+				canOpen,
+				canClose,
+			})
+		}
+		cursor.index = runEnd
+	}
+	return bounds
+}
+
+/**
+ * Locates an emphasis run at `start` (`*` / `_`, single or doubled for strong) under CommonMark
+ * flanking and nesting rules in linear worst-case time.
  *
  * @param source - The inline source text
  * @param start - The index of the opening marker
@@ -917,53 +1518,19 @@ export function locateEmphasis(
 	start: number,
 	to: number,
 ): EmphasisBounds | undefined {
-	const marker = source[start] ?? ''
-	const run = Math.min(2, countMarkdownRun(source, start, to))
-	const strong = run === 2
-	const openEnd = start + run
-	if (openEnd >= to || isFlankingWhitespace(source[openEnd] ?? '')) return undefined
-	const characters = walkMarkdownCharacters(source, openEnd, to)
-	const [, result] = characters.reduce<readonly [number, EmphasisBounds | undefined]>(
-		([next], [index, character]) => {
-			if (index < next) return [next, undefined]
-			if (character === '\\') return [index + 2, undefined]
-			if (character === '`') {
-				const span = scanCode(source, index, to)
-				return [span ? span.end : index + 1, undefined]
-			}
-			if ((character === '*' || character === '_') && character !== marker) {
-				const nested = locateEmphasis(source, index, to)
-				if (nested !== undefined) return [nested.end, undefined]
-			}
-			if (character === marker) {
-				const closeRun = countMarkdownRun(source, index, to)
-				if (closeRun >= run && !isFlankingWhitespace(source[index - 1] ?? '')) {
-					characters.return(undefined)
-					return [index + run, { strong, open: openEnd, close: index, end: index + run }]
-				}
-				return [index + closeRun, undefined]
-			}
-			return [index + 1, undefined]
-		},
-		[openEnd, undefined],
-	)
-	return result
+	const ch = source[start]
+	if (ch !== '*' && ch !== '_') return undefined
+	return collectEmphasisBounds(source, start, to).get(start)
 }
 
 /**
- * Scans an emphasis run at `start` (`*` / `_`, doubled for strong) — finds the nearest
- * matching closing run of the same marker + width while skipping complete nested runs
- * from the other marker family, and requires non-space immediately inside both
- * delimiters (the CommonMark flanking simplification that blocks `* x *`) through
- * {@link locateEmphasis}, and returns the parsed node and end index. Returns
- * `undefined` when no valid closer exists (it then degrades to a literal marker).
+ * Scans an emphasis run at `start` (`*` / `_`, doubled for strong) through
+ * {@link locateEmphasis}, and returns the parsed node and end index.
  *
  * @param source - The inline source text
  * @param start - The index of the opening marker
  * @param to - The exclusive end of the scan window
- * @param depth - The current inline-recursion depth, forwarded to {@link scanInline}
- *   incremented by one for the run's children. At {@link MAX_DEPTH} that recursion
- *   emits the content as a single literal text node instead of scanning it.
+ * @param depth - The current inline-recursion depth, capped at {@link MARKDOWN_MAX_DEPTH}
  * @returns The parsed emphasis and end index, or `undefined` when no closer exists
  *
  * @example
@@ -991,21 +1558,13 @@ export function scanEmphasis(
 }
 
 /**
- * Scans the window `[from, to)` of `source` into inline nodes — the single recursive
- * engine the inline phase runs on (emphasis, link text, and image alternative
- * content recurse through it). Linear:
- * each character is consumed once; a failed construct emits its opening character as
- * text and advances by one, so there is no re-scan (no ReDoS).
+ * Scans the window `[from, to)` of `source` into inline nodes — linear worst-case runtime
+ * across emphasis, links, images, hard breaks, and code spans.
  *
  * @param source - The inline source text
  * @param from - The inclusive start of the scan window
  * @param to - The exclusive end of the scan window
- * @param depth - The current inline-recursion depth (defaults to 0 at the entry point);
- *   incremented by one on every recursive descent {@link scanInlineSource} makes into
- *   itself for a link's text, an image's alternative content, or an emphasis run's
- *   children. At {@link MAX_DEPTH} the window is never scanned for markup — it emits as
- *   a single literal text node — so pathological nesting (`[[[[…`, `****…`) cannot
- *   exhaust the call stack.
+ * @param depth - The current inline-recursion depth (defaults to 0)
  * @returns The parsed inline nodes (not yet coalesced)
  *
  * @example
@@ -1026,22 +1585,21 @@ export function scanInline(
 		},
 		from,
 		to,
-		new Map<MarkdownNode, MarkdownSpan>(),
+		undefined,
 		depth,
 	)
 }
 
 /**
- * Scans an offset-bearing inline window with the same engine as {@link scanInline}
- * and records each emitted node against the original markdown string.
+ * Scans an offset-bearing inline window and optionally records each emitted node against the
+ * original markdown string.
  *
  * @param source - The offset-bearing inline source
  * @param from - The inclusive start of the scan window
  * @param to - The exclusive end of the scan window
- * @param spans - The operation-owned node span recorder
- * @param depth - The current inline-recursion depth, incremented by one on every
- *   recursive descent this function makes into itself for a link's text, an image's
- *   alternative content, or an emphasis run's children
+ * @param spans - The optional operation-owned node span recorder
+ * @param depth - The current inline-recursion depth, capped at {@link MARKDOWN_MAX_DEPTH}
+ * @param emphasisBounds - Precomputed emphasis delimiter pairing map for this inline window
  * @returns The parsed inline nodes before adjacent text coalescing
  *
  * @example
@@ -1059,41 +1617,88 @@ export function scanInlineSource(
 	source: MarkdownSource,
 	from: number,
 	to: number,
-	spans: Map<MarkdownNode, MarkdownSpan>,
+	spans?: Map<MarkdownNode, MarkdownSpan>,
 	depth = 0,
+	emphasisBounds?: ReadonlyMap<number, EmphasisBounds>,
 ): readonly InlineNode[] {
-	if (depth >= MAX_DEPTH)
-		if (from < to) {
-			const node: InlineNode = { element: 'text', value: source.text.slice(from, to) }
+	if (depth >= MARKDOWN_MAX_DEPTH) {
+		if (from >= to) return []
+		const node: InlineNode = { element: 'text', value: source.text.slice(from, to) }
+		if (spans !== undefined) {
 			const span = projectMarkdownSpan(source, from, to)
 			if (span !== undefined) spans.set(node, span)
-			return [node]
-		} else return []
+		}
+		return [node]
+	}
+	const text = source.text
+	const windowSlice = emphasisBounds === undefined ? text.slice(from, to) : ''
+	const bounds =
+		emphasisBounds !== undefined
+			? emphasisBounds
+			: windowSlice.includes('*') || windowSlice.includes('_')
+				? collectEmphasisBounds(text, from, to)
+				: undefined
 	const nodes: InlineNode[] = []
 	const parts: string[] = []
-	const [end, pendingStart, partOffset] = walkMarkdownCharacters(source.text, from, to).reduce<
-		readonly [number, number, number]
-	>(
-		([next, start, offset], [index, character]) => {
-			if (index < next) return [next, start, offset]
-			if (character === '\\' && index + 1 < to && isEscapable(source.text[index + 1] ?? '')) {
-				parts.push(source.text[index + 1] ?? '')
-				return [index + 2, start, offset]
-			}
-			const scanned = scanMarkdownInline(source, index, to, spans, depth)
+	const state = {
+		index: from,
+		literalStart: from,
+		pendingStart: from,
+	}
+	while (state.index < to) {
+		const code = text.charCodeAt(state.index)
+		if (code === 92 && state.index + 1 < to && isEscapable(text[state.index + 1] ?? '')) {
+			if (state.literalStart < state.index) parts.push(text.slice(state.literalStart, state.index))
+			parts.push(text[state.index + 1] ?? '')
+			state.index += 2
+			state.literalStart = state.index
+			continue
+		}
+		if (code === 32 || code === 96 || code === 33 || code === 91 || code === 42 || code === 95) {
+			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, bounds)
 			if (scanned !== undefined) {
-				recordMarkdownText(source, parts.slice(offset).join(''), start, index, spans, nodes)
-				const span = projectMarkdownSpan(source, index, scanned.end)
-				if (span !== undefined) spans.set(scanned.node, span)
+				if (state.literalStart < state.index) {
+					if (parts.length === 0) {
+						recordMarkdownText(
+							source,
+							text.slice(state.literalStart, state.index),
+							state.pendingStart,
+							state.index,
+							spans,
+							nodes,
+						)
+					} else {
+						parts.push(text.slice(state.literalStart, state.index))
+						recordMarkdownText(
+							source,
+							parts.join(''),
+							state.pendingStart,
+							state.index,
+							spans,
+							nodes,
+						)
+						parts.length = 0
+					}
+				} else if (parts.length > 0) {
+					recordMarkdownText(source, parts.join(''), state.pendingStart, state.index, spans, nodes)
+					parts.length = 0
+				}
+				if (spans !== undefined) {
+					const span = projectMarkdownSpan(source, state.index, scanned.end)
+					if (span !== undefined) spans.set(scanned.node, span)
+				}
 				nodes.push(scanned.node)
-				return [scanned.end, scanned.end, parts.length]
+				state.index = scanned.end
+				state.literalStart = scanned.end
+				state.pendingStart = scanned.end
+				continue
 			}
-			parts.push(character)
-			return [index + 1, start, offset]
-		},
-		[from, from, 0],
-	)
-	recordMarkdownText(source, parts.slice(partOffset).join(''), pendingStart, end, spans, nodes)
+		}
+		state.index += 1
+	}
+	if (state.literalStart < to) parts.push(text.slice(state.literalStart, to))
+	if (parts.length > 0)
+		recordMarkdownText(source, parts.join(''), state.pendingStart, to, spans, nodes)
 	return nodes
 }
 
@@ -1114,7 +1719,7 @@ export function scanInlineSource(
 export function collectTable(
 	lines: readonly MarkdownSource[],
 	start: number,
-	spans = new Map<MarkdownNode, MarkdownSpan>(),
+	spans?: Map<MarkdownNode, MarkdownSpan>,
 ): TableCollection {
 	const headerCells = splitTableSources(lines[start] ?? { text: '', segments: [] })
 	const columns = headerCells.length
@@ -1124,28 +1729,42 @@ export function collectTable(
 	})
 	const align = delimiterToAlignments(lines[start + 1]?.text ?? '')
 	const padded = Array.from({ length: columns }, (_, column) => align[column] ?? null)
-	const entries: Array<readonly [number, ReadonlyArray<readonly InlineNode[]>]> = []
-	for (const index of walkMarkdownLines(lines, start + 2)) {
-		if (isBlankLine(lines[index]?.text ?? '') || !(lines[index]?.text ?? '').includes('|')) break
+	const rows: Array<ReadonlyArray<readonly InlineNode[]>> = []
+	const state = { next: start + 2 }
+	for (let index = start + 2; index < lines.length; index += 1) {
+		const rawLine = lines[index]?.text ?? ''
+		if (
+			isBlankLine(rawLine) ||
+			!rawLine.includes('|') ||
+			extractHeading(rawLine) !== undefined ||
+			extractFence(rawLine) !== undefined ||
+			isThematicBreak(rawLine) ||
+			isQuote(rawLine) ||
+			(extractListItem(rawLine) !== undefined && (extractListItem(rawLine)?.indent ?? 0) < 4)
+		) {
+			break
+		}
 		const cells = splitTableSources(lines[index] ?? { text: '', segments: [] })
 		const row = Array.from({ length: columns }, (_, column) => {
 			const source = trimSource(cells[column] ?? { text: '', segments: [] })
 			return coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans)
 		})
-		entries.push([index, row])
+		rows.push(row)
+		state.next = index + 1
 	}
-	const index = entries.length === 0 ? start + 2 : (entries.at(-1)?.[0] ?? start + 1) + 1
-	const rows = entries.map(([, row]) => row)
 	const node: TableNode = { element: 'table', header, rows, align: padded }
-	const source = joinSources(lines.slice(start, index), '\n')
-	const span = projectMarkdownSpan(source, 0, source.text.length)
-	if (span !== undefined) spans.set(node, span)
-	return { node, next: index }
+	if (spans !== undefined) {
+		const source = joinSources(lines.slice(start, state.next), '\n')
+		const span = projectMarkdownSpan(source, 0, source.text.length)
+		if (span !== undefined) spans.set(node, span)
+	}
+	return { node, next: state.next }
 }
 
 /**
- * Collects a list starting at the first item, gathering sibling items at the
- * same indent/ordering and recursing into each item's own block content.
+ * Collects a list starting at the first item, gathering sibling items sharing the same indent,
+ * ordering, and delimiter, handling loose blank lines and nested items up to
+ * {@link MARKDOWN_MAX_DEPTH}.
  *
  * @param lines - The markdown lines to scan.
  * @param start - The index of the first list item.
@@ -1163,50 +1782,51 @@ export function collectList(
 	lines: readonly MarkdownSource[],
 	start: number,
 	depth: number,
-	spans = new Map<MarkdownNode, MarkdownSpan>(),
+	spans?: Map<MarkdownNode, MarkdownSpan>,
 	end?: number,
 ): ListCollection {
-	const text = lines.map((line) => line.text)
-	const first = extractListItem(text[start] ?? '')
+	const firstText = lines[start]?.text ?? ''
+	const first = extractListItem(firstText)
+	const delimiter = extractListDelimiter(firstText)
 	const ordered = first?.ordered ?? false
 	const startOrdinal = first?.start ?? 1
 	const topIndent = first?.indent ?? 0
 	const items: ListItemNode[] = []
-	// A single nested-item chain would otherwise rescan and slice the whole suffix
-	// once per level before reaching the cap. Recognize that shape in one pass and
-	// build the same bounded AST bottom-up.
 	const chain: ListItemMatch[] = []
-	const nested = walkMarkdownLines(lines, start).every((cursor) => {
-		const parsed = extractListItem(text[cursor] ?? '')
+	const nestedState = { isChain: true }
+	for (let cursor = start; cursor < lines.length; cursor += 1) {
+		const parsed = extractListItem(lines[cursor]?.text ?? '')
 		const previous = chain[chain.length - 1]
 		if (
 			parsed === undefined ||
 			(previous !== undefined && (previous.content.length > 0 || parsed.indent !== previous.marker))
 		) {
-			return false
+			nestedState.isChain = false
+			break
 		}
 		chain.push(parsed)
-		return true
-	})
-	const remaining = MAX_DEPTH - depth
-	if (nested && remaining > 0 && chain.length > remaining) {
+	}
+	const remaining = MARKDOWN_MAX_DEPTH - depth
+	if (nestedState.isChain && remaining > 0 && chain.length > remaining) {
 		const terminal = chain[remaining - 1]
 		const terminalLine = lines[start + remaining - 1]
 		if (terminal !== undefined && terminalLine !== undefined) {
 			const sources: MarkdownSource[] = [
 				sliceSource(terminalLine, terminal.marker, terminalLine.text.length),
 			]
-			for (const cursor of walkMarkdownLines(lines, start + remaining)) {
+			for (let cursor = start + remaining; cursor < lines.length; cursor += 1) {
 				const line = lines[cursor]
 				if (line !== undefined) sources.push(sliceSource(line, terminal.marker, line.text.length))
 			}
 			const source = joinSources(sources, '\n')
 			const textNode: InlineNode = { element: 'text', value: source.text }
 			const paragraph: BlockNode = { element: 'paragraph', children: [textNode] }
-			const residualSpan = projectMarkdownSpan(source, 0, source.text.length)
-			if (residualSpan !== undefined) {
-				spans.set(textNode, residualSpan)
-				spans.set(paragraph, residualSpan)
+			if (spans !== undefined) {
+				const residualSpan = projectMarkdownSpan(source, 0, source.text.length)
+				if (residualSpan !== undefined) {
+					spans.set(textNode, residualSpan)
+					spans.set(paragraph, residualSpan)
+				}
 			}
 			const levels = Array.from({ length: Math.ceil(remaining) }, (_, step) => step)
 			const node = levels.reduce<ListNode | undefined>((child, step) => {
@@ -1221,66 +1841,117 @@ export function collectList(
 					start: parsed.start,
 					items: [item],
 				}
-				const region = joinSources(
-					lines
-						.slice(start + cursor)
-						.map((line) => sliceSource(line, parsed.indent, line.text.length)),
-					'\n',
-				)
-				const span = projectMarkdownSpan(region, 0, region.text.length)
-				if (span !== undefined) {
-					spans.set(item, span)
-					spans.set(parent, span)
+				if (spans !== undefined) {
+					const region = joinSources(
+						lines
+							.slice(start + cursor)
+							.map((line) => sliceSource(line, parsed.indent, line.text.length)),
+						'\n',
+					)
+					const span = projectMarkdownSpan(region, 0, region.text.length)
+					if (span !== undefined) {
+						spans.set(item, span)
+						spans.set(parent, span)
+					}
 				}
 				return parent
 			}, undefined)
 			if (node !== undefined) return { node, next: lines.length }
 		}
 	}
-	const positions = walkMarkdownLines(lines, start)
-	const finish = positions.reduce((index, position) => {
-		if (position < index) return index
-		const parsed = extractListItem(text[index] ?? '')
-		// A sibling item shares the list's (top) indent + ordering; anything else stops
-		// the top loop (a deeper item is a nested list, gathered as continuation in the inner pass).
-		if (!parsed || parsed.indent > topIndent || parsed.ordered !== ordered) {
-			positions.return(undefined)
-			return index
-		}
-		const itemStart = index
-		const itemLine = lines[index]
-		if (itemLine === undefined) {
-			positions.return(undefined)
-			return index
-		}
-		const entries: Array<readonly [number, MarkdownSource]> = [
-			[index, sliceSource(itemLine, parsed.marker, itemLine.text.length)],
-		]
-		const continuation = parsed.marker
-		for (const cursor of walkMarkdownLines(lines, index + 1)) {
-			const nextSource = lines[cursor]
-			if (nextSource === undefined) break
-			const next = nextSource.text
-			if (isBlankLine(next)) {
-				const after = lines[cursor + 1]?.text ?? ''
-				if (
-					cursor + 1 < lines.length &&
-					!isBlankLine(after) &&
-					countIndent(after) >= continuation
-				) {
-					entries.push([cursor, sliceSource(nextSource, 0, 0)])
-					continue
-				}
+	const listCursor = { index: start, finish: start }
+	while (listCursor.index < lines.length) {
+		const curText = lines[listCursor.index]?.text ?? ''
+		if (isBlankLine(curText)) {
+			const gap = { probe: listCursor.index + 1 }
+			while (gap.probe < lines.length && isBlankLine(lines[gap.probe]?.text ?? '')) gap.probe += 1
+			if (gap.probe >= lines.length) break
+			const probeText = lines[gap.probe]?.text ?? ''
+			const probeParsed = extractListItem(probeText)
+			const probeDelimiter = extractListDelimiter(probeText)
+			if (
+				!probeParsed ||
+				probeParsed.indent > topIndent ||
+				probeParsed.ordered !== ordered ||
+				probeDelimiter !== delimiter
+			) {
 				break
 			}
-			if (countIndent(next) >= continuation) {
-				entries.push([cursor, sliceSource(nextSource, continuation, next.length)])
+			listCursor.index = gap.probe
+			continue
+		}
+		const parsed = extractListItem(curText)
+		const itemDelimiter = extractListDelimiter(curText)
+		if (
+			!parsed ||
+			parsed.indent > topIndent ||
+			parsed.ordered !== ordered ||
+			itemDelimiter !== delimiter
+		) {
+			break
+		}
+		const itemStart = listCursor.index
+		const itemLine = lines[itemStart]
+		if (itemLine === undefined) break
+		const contentOffset =
+			parsed.content.length === 0
+				? itemLine.text.length
+				: itemLine.text.endsWith(parsed.content)
+					? itemLine.text.length - parsed.content.length
+					: Math.min(parsed.marker, itemLine.text.length)
+		const firstContent: MarkdownSource =
+			parsed.content.length === 0
+				? sliceSource(itemLine, itemLine.text.length, itemLine.text.length)
+				: itemLine.text.endsWith(parsed.content)
+					? sliceSource(itemLine, contentOffset, itemLine.text.length)
+					: { text: parsed.content, segments: [] }
+		const entries: Array<readonly [number, MarkdownSource]> = [[itemStart, firstContent]]
+		const continuation = parsed.marker
+		const innerCursor = { cursor: itemStart + 1 }
+		while (innerCursor.cursor < lines.length) {
+			const nextSource = lines[innerCursor.cursor]
+			if (nextSource === undefined) break
+			const nextLine = nextSource.text
+			if (isBlankLine(nextLine)) {
+				const gap = { probe: innerCursor.cursor + 1 }
+				while (gap.probe < lines.length && isBlankLine(lines[gap.probe]?.text ?? '')) gap.probe += 1
+				if (gap.probe >= lines.length) break
+				const afterLine = lines[gap.probe]?.text ?? ''
+				if (computeColumnIndent(afterLine) < continuation) break
+				for (let b = innerCursor.cursor; b < gap.probe; b += 1) {
+					const blankSource = lines[b]
+					if (blankSource !== undefined) entries.push([b, sliceSource(blankSource, 0, 0)])
+				}
+				innerCursor.cursor = gap.probe
 				continue
 			}
-			if (extractListItem(next) || startsBlock(text, cursor)) break
-			entries.push([cursor, trimSource(nextSource)]) // a lazy paragraph-continuation line
+			if (computeColumnIndent(nextLine) >= continuation) {
+				const stripped = stripColumnIndent(nextLine, continuation)
+				const rawSliceLength = nextLine.length - stripped.offset
+				const strippedSource =
+					stripped.text.length > rawSliceLength
+						? joinSources(
+								[
+									{ text: ' '.repeat(stripped.text.length - rawSliceLength), segments: [] },
+									sliceSource(nextSource, stripped.offset, nextLine.length),
+								],
+								'',
+							)
+						: sliceSource(nextSource, stripped.offset, nextLine.length)
+				entries.push([innerCursor.cursor, strippedSource])
+				innerCursor.cursor += 1
+				continue
+			}
+			if (
+				extractListItem(nextLine) !== undefined ||
+				startsBlock([nextLine, lines[innerCursor.cursor + 1]?.text ?? ''], 0)
+			) {
+				break
+			}
+			entries.push([innerCursor.cursor, trimSource(nextSource)])
+			innerCursor.cursor += 1
 		}
-		const next = (entries.at(-1)?.[0] ?? index) + 1
+		const next = (entries.at(-1)?.[0] ?? itemStart) + 1
 		const itemLines = entries.map(([, line]) => line)
 		const tail = itemLines[itemLines.length - 1]
 		const segment = tail?.segments[tail.segments.length - 1]
@@ -1289,17 +1960,22 @@ export function collectList(
 			element: 'entry',
 			children: parseBlocks(itemLines, depth + 1, spans, itemEnd),
 		}
-		const source = joinSources(lines.slice(itemStart, next), '\n')
-		const span = projectMarkdownSpan(source, 0, source.text.length)
-		if (span !== undefined) spans.set(item, span)
+		if (spans !== undefined) {
+			const source = joinSources(lines.slice(itemStart, next), '\n')
+			const span = projectMarkdownSpan(source, 0, source.text.length)
+			if (span !== undefined) spans.set(item, span)
+		}
 		items.push(item)
-		return next
-	}, start)
+		listCursor.index = next
+		listCursor.finish = next
+	}
 	const node: ListNode = { element: 'list', ordered, start: startOrdinal, items }
-	const source = joinSources(lines.slice(start, finish), '\n')
-	const span = projectMarkdownSpan(source, 0, source.text.length)
-	if (span !== undefined) spans.set(node, span)
-	return { node, next: finish }
+	if (spans !== undefined) {
+		const source = joinSources(lines.slice(start, listCursor.finish), '\n')
+		const span = projectMarkdownSpan(source, 0, source.text.length)
+		if (span !== undefined) spans.set(node, span)
+	}
+	return { node, next: listCursor.finish }
 }
 
 //  Rendering (Markdown AST → HTML AST → sanitized HTML string)
@@ -1311,7 +1987,7 @@ export function collectList(
  * The projection is pure and iterative. Text and attribute values remain literal for
  * `@orkestrel/html` to encode, and URL values remain unsanitized so callers can choose
  * their own HTML policy. Projected HTML element depth, including generated `pre > code`
- * and table scaffolding, never exceeds {@link MAX_DEPTH}. At the cap a node carrying a
+ * and table scaffolding, never exceeds {@link MARKDOWN_MAX_DEPTH}. At the cap a node carrying a
  * string `value` degrades to a text node and a structural node contributes nothing.
  *
  * @param node - The markdown document or bare node to project
@@ -1336,7 +2012,7 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 		if (frame === undefined) continue
 		const current = frame.node
 		if (!frame.expanded) {
-			if (frame.depth >= MAX_DEPTH) {
+			if (frame.depth >= MARKDOWN_MAX_DEPTH) {
 				values.push(
 					'value' in current && isString(current.value)
 						? { category: 'text', value: current.value }
@@ -1373,7 +2049,7 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 					for (const child of current.items) if (child !== undefined) children.push(child)
 					break
 				case 'table':
-					if (frame.depth + 4 > MAX_DEPTH) {
+					if (frame.depth + 4 > MARKDOWN_MAX_DEPTH) {
 						values.push(undefined)
 						continue
 					}
@@ -1387,12 +2063,12 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 									for (const child of cell) if (child !== undefined) children.push(child)
 					break
 			}
-			if (current.element === 'fence' && frame.depth + 2 > MAX_DEPTH) {
+			if (current.element === 'fence' && frame.depth + 2 > MARKDOWN_MAX_DEPTH) {
 				values.push(undefined)
 				continue
 			}
 			stack.push({ ...frame, expanded: true, count: children.length })
-			for (const index of children.keys().toArray().toReversed()) {
+			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
 				if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
 			}
@@ -1612,7 +2288,7 @@ export function projectMarkdownNode(
  * returns the node it was rendered from.
  *
  * @remarks
- * Total: never throws. At {@link MAX_DEPTH} a value-bearing node degrades to its
+ * Total: never throws. At {@link MARKDOWN_MAX_DEPTH} a value-bearing node degrades to its
  * escaped `value`; any other node degrades to `''`. Blocks are joined by exactly one
  * blank line; a document with zero blocks renders `''`.
  *
@@ -1636,6 +2312,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly escaped: string
 		readonly escapeBang: boolean
 		readonly emphasis: number
+		readonly alternateList: boolean
 	}> = [
 		{
 			node,
@@ -1645,6 +2322,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			escaped: '',
 			escapeBang: false,
 			emphasis: 0,
+			alternateList: false,
 		},
 	]
 	const values: string[] = []
@@ -1654,12 +2332,12 @@ export function renderMarkdown(node: MarkdownNode): string {
 		const current = frame.node
 		if (!frame.expanded) {
 			const escaped =
-				(frame.depth >= MAX_DEPTH || current.element === 'text') &&
+				(frame.depth >= MARKDOWN_MAX_DEPTH || current.element === 'text') &&
 				'value' in current &&
 				isString(current.value)
 					? escapeMarkdownText(current.value, current.element === 'text' && frame.escapeBang)
 					: ''
-			if (frame.depth >= MAX_DEPTH) {
+			if (frame.depth >= MARKDOWN_MAX_DEPTH) {
 				values.push(escaped)
 				continue
 			}
@@ -1705,22 +2383,43 @@ export function renderMarkdown(node: MarkdownNode): string {
 			}
 			const children: MarkdownNode[] = []
 			const escapeBangs: boolean[] = []
+			const alternates: boolean[] = []
 			for (const groupIndex of groups.keys()) {
 				const group = groups[groupIndex]
 				if (group === undefined) continue
 				const siblings = group.filter((child) => child !== undefined)
+				const listState: {
+					previousOrdered: boolean | undefined
+					previousAlternate: boolean
+				} = { previousOrdered: undefined, previousAlternate: false }
 				for (const position of siblings.keys()) {
 					const child = siblings[position]
 					if (child === undefined) continue
 					const following = adjacent[groupIndex] === true ? siblings[position + 1] : undefined
 					const escapeBang = following?.element === 'link'
+					const alternate =
+						adjacent[groupIndex] !== true &&
+						child.element === 'list' &&
+						listState.previousOrdered === child.ordered
+							? !listState.previousAlternate
+							: false
+					if (adjacent[groupIndex] !== true) {
+						if (child.element === 'list') {
+							listState.previousOrdered = child.ordered
+							listState.previousAlternate = alternate
+						} else {
+							listState.previousOrdered = undefined
+							listState.previousAlternate = false
+						}
+					}
 					children.push(child)
 					escapeBangs.push(escapeBang)
+					alternates.push(alternate)
 				}
 			}
 			stack.push({ ...frame, expanded: true, count: children.length, escaped })
 			const emphasis = current.element === 'emphasis' ? frame.emphasis + 1 : frame.emphasis
-			for (const index of children.keys().toArray().toReversed()) {
+			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
 				if (child !== undefined)
 					stack.push({
@@ -1729,15 +2428,22 @@ export function renderMarkdown(node: MarkdownNode): string {
 						expanded: false,
 						count: 0,
 						escaped: '',
-						escapeBang: escapeBangs[index] === true && depth < MAX_DEPTH,
+						escapeBang: escapeBangs[index] === true && depth < MARKDOWN_MAX_DEPTH,
 						emphasis,
+						alternateList: alternates[index] === true,
 					})
 			}
 			continue
 		}
 		const children =
 			frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
-		const value = renderMarkdownNode(current, children, frame.escaped, frame.emphasis)
+		const value = renderMarkdownNode(
+			current,
+			children,
+			frame.escaped,
+			frame.emphasis,
+			frame.alternateList,
+		)
 		if (stack.length === 0) return value
 		values.push(value)
 	}
@@ -1757,6 +2463,7 @@ export function renderMarkdownNode(
 	children: readonly string[],
 	literal: string,
 	emphasis: number,
+	alternateList = false,
 ): string {
 	switch (current.element) {
 		case 'fence':
@@ -1799,7 +2506,13 @@ export function renderMarkdownNode(
 		case 'list': {
 			const items: string[] = []
 			children.entries().reduce((ordinal, [position, body]) => {
-				const marker = current.ordered ? `${ordinal}. ` : '- '
+				const marker = current.ordered
+					? alternateList
+						? `${ordinal}) `
+						: `${ordinal}. `
+					: alternateList
+						? '* '
+						: '- '
 				const pad = ' '.repeat(marker.length)
 				if (current.items[position]?.children[0]?.element === 'table') {
 					items.push(
@@ -2489,10 +3202,10 @@ export function projectHTMLNode(
  * rebuilt. Total: untrusted, cyclic, and pathologically deep input degrades instead of
  * throwing.
  *
- * **Composed depth.** Both packages cap recursion at {@link MAX_DEPTH}, and html's cap is reached
+ * **Composed depth.** Both packages cap recursion at {@link MARKDOWN_MAX_DEPTH}, and html's cap is reached
  * first: a document nested past it projects to a chain bounded by that cap, with the
  * deeper content truncated before markdown ever sees it. Because the projected chain
- * can be a level or two deeper than {@link MAX_DEPTH}, the serializer's own cap can
+ * can be a level or two deeper than {@link MARKDOWN_MAX_DEPTH}, the serializer's own cap can
  * then truncate again — so the anchor law that follows is a law within the depth budget, and
  * beyond it only totality is promised.
  *
@@ -2543,7 +3256,7 @@ export function htmlToMarkdown(node: HTMLNode): MarkdownDocument {
  * image/link inline children, table header/row cells' inline nodes) in walk order.
  *
  * @remarks
- * Total: never throws. Descent stops at {@link MAX_DEPTH} (the node at the cap is
+ * Total: never throws. Descent stops at {@link MARKDOWN_MAX_DEPTH} (the node at the cap is
  * still yielded; its children are not) so pathologically deep input cannot exhaust
  * the call stack.
  *
@@ -2562,9 +3275,9 @@ export function* walkMarkdownNodes(node: MarkdownNode): Generator<MarkdownNode> 
 		const frame = stack.pop()
 		if (frame === undefined) continue
 		yield frame.node
-		if (frame.depth >= MAX_DEPTH) continue
+		if (frame.depth >= MARKDOWN_MAX_DEPTH) continue
 		const children = listChildren(frame.node)
-		for (const index of children.keys().toArray().toReversed()) {
+		for (let index = children.length - 1; index >= 0; index -= 1) {
 			const child = children[index]
 			if (child !== undefined) stack.push({ node: child, depth: frame.depth + 1 })
 		}
@@ -2585,7 +3298,7 @@ export function* walkMarkdownNodes(node: MarkdownNode): Generator<MarkdownNode> 
  * `node.header[c].length` / `node.rows[r][c].length` off the table node itself to
  * recover cell boundaries within the flat list.
  *
- * Total: never throws. At `depth >= {@link MAX_DEPTH}` the node's handler is invoked
+ * Total: never throws. At `depth >= {@link MARKDOWN_MAX_DEPTH}` the node's handler is invoked
  * with an empty children list instead of recursing further.
  *
  * @param node - The AST node to fold
@@ -2619,7 +3332,7 @@ export function foldMarkdownTree<T>(
 		if (frame === undefined) continue
 		if (!frame.expanded) {
 			const children: MarkdownNode[] = []
-			if (frame.depth < MAX_DEPTH) {
+			if (frame.depth < MARKDOWN_MAX_DEPTH) {
 				switch (frame.node.element) {
 					case 'document':
 					case 'heading':
@@ -2647,7 +3360,7 @@ export function foldMarkdownTree<T>(
 				}
 			}
 			stack.push({ ...frame, expanded: true, count: children.length })
-			for (const index of children.keys().toArray().toReversed()) {
+			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
 				if (child !== undefined) {
 					stack.push({
@@ -2732,8 +3445,8 @@ export function foldMarkdownNode<T>(
  * input child is reused — `rewriteMarkdownDocument` stays total and never produces a
  * structurally invalid document.
  *
- * Descent is capped at {@link MAX_DEPTH}, the same cap {@link walkMarkdownNodes} and
- * {@link foldMarkdownTree} observe: at `depth >= MAX_DEPTH` the subtree is passed through
+ * Descent is capped at {@link MARKDOWN_MAX_DEPTH}, the same cap {@link walkMarkdownNodes} and
+ * {@link foldMarkdownTree} observe: at `depth >= MARKDOWN_MAX_DEPTH` the subtree is passed through
  * unchanged (by reference, not rebuilt, and `rewrite` is not invoked on it) instead of
  * recursing further, so a pathologically deep adopted document cannot exhaust the
  * call stack. {@link MarkdownInterface.map} inherits this cap because it delegates here.
@@ -2766,7 +3479,7 @@ export function rewriteMarkdownDocument(
 		if (frame === undefined) continue
 		const current = frame.node
 		if (!frame.expanded) {
-			if (current.element !== 'document' && frame.depth >= MAX_DEPTH) {
+			if (current.element !== 'document' && frame.depth >= MARKDOWN_MAX_DEPTH) {
 				values.push(current)
 				continue
 			}
@@ -2798,7 +3511,7 @@ export function rewriteMarkdownDocument(
 			}
 			stack.push({ ...frame, expanded: true, count: children.length })
 			const depth = current.element === 'document' ? 0 : frame.depth + 1
-			for (const index of children.keys().toArray().toReversed()) {
+			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
 				if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
 			}
@@ -2983,7 +3696,7 @@ export function acceptMarkdownNode(
  * preview).
  *
  * @remarks
- * Total: never throws. Descent stops at {@link MAX_DEPTH} (contributes `''` past the
+ * Total: never throws. Descent stops at {@link MARKDOWN_MAX_DEPTH} (contributes `''` past the
  * cap instead of recursing further).
  *
  * @param node - The AST node to flatten (a full document, or any sub-node)
@@ -3003,7 +3716,7 @@ export function flattenText(node: MarkdownNode): string {
 	const parts: string[] = []
 	while (stack.length > 0) {
 		const frame = stack.pop()
-		if (frame === undefined || frame.depth >= MAX_DEPTH) continue
+		if (frame === undefined || frame.depth >= MARKDOWN_MAX_DEPTH) continue
 		switch (frame.node.element) {
 			case 'text':
 			case 'code':
@@ -3014,7 +3727,7 @@ export function flattenText(node: MarkdownNode): string {
 				break
 		}
 		const children = listChildren(frame.node)
-		for (const index of children.keys().toArray().toReversed()) {
+		for (let index = children.length - 1; index >= 0; index -= 1) {
 			const child = children[index]
 			if (child !== undefined) stack.push({ node: child, depth: frame.depth + 1 })
 		}
@@ -3051,8 +3764,14 @@ export function* walkMarkdownCharacters(
  * ```
  */
 export function countMarkdownRun(source: string, start: number, to: number): number {
-	if (start >= to || source[start] === undefined) return 0
-	return /^([\s\S])\1*/.exec(source.slice(start, Math.ceil(to)))?.[0].length ?? 0
+	const limit = Math.min(source.length, Math.ceil(to))
+	if (start >= limit) return 0
+	const code = source.charCodeAt(start)
+	const state = { count: 1 }
+	for (let index = start + 1; index < limit && source.charCodeAt(index) === code; index += 1) {
+		state.count += 1
+	}
+	return state.count
 }
 
 /**
@@ -3085,41 +3804,67 @@ export function findFollowingNode(
  */
 export function escapeMarkdownText(value: string, bang: boolean): string {
 	const parts: string[] = []
-	walkMarkdownCharacters(value, 0, value.length).reduce((next, [index, character]) => {
-		if (index < next) return next
-		const atLineStart = index === 0 || value[index - 1] === '\n'
-		if (character === '!' && index === value.length - 1 && bang) {
+	const state = { index: 0, literalStart: 0 }
+	while (state.index < value.length) {
+		const character = value[state.index] ?? ''
+		const atLineStart = state.index === 0 || value[state.index - 1] === '\n'
+		if (character === '!' && state.index === value.length - 1 && bang) {
+			if (state.literalStart < state.index) parts.push(value.slice(state.literalStart, state.index))
 			parts.push('\\!')
-			return index + 1
+			state.index += 1
+			state.literalStart = state.index
+			continue
+		}
+		if (atLineStart && (character === '=' || character === '-')) {
+			const lineEnd = value.indexOf('\n', state.index)
+			const line = lineEnd === -1 ? value.slice(state.index) : value.slice(state.index, lineEnd)
+			if (extractSetextLevel(line) !== undefined) {
+				if (state.literalStart < state.index)
+					parts.push(value.slice(state.literalStart, state.index))
+				parts.push('\\' + character)
+				state.index += 1
+				state.literalStart = state.index
+				continue
+			}
 		}
 		if (
 			'\\*_`[]'.includes(character) ||
 			(atLineStart && (character === '#' || character === '>')) ||
 			(atLineStart &&
 				(character === '-' || character === '~') &&
-				value[index + 1] === character &&
-				value[index + 2] === character) ||
-			(atLineStart && (character === '-' || character === '+') && (value[index + 1] ?? ' ') === ' ')
+				value[state.index + 1] === character &&
+				value[state.index + 2] === character) ||
+			(atLineStart &&
+				(character === '-' || character === '+') &&
+				(value[state.index + 1] ?? ' ') === ' ')
 		) {
+			if (state.literalStart < state.index) parts.push(value.slice(state.literalStart, state.index))
 			parts.push('\\' + character)
-			return index + 1
+			state.index += 1
+			state.literalStart = state.index
+			continue
 		}
 		if (atLineStart && /[0-9]/.test(character)) {
-			const end = index + (/^[0-9]+/.exec(value.slice(index))?.[0].length ?? 0)
+			const end = state.index + (/^[0-9]+/.exec(value.slice(state.index))?.[0].length ?? 0)
 			const marker = value[end]
 			if ((marker === '.' || marker === ')') && value[end + 1] === ' ') {
-				parts.push(value.slice(index, end) + '\\' + marker)
-				return end + 1
+				if (state.literalStart < state.index)
+					parts.push(value.slice(state.literalStart, state.index))
+				parts.push(value.slice(state.index, end) + '\\' + marker)
+				state.index = end + 1
+				state.literalStart = state.index
+				continue
 			}
 		}
-		parts.push(character)
-		return index + 1
-	}, 0)
+		state.index += 1
+	}
+	if (state.literalStart < value.length) parts.push(value.slice(state.literalStart))
 	return parts.join('')
 }
 
 /**
- * Locates a balanced closing delimiter while skipping backslash escapes.
+ * Locates a balanced closing delimiter while skipping backslash escapes and inline code spans
+ * inside `[...]`.
  *
  * @example
  * ```ts
@@ -3133,26 +3878,39 @@ export function locateMarkdownDelimiter(
 	open: string,
 	close: string,
 ): number | undefined {
-	const characters = walkMarkdownCharacters(source, start, to)
-	const [, , result] = characters.reduce<readonly [number, number, number | undefined]>(
-		([depth, next], [index, character]) => {
-			if (index < next) return [depth, next, undefined]
-			if (character === '\\') return [depth, index + 2, undefined]
-			if (character === open) return [depth + 1, index + 1, undefined]
-			if (character !== close) return [depth, index + 1, undefined]
-			if (depth === 1) {
-				characters.return(undefined)
-				return [0, index + 1, index]
+	const limit = Math.min(source.length, Math.ceil(to))
+	const state = { depth: 0, index: start }
+	while (state.index < limit) {
+		const character = source[state.index]
+		if (character === '\\') {
+			state.index += 2
+			continue
+		}
+		if (open === '[' && character === '`' && state.depth > 0) {
+			const codeSpan = scanCode(source, state.index, limit)
+			if (codeSpan !== undefined) {
+				state.index = codeSpan.end
+				continue
 			}
-			return [depth - 1, index + 1, undefined]
-		},
-		[0, start, undefined],
-	)
-	return result
+			state.index += countMarkdownRun(source, state.index, limit)
+			continue
+		}
+		if (character === open) {
+			state.depth += 1
+			state.index += 1
+			continue
+		}
+		if (character === close) {
+			if (state.depth === 1) return state.index
+			state.depth -= 1
+		}
+		state.index += 1
+	}
+	return undefined
 }
 
 /**
- * Appends a nonempty text node and records its original source span.
+ * Appends a nonempty text node and optionally records its original source span.
  *
  * @example
  * ```ts
@@ -3166,18 +3924,20 @@ export function recordMarkdownText(
 	value: string,
 	start: number,
 	end: number,
-	spans: Map<MarkdownNode, MarkdownSpan>,
+	spans: Map<MarkdownNode, MarkdownSpan> | undefined,
 	nodes: InlineNode[],
 ): void {
 	if (value.length === 0) return
 	const node: InlineNode = { element: 'text', value }
-	const span = projectMarkdownSpan(source, start, end)
-	if (span !== undefined) spans.set(node, span)
+	if (spans !== undefined) {
+		const span = projectMarkdownSpan(source, start, end)
+		if (span !== undefined) spans.set(node, span)
+	}
 	nodes.push(node)
 }
 
 /**
- * Scans one inline construct and records the spans of its nested children.
+ * Scans one inline construct and optionally records the spans of its nested children.
  *
  * @example
  * ```ts
@@ -3188,8 +3948,9 @@ export function scanMarkdownInline(
 	source: MarkdownSource,
 	index: number,
 	to: number,
-	spans: Map<MarkdownNode, MarkdownSpan>,
+	spans: Map<MarkdownNode, MarkdownSpan> | undefined,
 	depth: number,
+	emphasisBounds?: ReadonlyMap<number, EmphasisBounds>,
 ): MarkdownInlineScan | undefined {
 	const character = source.text[index] ?? ''
 	if (character === ' ') {
@@ -3207,7 +3968,7 @@ export function scanMarkdownInline(
 			return {
 				node: {
 					element: 'image',
-					src: unescapeText(source.text.slice(link.close + 2, link.end - 1).trim()),
+					src: extractLinkDestination(source.text.slice(link.close + 2, link.end - 1)),
 					children: coalesceText(
 						scanInlineSource(source, index + 2, link.close, spans, depth + 1),
 						spans,
@@ -3222,7 +3983,7 @@ export function scanMarkdownInline(
 			return {
 				node: {
 					element: 'link',
-					href: unescapeText(source.text.slice(link.close + 2, link.end - 1).trim()),
+					href: extractLinkDestination(source.text.slice(link.close + 2, link.end - 1)),
 					children: coalesceText(
 						scanInlineSource(source, index + 1, link.close, spans, depth + 1),
 						spans,
@@ -3232,14 +3993,24 @@ export function scanMarkdownInline(
 			}
 	}
 	if (character === '*' || character === '_') {
-		const emphasis = locateEmphasis(source.text, index, to)
+		const emphasis =
+			emphasisBounds !== undefined
+				? emphasisBounds.get(index)
+				: locateEmphasis(source.text, index, to)
 		if (emphasis !== undefined)
 			return {
 				node: {
 					element: 'emphasis',
 					strong: emphasis.strong,
 					children: coalesceText(
-						scanInlineSource(source, emphasis.open, emphasis.close, spans, depth + 1),
+						scanInlineSource(
+							source,
+							emphasis.open,
+							emphasis.close,
+							spans,
+							depth + 1,
+							emphasisBounds,
+						),
 						spans,
 					),
 				},
@@ -3375,4 +4146,1090 @@ export function trimTrailing(nodes: readonly InlineNode[]): readonly InlineNode[
 	return isEmptyString(value)
 		? present.slice(0, -1)
 		: [...present.slice(0, -1), { element: 'text', value }]
+}
+
+//  Plain-text / PDF layout primitives
+
+/**
+ * Parses a canonical Roman numeral token into its 1-based ordinal (1–3999), returning
+ * `undefined` for non-Roman strings or single non-`I`/`V`/`X` letters ambiguous with alpha markers.
+ *
+ * @param token - Candidate Roman numeral token
+ * @returns The positive integer ordinal, or `undefined`
+ *
+ * @example
+ * ```ts
+ * extractRomanOrdinal('IV') // 4
+ * extractRomanOrdinal('c') // undefined
+ * ```
+ */
+export function extractRomanOrdinal(token: string): number | undefined {
+	if (token.length === 0) return undefined
+	const upper = token.toUpperCase()
+	const lower = token.toLowerCase()
+	if (token !== upper && token !== lower) return undefined
+	if (upper.length === 1 && upper !== 'I' && upper !== 'V' && upper !== 'X') return undefined
+	if (!/^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/.test(upper)) return undefined
+	const values: Record<string, number> = {
+		I: 1,
+		V: 5,
+		X: 10,
+		L: 50,
+		C: 100,
+		D: 500,
+		M: 1000,
+	}
+	const state = { total: 0 }
+	for (let index = 0; index < upper.length; index += 1) {
+		const ch = upper[index]
+		const next = upper[index + 1]
+		const curVal = ch === undefined ? 0 : (values[ch] ?? 0)
+		const nextVal = next === undefined ? 0 : (values[next] ?? 0)
+		state.total += curVal < nextVal ? -curVal : curVal
+	}
+	return state.total > 0 ? state.total : undefined
+}
+
+/**
+ * Joins wrapped layout line sources into a single paragraph source while merging soft-hyphen
+ * or trailing-hyphen word breaks and keeping original UTF-16 `MarkdownSegment` provenance.
+ *
+ * @param sources - Consecutive line sources forming one flowing block
+ * @returns An unwrapped single-line source mapped back to the original input
+ *
+ * @example
+ * ```ts
+ * unwrapLayoutSources(splitLines('speci-\nfication')).text // 'specification'
+ * ```
+ */
+export function unwrapLayoutSources(sources: readonly MarkdownSource[]): MarkdownSource {
+	if (sources.length === 0) return { text: '', segments: [] }
+	const trimmedLines: MarkdownSource[] = []
+	for (const source of sources) {
+		const normalized = trimSource(source)
+		if (normalized.text.length > 0) trimmedLines.push(normalized)
+	}
+	if (trimmedLines.length === 0) return { text: '', segments: [] }
+	if (trimmedLines.length === 1 && trimmedLines[0] !== undefined) return trimmedLines[0]
+	const state: { current: MarkdownSource } = {
+		current: trimmedLines[0] ?? { text: '', segments: [] },
+	}
+	for (let index = 1; index < trimmedLines.length; index += 1) {
+		const next = trimmedLines[index]
+		if (next === undefined) continue
+		const prevText = state.current.text
+		const lastCode = prevText.charCodeAt(prevText.length - 1)
+		const beforeHyphen = prevText.length >= 2 ? prevText.charCodeAt(prevText.length - 2) : 0
+		const nextFirst = next.text.charCodeAt(0)
+		const isLetterBefore =
+			(beforeHyphen >= 65 && beforeHyphen <= 90) || (beforeHyphen >= 97 && beforeHyphen <= 122)
+		const isLowerNext = nextFirst >= 97 && nextFirst <= 122
+		const isSoftHyphen = lastCode === 173 && prevText.length >= 2
+		const isWordHyphen = lastCode === 45 && isLetterBefore && isLowerNext
+		if (isSoftHyphen || isWordHyphen) {
+			const stripped = sliceSource(state.current, 0, prevText.length - 1)
+			state.current = joinSources([stripped, next], '')
+			continue
+		}
+		state.current = joinSources([state.current, next], ' ')
+	}
+	return state.current
+}
+
+/**
+ * Checks whether `line` is a concise non-sentence layout label candidate (no URLs, no colon/dash
+ * pair separators, and no sentence-ending punctuation).
+ *
+ * @param line - Candidate trimmed line text
+ * @returns True when `line` shapes cleanly as a compact standalone or stacked label
+ *
+ * @example
+ * ```ts
+ * isLayoutLabel('Peak Latency') // true
+ * isLayoutLabel('Measured across all runs.') // false
+ * ```
+ */
+export function isLayoutLabel(line: string): boolean {
+	const trimmed = line.trim()
+	if (trimmed.length === 0 || trimmed.length > 48) return false
+	if (trimmed.includes(': ') || trimmed.includes(' -- ')) return false
+	const lastChar = trimmed[trimmed.length - 1] ?? ''
+	if ('.?!;,:'.includes(lastChar)) return false
+	const words = trimmed.split(/\s+/)
+	return words.length <= 5
+}
+
+/**
+ * Extracts a syntactic outline marker (`-`, `*`, `+`, `•`, `1.`, `1)`, `(1)`, `[1]`, Roman, or
+ * alphabetic) from the start of a layout line along with its expanded column indent, exact
+ * marker UTF-16 span, optional 1-based ordinal, and remaining content source.
+ *
+ * @param source - Offset-bearing line source
+ * @param tab - Tab-stop width in columns (defaults to {@link DEFAULT_LAYOUT_TAB})
+ * @returns Extracted marker and remaining content, or `undefined` when not an outline line
+ *
+ * @example
+ * ```ts
+ * extractOutlineMarker(splitLines('  (2) Details')[0])?.marker.ordinal // 2
+ * ```
+ */
+export function extractOutlineMarker(
+	source: MarkdownSource,
+	tab = DEFAULT_LAYOUT_TAB,
+): { readonly marker: OutlineMarker; readonly content: MarkdownSource } | undefined {
+	const line = source.text
+	const indent = computeColumnIndent(line, tab)
+	const lead = { offset: 0 }
+	while (lead.offset < line.length && (line[lead.offset] === ' ' || line[lead.offset] === '\t')) {
+		lead.offset += 1
+	}
+	const rest = line.slice(lead.offset)
+	if (rest.length === 0) return undefined
+	const bulletMatch = /^([-*+•])(?:[ \t]+(.*)|$)/.exec(rest)
+	if (bulletMatch !== null && bulletMatch[1] !== undefined) {
+		const rawSymbol = bulletMatch[1]
+		if (
+			(rawSymbol === '-' || rawSymbol === '*') &&
+			(rest.startsWith('---') || rest.startsWith('***') || rest.startsWith('--'))
+		) {
+			return undefined
+		}
+		const delimiter: OutlineDelimiter =
+			rawSymbol === '*' ? '*' : rawSymbol === '+' ? '+' : rawSymbol === '•' ? '•' : '-'
+		const markerEnd = lead.offset + 1
+		const contentOffset =
+			bulletMatch[2] === undefined ? line.length : line.length - bulletMatch[2].length
+		const span = projectMarkdownSpan(source, lead.offset, markerEnd) ?? {
+			start: lead.offset,
+			end: markerEnd,
+		}
+		return {
+			marker: {
+				text: rawSymbol,
+				format: 'bullet',
+				delimiter,
+				indent,
+				span,
+			},
+			content: sliceSource(source, contentOffset, line.length),
+		}
+	}
+	const wrappedMatch =
+		/^(?:\(([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\)|\[([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\])(?:[ \t]+(.*)|$)/.exec(
+			rest,
+		)
+	if (wrappedMatch !== null) {
+		const parenToken = wrappedMatch[1]
+		const bracketToken = wrappedMatch[2]
+		const token = parenToken ?? bracketToken
+		if (token === undefined) return undefined
+		const delimiter: OutlineDelimiter = parenToken !== undefined ? '()' : '[]'
+		const markerText = delimiter === '()' ? `(${token})` : `[${token}]`
+		const markerEnd = lead.offset + markerText.length
+		const contentOffset =
+			wrappedMatch[3] === undefined ? line.length : line.length - wrappedMatch[3].length
+		const span = projectMarkdownSpan(source, lead.offset, markerEnd) ?? {
+			start: lead.offset,
+			end: markerEnd,
+		}
+		const content = sliceSource(source, contentOffset, line.length)
+		if (/^[0-9]{1,9}$/.test(token)) {
+			const ordinal = parseInteger(token)
+			if (ordinal === undefined || ordinal <= 0) return undefined
+			return {
+				marker: { text: markerText, format: 'decimal', delimiter, ordinal, indent, span },
+				content,
+			}
+		}
+		const roman = extractRomanOrdinal(token)
+		if (roman !== undefined) {
+			const format: OutlineFormat = token === token.toLowerCase() ? 'lowerRoman' : 'upperRoman'
+			return {
+				marker: { text: markerText, format, delimiter, ordinal: roman, indent, span },
+				content,
+			}
+		}
+		if (token.length === 1) {
+			const lowerCode = token.toLowerCase().charCodeAt(0) - 96
+			const format: OutlineFormat = token === token.toLowerCase() ? 'lowerAlpha' : 'upperAlpha'
+			return {
+				marker: { text: markerText, format, delimiter, ordinal: lowerCode, indent, span },
+				content,
+			}
+		}
+		return undefined
+	}
+	const suffixedMatch = /^([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})([.)])(?:[ \t]+(.*)|$)/.exec(rest)
+	if (suffixedMatch !== null && suffixedMatch[1] !== undefined && suffixedMatch[2] !== undefined) {
+		const token = suffixedMatch[1]
+		const delimiter: OutlineDelimiter = suffixedMatch[2] === ')' ? ')' : '.'
+		const markerText = `${token}${delimiter}`
+		const markerEnd = lead.offset + markerText.length
+		const contentOffset =
+			suffixedMatch[3] === undefined ? line.length : line.length - suffixedMatch[3].length
+		const span = projectMarkdownSpan(source, lead.offset, markerEnd) ?? {
+			start: lead.offset,
+			end: markerEnd,
+		}
+		const content = sliceSource(source, contentOffset, line.length)
+		if (/^[0-9]{1,9}$/.test(token)) {
+			const ordinal = parseInteger(token)
+			if (ordinal === undefined || ordinal <= 0) return undefined
+			return {
+				marker: { text: markerText, format: 'decimal', delimiter, ordinal, indent, span },
+				content,
+			}
+		}
+		const roman = extractRomanOrdinal(token)
+		if (roman !== undefined) {
+			const format: OutlineFormat = token === token.toLowerCase() ? 'lowerRoman' : 'upperRoman'
+			return {
+				marker: { text: markerText, format, delimiter, ordinal: roman, indent, span },
+				content,
+			}
+		}
+		if (token.length === 1) {
+			const lowerCode = token.toLowerCase().charCodeAt(0) - 96
+			const format: OutlineFormat = token === token.toLowerCase() ? 'lowerAlpha' : 'upperAlpha'
+			return {
+				marker: { text: markerText, format, delimiter, ordinal: lowerCode, indent, span },
+				content,
+			}
+		}
+	}
+	return undefined
+}
+
+/**
+ * Extracts an ATX, Setext, dotted numeric, or structural division (`Part`/`Section`/`Chapter`/`Appendix`)
+ * section header from `source` (and optional underline `next`).
+ *
+ * @param source - Candidate header line source
+ * @param next - Optional immediately following line source for Setext underline detection
+ * @param tab - Tab-stop width in columns (defaults to {@link DEFAULT_LAYOUT_TAB})
+ * @returns Normalized heading level, optional prefix marker, title source, and consumed line count
+ *
+ * @example
+ * ```ts
+ * extractSectionHeader(splitLines('## Scope')[0])?.level // 2
+ * ```
+ */
+export function extractSectionHeader(
+	source: MarkdownSource,
+	next?: MarkdownSource,
+	tab = DEFAULT_LAYOUT_TAB,
+):
+	| {
+			readonly level: number
+			readonly marker?: MarkdownSource
+			readonly title: MarkdownSource
+			readonly consumed: 1 | 2
+	  }
+	| undefined {
+	if (computeColumnIndent(source.text, tab) >= 4) return undefined
+	const atx = extractHeading(source.text)
+	if (atx !== undefined) {
+		const trimmedStart = source.text.length - source.text.trimStart().length
+		const marker = sliceSource(source, trimmedStart, trimmedStart + atx.level)
+		const title = trimSource(sliceSource(source, atx.offset, atx.offset + atx.text.length))
+		return { level: atx.level, marker, title, consumed: 1 }
+	}
+	const divisionMatch =
+		/^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/.exec(
+			source.text,
+		)
+	if (divisionMatch !== null && divisionMatch[1] !== undefined) {
+		const rawMarker = divisionMatch[1]
+		const lead = source.text.length - source.text.trimStart().length
+		const marker = sliceSource(source, lead, lead + rawMarker.length)
+		const keyword = rawMarker.split(/[ \t]+/)[0]?.toLowerCase()
+		const level = keyword === 'section' ? 2 : 1
+		const rawTitle = divisionMatch[2]
+		const title =
+			rawTitle !== undefined
+				? trimSource(sliceSource(source, source.text.length - rawTitle.length, source.text.length))
+				: marker
+		return { level, marker, title, consumed: 1 }
+	}
+	const dottedMatch = /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/.exec(source.text)
+	if (dottedMatch !== null && dottedMatch[1] !== undefined && dottedMatch[2] !== undefined) {
+		const rawMarker = dottedMatch[1]
+		const body = dottedMatch[2].trim()
+		if (body.length > 0 && body.length <= 100 && !/[.?!;]$/.test(body)) {
+			const lead = source.text.length - source.text.trimStart().length
+			const segments = rawMarker.replace(/[.)]$/, '').split('.').length
+			const level = Math.min(6, Math.max(1, segments))
+			return {
+				level,
+				marker: sliceSource(source, lead, lead + rawMarker.length),
+				title: trimSource(
+					sliceSource(source, source.text.length - dottedMatch[2].length, source.text.length),
+				),
+				consumed: 1,
+			}
+		}
+	}
+	if (
+		next !== undefined &&
+		!isBlankLine(source.text) &&
+		extractFence(source.text) === undefined &&
+		!isQuote(source.text) &&
+		!isThematicBreak(source.text) &&
+		extractOutlineMarker(source, tab) === undefined
+	) {
+		const setext = extractSetextLevel(next.text)
+		if (setext !== undefined) {
+			return { level: setext, title: trimSource(source), consumed: 2 }
+		}
+	}
+	return undefined
+}
+
+/**
+ * Extracts an explicit inline key-value `LayoutPair` (`label: value` forward or `value -- label`
+ * rotated) while preserving exact UTF-16 `MarkdownSegment` provenance on both `label` and `value`.
+ *
+ * @param source - Single line source to inspect
+ * @returns Extracted `LayoutPair`, or `undefined` when the line is not an explicit pair
+ *
+ * @example
+ * ```ts
+ * extractLayoutPair(splitLines('Target -- Metric')[0])?.direction // 'rotated'
+ * ```
+ */
+export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefined {
+	const raw = source.text
+	const trimmed = trimSource(source)
+	if (trimmed.text.length === 0) return undefined
+	const rotIndex = raw.indexOf(' -- ')
+	if (rotIndex > 0 && raw.indexOf(' -- ', rotIndex + 4) === -1) {
+		const left = trimSource(sliceSource(source, 0, rotIndex))
+		const right = trimSource(sliceSource(source, rotIndex + 4, raw.length))
+		if (left.text.length > 0 && left.text.length <= 80 && isLayoutLabel(right.text)) {
+			return { structure: 'pair', direction: 'rotated', label: right, value: left }
+		}
+	}
+	const colonIndex = raw.indexOf(': ')
+	if (colonIndex > 0) {
+		const schemePrefix = raw.slice(0, colonIndex + 3)
+		if (schemePrefix.includes('://')) return undefined
+		const left = trimSource(sliceSource(source, 0, colonIndex))
+		const right = trimSource(sliceSource(source, colonIndex + 2, raw.length))
+		const firstChar = left.text[0] ?? ''
+		if (
+			right.text.length > 0 &&
+			left.text.length > 0 &&
+			left.text.length <= 64 &&
+			!['[', '>', '`', '#', '*'].includes(firstChar) &&
+			!/[?!.,;]$/.test(left.text) &&
+			left.text.split(/\s+/).length <= 7
+		) {
+			return { structure: 'pair', direction: 'forward', label: left, value: right }
+		}
+	}
+	return undefined
+}
+
+/**
+ * Collects a whitespace-aligned multi-column table starting at `start`, returning the `LayoutTable`
+ * and next unconsumed line index when at least two contiguous rows share aligned `>= 2`-space gutters.
+ *
+ * @param lines - Document line sources
+ * @param start - Candidate header row index
+ * @param tab - Tab-stop width in columns (defaults to {@link DEFAULT_LAYOUT_TAB})
+ * @returns Parsed whitespace table and next index, or `undefined`
+ *
+ * @example
+ * ```ts
+ * collectLayoutWhitespaceTable(splitLines('Name    Value\nAlpha   10\nBeta    20'), 0)?.table.rows.length // 2
+ * ```
+ */
+export function collectLayoutWhitespaceTable(
+	lines: readonly MarkdownSource[],
+	start: number,
+	tab = DEFAULT_LAYOUT_TAB,
+): { readonly table: LayoutTable; readonly next: number } | undefined {
+	const rawLines: MarkdownSource[] = []
+	for (let cursor = start; cursor < lines.length; cursor += 1) {
+		const line = lines[cursor]
+		if (line === undefined || isBlankLine(line.text)) break
+		if (
+			extractFence(line.text) !== undefined ||
+			isQuote(line.text) ||
+			isThematicBreak(line.text) ||
+			extractOutlineMarker(line, tab) !== undefined
+		) {
+			break
+		}
+		if (!/\S[ \t]{2,}\S/.test(line.text)) break
+		rawLines.push(line)
+	}
+	if (rawLines.length < 2) return undefined
+	const widthState = { maxCols: 0 }
+	const expandedRows = rawLines.map((line) => {
+		const colOffsets: number[] = []
+		const col = { value: 0 }
+		const width = tab >= 1 ? Math.floor(tab) : DEFAULT_LAYOUT_TAB
+		for (let i = 0; i < line.text.length; i += 1) {
+			colOffsets[col.value] = i
+			if (line.text.charCodeAt(i) === 9) {
+				const step = width - (col.value % width)
+				for (let k = 1; k < step; k += 1) colOffsets[col.value + k] = i
+				col.value += step
+			} else {
+				col.value += 1
+			}
+		}
+		if (col.value > widthState.maxCols) widthState.maxCols = col.value
+		return { line, colOffsets, totalCols: col.value }
+	})
+	if (widthState.maxCols < 4) return undefined
+	const occupied = new Uint8Array(widthState.maxCols)
+	for (const row of expandedRows) {
+		const text = row.line.text
+		const col = { value: 0 }
+		const width = tab >= 1 ? Math.floor(tab) : DEFAULT_LAYOUT_TAB
+		for (let i = 0; i < text.length; i += 1) {
+			const code = text.charCodeAt(i)
+			if (code === 9) {
+				col.value += width - (col.value % width)
+				continue
+			}
+			if (code !== 32 && col.value < occupied.length) occupied[col.value] = 1
+			col.value += 1
+		}
+	}
+	const gutters: Array<readonly [number, number]> = []
+	const scan = { gapStart: -1 }
+	for (let col = 0; col <= widthState.maxCols; col += 1) {
+		const busy = col < widthState.maxCols && occupied[col] === 1
+		if (!busy && scan.gapStart === -1) {
+			scan.gapStart = col
+		} else if ((busy || col === widthState.maxCols) && scan.gapStart !== -1) {
+			const gapEnd = col
+			if (scan.gapStart > 0 && gapEnd < widthState.maxCols && gapEnd - scan.gapStart >= 2) {
+				gutters.push([scan.gapStart, gapEnd])
+			}
+			scan.gapStart = -1
+		}
+	}
+	if (gutters.length === 0) return undefined
+	const colRanges: Array<readonly [number, number]> = []
+	const bound = { prev: 0 }
+	for (const [gStart, gEnd] of gutters) {
+		colRanges.push([bound.prev, gStart])
+		bound.prev = gEnd
+	}
+	colRanges.push([bound.prev, widthState.maxCols])
+	const parsedRows: Array<readonly MarkdownSource[]> = expandedRows.map((row) =>
+		colRanges.map(([cStart, cEnd]) => {
+			const from = cStart >= row.totalCols ? row.line.text.length : (row.colOffsets[cStart] ?? 0)
+			const to =
+				cEnd >= row.totalCols
+					? row.line.text.length
+					: (row.colOffsets[cEnd] ?? row.line.text.length)
+			return trimSource(sliceSource(row.line, from, to))
+		}),
+	)
+	const header = parsedRows[0]
+	if (header === undefined || header.filter((c) => c.text.length > 0).length < 2) return undefined
+	const secondRowText = parsedRows[1]?.map((c) => c.text).join('') ?? ''
+	const hasRule =
+		parsedRows.length >= 3 && /^[-\s=_]+$/.test(secondRowText) && secondRowText.includes('-')
+	const bodyRows = parsedRows.slice(hasRule ? 2 : 1)
+	if (bodyRows.length === 0) return undefined
+	const multiColumnRows = bodyRows.filter((row) => row.filter((c) => c.text.length > 0).length >= 2)
+	if (multiColumnRows.length === 0) return undefined
+	return {
+		table: {
+			structure: 'table',
+			format: 'whitespace',
+			header,
+			rows: bodyRows,
+			align: Array.from({ length: colRanges.length }, () => null),
+		},
+		next: start + rawLines.length,
+	}
+}
+
+/**
+ * Collects a vertical stacked header/value block (`LayoutStacked`), recording `interrupted: true`
+ * when label lines span across an interjected prose sentence (`held-f11`).
+ *
+ * @param lines - Document line sources
+ * @param start - Candidate start line index
+ * @returns Parsed `LayoutStacked` and next unconsumed index, or `undefined`
+ *
+ * @example
+ * ```ts
+ * collectLayoutStacked(splitLines('Alpha\nBeta\n\n10\n20'), 0)?.stacked.interrupted // false
+ * ```
+ */
+export function collectLayoutStacked(
+	lines: readonly MarkdownSource[],
+	start: number,
+): { readonly stacked: LayoutStacked; readonly next: number } | undefined {
+	const labels: MarkdownSource[] = []
+	const cursor = { index: start }
+	while (cursor.index < lines.length && labels.length < 16) {
+		const line = lines[cursor.index]
+		if (line === undefined || isBlankLine(line.text)) break
+		if (
+			extractSectionHeader(line, lines[cursor.index + 1]) !== undefined ||
+			extractOutlineMarker(line) !== undefined ||
+			extractFence(line.text) !== undefined ||
+			isQuote(line.text) ||
+			isThematicBreak(line.text) ||
+			!isLayoutLabel(line.text)
+		) {
+			break
+		}
+		labels.push(trimSource(line))
+		cursor.index += 1
+	}
+	if (labels.length < 2) return undefined
+	const k = labels.length
+	const probe = { index: cursor.index, interrupted: false }
+	while (probe.index < lines.length && isBlankLine(lines[probe.index]?.text ?? '')) {
+		probe.index += 1
+	}
+	if (probe.index + k <= lines.length) {
+		const cleanValues: MarkdownSource[] = []
+		const cleanValid = { ok: probe.index > cursor.index }
+		if (cleanValid.ok) {
+			for (let j = 0; j < k; j += 1) {
+				const v = lines[probe.index + j]
+				if (
+					v === undefined ||
+					isBlankLine(v.text) ||
+					v.text.trim().length > 64 ||
+					extractFence(v.text) !== undefined ||
+					isQuote(v.text) ||
+					isThematicBreak(v.text)
+				) {
+					cleanValid.ok = false
+					break
+				}
+				cleanValues.push(trimSource(v))
+			}
+			const afterClean = lines[probe.index + k]
+			if (cleanValid.ok && (afterClean === undefined || isBlankLine(afterClean.text))) {
+				const entries: LayoutStackedEntry[] = labels.map((label, idx) => ({
+					label,
+					value: cleanValues[idx] ?? { text: '', segments: [] },
+				}))
+				return {
+					stacked: { structure: 'stacked', entries, interrupted: false },
+					next: probe.index + k,
+				}
+			}
+		}
+	}
+	const noteScan = { index: cursor.index, sawProse: false, notes: 0 }
+	while (noteScan.index < lines.length && noteScan.notes < 3) {
+		const line = lines[noteScan.index]
+		if (line === undefined) break
+		if (isBlankLine(line.text)) {
+			noteScan.index += 1
+			continue
+		}
+		const trimmed = line.text.trim()
+		if (trimmed.length > 48 || /[.?!;]$/.test(trimmed)) {
+			noteScan.sawProse = true
+			noteScan.notes += 1
+			noteScan.index += 1
+			continue
+		}
+		break
+	}
+	if (noteScan.sawProse && noteScan.index + k <= lines.length) {
+		const interruptedValues: MarkdownSource[] = []
+		const intValid = { ok: true }
+		for (let j = 0; j < k; j += 1) {
+			const v = lines[noteScan.index + j]
+			if (
+				v === undefined ||
+				isBlankLine(v.text) ||
+				v.text.trim().length > 64 ||
+				extractFence(v.text) !== undefined ||
+				isQuote(v.text) ||
+				isThematicBreak(v.text)
+			) {
+				intValid.ok = false
+				break
+			}
+			interruptedValues.push(trimSource(v))
+		}
+		const afterInt = lines[noteScan.index + k]
+		if (intValid.ok && (afterInt === undefined || isBlankLine(afterInt.text))) {
+			const entries: LayoutStackedEntry[] = labels.map((label, idx) => ({
+				label,
+				value: interruptedValues[idx] ?? { text: '', segments: [] },
+			}))
+			return {
+				stacked: { structure: 'stacked', entries, interrupted: true },
+				next: noteScan.index + k,
+			}
+		}
+	}
+	return undefined
+}
+
+/**
+ * Collects a contiguous pipe-delimited table as a `LayoutTable` (`format: 'pipe'`) with exact
+ * unwrapped cell `MarkdownSource` provenance.
+ *
+ * @param lines - Document line sources
+ * @param start - Index of the header row
+ * @returns Parsed `LayoutTable` and next unconsumed index
+ *
+ * @example
+ * ```ts
+ * collectLayoutPipeTable(splitLines('| a | b |\n| - | - |\n| 1 | 2 |'), 0).table.rows.length // 1
+ * ```
+ */
+export function collectLayoutPipeTable(
+	lines: readonly MarkdownSource[],
+	start: number,
+): { readonly table: LayoutTable; readonly next: number } {
+	const header = splitTableSources(lines[start] ?? { text: '', segments: [] }).map(trimSource)
+	const columns = header.length
+	const alignList = delimiterToAlignments(lines[start + 1]?.text ?? '')
+	const align = Array.from({ length: columns }, (_, column) => alignList[column] ?? null)
+	const rows: Array<readonly MarkdownSource[]> = []
+	const state = { next: start + 2 }
+	for (let index = start + 2; index < lines.length; index += 1) {
+		const rawLine = lines[index]?.text ?? ''
+		if (
+			isBlankLine(rawLine) ||
+			!rawLine.includes('|') ||
+			extractHeading(rawLine) !== undefined ||
+			extractFence(rawLine) !== undefined ||
+			isThematicBreak(rawLine) ||
+			isQuote(rawLine) ||
+			(extractListItem(rawLine) !== undefined && (extractListItem(rawLine)?.indent ?? 0) < 4)
+		) {
+			break
+		}
+		const cells = splitTableSources(lines[index] ?? { text: '', segments: [] })
+		rows.push(
+			Array.from({ length: columns }, (_, column) =>
+				trimSource(cells[column] ?? { text: '', segments: [] }),
+			),
+		)
+		state.next = index + 1
+	}
+	return {
+		table: { structure: 'table', format: 'pipe', header, rows, align },
+		next: state.next,
+	}
+}
+
+/**
+ * Collects a hierarchical run of outline items using column indentation (`indentStack`) and splits
+ * contiguous runs whenever `format` or `delimiter` changes at the active level.
+ *
+ * @param lines - Document line sources
+ * @param start - Starting outline line index
+ * @param tab - Tab-stop width in columns
+ * @param spans - Optional provenance recorder map
+ * @returns Collected `LayoutOutline` node and next unconsumed line index
+ *
+ * @example
+ * ```ts
+ * collectLayoutOutline(splitLines('- a\n  1. b'), 0, 4).outline.entries.length // 1
+ * ```
+ */
+export function collectLayoutOutline(
+	lines: readonly MarkdownSource[],
+	start: number,
+	tab: number,
+	spans?: Map<LayoutTreeNode, MarkdownSpan>,
+): { readonly outline: LayoutOutline; readonly next: number } {
+	const rootFirst = extractOutlineMarker(lines[start] ?? { text: '', segments: [] }, tab)
+	const rootFormat = rootFirst?.marker.format ?? 'bullet'
+	const rootDelimiter = rootFirst?.marker.delimiter ?? '-'
+	const rootIndent = rootFirst?.marker.indent ?? 0
+	const frames: Array<{
+		readonly indent: number
+		readonly format: OutlineFormat
+		readonly delimiter: OutlineDelimiter
+		readonly entries: LayoutOutlineEntry[]
+		readonly outlineStart: number
+	}> = [
+		{
+			indent: rootIndent,
+			format: rootFormat,
+			delimiter: rootDelimiter,
+			entries: [],
+			outlineStart: start,
+		},
+	]
+	const frameEnds: number[] = [start + 1]
+	const entryStacks: Array<{
+		readonly marker: OutlineMarker
+		readonly lines: MarkdownSource[]
+		readonly children: LayoutNode[]
+		readonly lineStart: number
+	}> = []
+	const entryEnds: number[] = []
+	const cursor = { index: start, finish: start }
+	while (cursor.index < lines.length) {
+		const line = lines[cursor.index]
+		if (line === undefined) break
+		if (isBlankLine(line.text)) {
+			const gap = { probe: cursor.index + 1 }
+			while (gap.probe < lines.length && isBlankLine(lines[gap.probe]?.text ?? '')) gap.probe += 1
+			if (gap.probe >= lines.length) break
+			const probeLine = lines[gap.probe]
+			if (probeLine === undefined) break
+			const probeOutline = extractOutlineMarker(probeLine, tab)
+			if (probeOutline === undefined) break
+			const matchFrame = frames.findLast((f) => f.indent <= probeOutline.marker.indent)
+			if (
+				matchFrame === undefined ||
+				(probeOutline.marker.indent === rootIndent &&
+					(probeOutline.marker.format !== rootFormat ||
+						probeOutline.marker.delimiter !== rootDelimiter))
+			) {
+				break
+			}
+			cursor.index = gap.probe
+			continue
+		}
+		const match = extractOutlineMarker(line, tab)
+		if (match === undefined) break
+		if (
+			match.marker.indent <= rootIndent &&
+			(match.marker.format !== rootFormat || match.marker.delimiter !== rootDelimiter)
+		) {
+			break
+		}
+		while (frames.length > 1) {
+			const topFrame = frames[frames.length - 1]
+			if (topFrame === undefined || topFrame.indent <= match.marker.indent) break
+			const topEntry = entryStacks.pop()
+			const topEntryEnd = entryEnds.pop() ?? cursor.index
+			if (topEntry !== undefined) {
+				const builtEntry: LayoutOutlineEntry = {
+					structure: 'entry',
+					marker: topEntry.marker,
+					content: unwrapLayoutSources(topEntry.lines),
+					children: topEntry.children,
+				}
+				if (spans !== undefined) {
+					const region = joinSources(lines.slice(topEntry.lineStart, topEntryEnd), '\n')
+					const span = projectMarkdownSpan(region, 0, region.text.length)
+					if (span !== undefined) spans.set(builtEntry, span)
+				}
+				topFrame.entries.push(builtEntry)
+				const frameIdx = frames.length - 1
+				frameEnds[frameIdx] = Math.max(frameEnds[frameIdx] ?? topEntryEnd, topEntryEnd)
+			}
+			const popped = frames.pop()
+			const poppedEnd = frameEnds.pop() ?? cursor.index
+			const parentEntry = entryStacks[entryStacks.length - 1]
+			if (popped !== undefined) {
+				const childOutline: LayoutOutline = {
+					structure: 'outline',
+					format: popped.format,
+					delimiter: popped.delimiter,
+					entries: popped.entries,
+				}
+				if (spans !== undefined) {
+					const region = joinSources(lines.slice(popped.outlineStart, poppedEnd), '\n')
+					const span = projectMarkdownSpan(region, 0, region.text.length)
+					if (span !== undefined) spans.set(childOutline, span)
+				}
+				if (parentEntry !== undefined) parentEntry.children.push(childOutline)
+			}
+		}
+		const currentFrame = frames[frames.length - 1]
+		if (currentFrame !== undefined && match.marker.indent > currentFrame.indent) {
+			const prevEntry = entryStacks[entryStacks.length - 1]
+			if (prevEntry !== undefined) {
+				frames.push({
+					indent: match.marker.indent,
+					format: match.marker.format,
+					delimiter: match.marker.delimiter,
+					entries: [],
+					outlineStart: cursor.index,
+				})
+				frameEnds.push(cursor.index + 1)
+			}
+		} else {
+			const activeEntry = entryStacks.pop()
+			const activeEntryEnd = entryEnds.pop() ?? cursor.index
+			const frame = frames[frames.length - 1]
+			if (activeEntry !== undefined && frame !== undefined) {
+				const builtEntry: LayoutOutlineEntry = {
+					structure: 'entry',
+					marker: activeEntry.marker,
+					content: unwrapLayoutSources(activeEntry.lines),
+					children: activeEntry.children,
+				}
+				if (spans !== undefined) {
+					const region = joinSources(lines.slice(activeEntry.lineStart, activeEntryEnd), '\n')
+					const span = projectMarkdownSpan(region, 0, region.text.length)
+					if (span !== undefined) spans.set(builtEntry, span)
+				}
+				frame.entries.push(builtEntry)
+				const frameIdx = frames.length - 1
+				frameEnds[frameIdx] = Math.max(frameEnds[frameIdx] ?? activeEntryEnd, activeEntryEnd)
+			}
+			if (
+				frame !== undefined &&
+				(match.marker.format !== frame.format || match.marker.delimiter !== frame.delimiter)
+			) {
+				break
+			}
+		}
+		const itemLines: MarkdownSource[] = [match.content]
+		const itemStart = cursor.index
+		const cont = { index: cursor.index + 1 }
+		while (cont.index < lines.length) {
+			const nextSource = lines[cont.index]
+			if (nextSource === undefined || isBlankLine(nextSource.text)) break
+			if (
+				extractOutlineMarker(nextSource, tab) !== undefined ||
+				extractSectionHeader(nextSource, lines[cont.index + 1], tab) !== undefined ||
+				extractFence(nextSource.text) !== undefined ||
+				isQuote(nextSource.text) ||
+				isThematicBreak(nextSource.text)
+			) {
+				break
+			}
+			itemLines.push(nextSource)
+			cont.index += 1
+		}
+		entryStacks.push({
+			marker: match.marker,
+			lines: itemLines,
+			children: [],
+			lineStart: itemStart,
+		})
+		entryEnds.push(cont.index)
+		for (let i = 0; i < entryEnds.length; i += 1) entryEnds[i] = cont.index
+		for (let i = 0; i < frameEnds.length; i += 1) frameEnds[i] = cont.index
+		cursor.index = cont.index
+		cursor.finish = cont.index
+	}
+	while (entryStacks.length > 0) {
+		const topEntry = entryStacks.pop()
+		const topEntryEnd = entryEnds.pop() ?? cursor.finish
+		const frame = frames[frames.length - 1]
+		if (topEntry !== undefined && frame !== undefined) {
+			const builtEntry: LayoutOutlineEntry = {
+				structure: 'entry',
+				marker: topEntry.marker,
+				content: unwrapLayoutSources(topEntry.lines),
+				children: topEntry.children,
+			}
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(topEntry.lineStart, topEntryEnd), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(builtEntry, span)
+			}
+			frame.entries.push(builtEntry)
+			const frameIdx = frames.length - 1
+			frameEnds[frameIdx] = Math.max(frameEnds[frameIdx] ?? topEntryEnd, topEntryEnd)
+		}
+		if (frames.length > 1) {
+			const popped = frames.pop()
+			const poppedEnd = frameEnds.pop() ?? cursor.finish
+			const parentEntry = entryStacks[entryStacks.length - 1]
+			if (popped !== undefined) {
+				const childOutline: LayoutOutline = {
+					structure: 'outline',
+					format: popped.format,
+					delimiter: popped.delimiter,
+					entries: popped.entries,
+				}
+				if (spans !== undefined) {
+					const region = joinSources(lines.slice(popped.outlineStart, poppedEnd), '\n')
+					const span = projectMarkdownSpan(region, 0, region.text.length)
+					if (span !== undefined) spans.set(childOutline, span)
+				}
+				if (parentEntry !== undefined) parentEntry.children.push(childOutline)
+			}
+		}
+	}
+	const poppedRoot = frames.pop()
+	const poppedRootEnd = frameEnds.pop() ?? cursor.finish
+	const rootOutline: LayoutOutline =
+		poppedRoot === undefined
+			? { structure: 'outline', format: rootFormat, delimiter: rootDelimiter, entries: [] }
+			: {
+					structure: 'outline',
+					format: poppedRoot.format,
+					delimiter: poppedRoot.delimiter,
+					entries: poppedRoot.entries,
+				}
+	if (poppedRoot !== undefined && spans !== undefined) {
+		const region = joinSources(lines.slice(poppedRoot.outlineStart, poppedRootEnd), '\n')
+		const span = projectMarkdownSpan(region, 0, region.text.length)
+		if (span !== undefined) spans.set(rootOutline, span)
+	}
+	return { outline: rootOutline, next: cursor.finish }
+}
+
+/**
+ * Collects a standalone two-line blank-line-delimited `LayoutCard` (concise label immediately
+ * above its concise value) starting at `start`, or `undefined` when boundaries or shapes differ.
+ *
+ * @param lines - Document line sources
+ * @param start - Candidate card label line index
+ * @param tab - Tab-stop width in columns
+ * @returns Parsed `LayoutCard` and next unconsumed index, or `undefined`
+ *
+ * @example
+ * ```ts
+ * collectLayoutCard(splitLines('Status\nReady'), 0, 4)?.card.structure // 'card'
+ * ```
+ */
+export function collectLayoutCard(
+	lines: readonly MarkdownSource[],
+	start: number,
+	tab = DEFAULT_LAYOUT_TAB,
+): { readonly card: LayoutCard; readonly next: number } | undefined {
+	if (start > 0 && !isBlankLine(lines[start - 1]?.text ?? '')) return undefined
+	const afterLine = lines[start + 2]
+	if (afterLine !== undefined && !isBlankLine(afterLine.text)) return undefined
+	const labelLine = lines[start]
+	const valueLine = lines[start + 1]
+	if (labelLine === undefined || valueLine === undefined) return undefined
+	if (isBlankLine(labelLine.text) || isBlankLine(valueLine.text)) return undefined
+	if (!isLayoutLabel(labelLine.text)) return undefined
+	if (
+		extractSectionHeader(labelLine, valueLine, tab) !== undefined ||
+		extractOutlineMarker(labelLine, tab) !== undefined ||
+		extractFence(labelLine.text) !== undefined ||
+		isQuote(labelLine.text) ||
+		isThematicBreak(labelLine.text)
+	) {
+		return undefined
+	}
+	const trimmedValue = valueLine.text.trim()
+	if (
+		trimmedValue.length === 0 ||
+		trimmedValue.length > 64 ||
+		extractSectionHeader(valueLine, undefined, tab) !== undefined ||
+		extractOutlineMarker(valueLine, tab) !== undefined ||
+		extractFence(valueLine.text) !== undefined ||
+		isQuote(valueLine.text) ||
+		isThematicBreak(valueLine.text) ||
+		extractLayoutPair(valueLine) !== undefined ||
+		/[.?!;]$/.test(trimmedValue)
+	) {
+		return undefined
+	}
+	return {
+		card: {
+			structure: 'card',
+			label: trimSource(labelLine),
+			value: trimSource(valueLine),
+		},
+		next: start + 2,
+	}
+}
+
+/**
+ * Lists the direct structural child nodes of a {@link LayoutTreeNode} in traversal order.
+ *
+ * @param node - Layout tree node to inspect
+ * @returns Direct descendant `LayoutTreeNode` list
+ *
+ * @example
+ * ```ts
+ * listLayoutChildren({ structure: 'rule' }) // []
+ * ```
+ */
+export function listLayoutChildren(node: LayoutTreeNode): readonly LayoutTreeNode[] {
+	switch (node.structure) {
+		case 'document':
+		case 'section':
+		case 'quote':
+			return node.children
+		case 'outline':
+			return node.entries
+		case 'entry':
+			return node.children
+		default:
+			return []
+	}
+}
+
+/**
+ * Walks every node of a {@link LayoutTreeNode} in pre-order depth-first sequence without risking
+ * call-stack overflow, stopping descent at {@link MARKDOWN_MAX_DEPTH}.
+ *
+ * @param node - Root layout tree node
+ * @param visit - Visitor callback invoked once per visited node
+ *
+ * @example
+ * ```ts
+ * const seen: string[] = []
+ * walkLayoutNodes({ structure: 'document', children: [{ structure: 'rule' }] }, (n) => seen.push(n.structure))
+ * seen // ['document', 'rule']
+ * ```
+ */
+export function walkLayoutNodes(node: LayoutTreeNode, visit: (node: LayoutTreeNode) => void): void {
+	const stack: Array<{ readonly node: LayoutTreeNode; readonly depth: number }> = [
+		{ node, depth: 0 },
+	]
+	while (stack.length > 0) {
+		const frame = stack.pop()
+		if (frame === undefined) continue
+		visit(frame.node)
+		if (frame.depth >= MARKDOWN_MAX_DEPTH) continue
+		const children = listLayoutChildren(frame.node)
+		for (let index = children.length - 1; index >= 0; index -= 1) {
+			const child = children[index]
+			if (child !== undefined) stack.push({ node: child, depth: frame.depth + 1 })
+		}
+	}
+}
+
+/**
+ * Extracts plain text from any {@link LayoutTreeNode} iteratively, joining structural sections,
+ * outline entries, tables, cards, pairs, stacked blocks, code blocks, quotes, and paragraphs.
+ *
+ * @param node - Root layout tree node
+ * @returns Plain-text projection
+ *
+ * @example
+ * ```ts
+ * flattenLayoutText({ structure: 'paragraph', source: { text: 'hello', segments: [] } }) // 'hello'
+ * ```
+ */
+export function flattenLayoutText(node: LayoutTreeNode): string {
+	const chunks: string[] = []
+	walkLayoutNodes(node, (current) => {
+		switch (current.structure) {
+			case 'section':
+				chunks.push(current.title.text)
+				break
+			case 'entry':
+				chunks.push(`${current.marker.text} ${current.content.text}`.trim())
+				break
+			case 'table':
+				chunks.push(current.header.map((c) => c.text).join(' | '))
+				for (const row of current.rows) chunks.push(row.map((c) => c.text).join(' | '))
+				break
+			case 'card':
+				chunks.push(`${current.label.text}: ${current.value.text}`)
+				break
+			case 'pair':
+				chunks.push(`${current.label.text}: ${current.value.text}`)
+				break
+			case 'stacked':
+				for (const entry of current.entries) chunks.push(`${entry.label.text}: ${entry.value.text}`)
+				break
+			case 'paragraph':
+			case 'code':
+				chunks.push(current.source.text)
+				break
+		}
+	})
+	return chunks.join('\n')
 }
