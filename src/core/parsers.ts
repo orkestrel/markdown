@@ -634,6 +634,7 @@ export function parseLayoutBlocks(
 		while (cursor.index < lines.length) {
 			const candidate = lines[cursor.index]
 			if (candidate === undefined || isBlankLine(candidate.text)) break
+			const prevTrimmed = (paraLines[paraLines.length - 1]?.text ?? '').trim()
 			if (
 				extractFence(candidate.text) !== undefined ||
 				isThematicBreak(candidate.text) ||
@@ -641,7 +642,8 @@ export function parseLayoutBlocks(
 				extractSectionHeader(candidate, lines[cursor.index + 1], tab) !== undefined ||
 				isTableStart(candidate.text, lines[cursor.index + 1]?.text) ||
 				extractOutlineMarker(candidate, tab) !== undefined ||
-				extractLayoutPair(candidate) !== undefined
+				((prevTrimmed.length === 0 || /[.?!:;]$/.test(prevTrimmed)) &&
+					extractLayoutPair(candidate) !== undefined)
 			) {
 				break
 			}

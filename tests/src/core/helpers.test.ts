@@ -3290,6 +3290,41 @@ describe('layout helpers', () => {
 		}
 	})
 
+	it('admits indexed rows and single-row blank-line grids in collectLayoutWhitespaceTable while rejecting two-column prose and broken colon pairs', () => {
+		const indexedTable = collectLayoutWhitespaceTable(
+			splitLines('Serial      70969\n\n(a) Mass    12 kg\n\n(b) Span    4 m\n\nTrailing prose.'),
+			0,
+		)
+		expect(indexedTable?.table.format).toBe('whitespace')
+		expect(indexedTable?.table.rows).toHaveLength(2)
+		expect(indexedTable?.next).toBe(5)
+
+		const nonMergedTwoTables = collectLayoutWhitespaceTable(
+			splitLines('Alpha   10\nBeta    20\n\nGamma   30\nDelta   40'),
+			0,
+		)
+		expect(nonMergedTwoTables?.table.rows).toHaveLength(1)
+		expect(nonMergedTwoTables?.next).toBe(2)
+
+		expect(
+			collectLayoutWhitespaceTable(
+				splitLines('Alpha: 10 m.    Beta: 20 m.\nGamma: 30 m.    Delta: 40 m.'),
+				0,
+			),
+		).toBeUndefined()
+
+		for (const badPair of ['Note - Metric: 10 m', 'Alpha: 10. Beta:', 'Alpha: 10. Beta: 20']) {
+			const line = splitLines(badPair)[0]
+			if (!line) throw new Error('expected pair line')
+			expect(extractLayoutPair(line)).toBeUndefined()
+		}
+		const goodPairA = splitLines('Timeout: 30 s')[0]
+		const goodPairB = splitLines('Max Latency: 12 ms')[0]
+		if (!goodPairA || !goodPairB) throw new Error('expected valid pair lines')
+		expect(extractLayoutPair(goodPairA)).toMatchObject({ direction: 'forward' })
+		expect(extractLayoutPair(goodPairB)).toMatchObject({ direction: 'forward' })
+	})
+
 	it('walks and flattens LayoutTreeNodes iteratively within MARKDOWN_MAX_DEPTH', () => {
 		const seen: string[] = []
 		const sample = {

@@ -1241,6 +1241,16 @@ describe('parseLayout and parseLayoutProvenance', () => {
 		const [pairDoc, pairSpans] = parseLayoutProvenance(pairEquationText)
 		expect(pairDoc.children.some((node) => node.structure === 'stacked')).toBe(false)
 		verifyLayoutSpans(pairDoc, pairSpans, pairEquationText.length)
+
+		const wrappedColonText =
+			'Note - Alpha: 8.1 m. Note - Beta:\n162 m. Note - Gamma\nstatus: ready.'
+		const [wrappedDoc, wrappedSpans] = parseLayoutProvenance(wrappedColonText)
+		expect(wrappedDoc.children).toHaveLength(1)
+		expect(wrappedDoc.children[0]?.structure).toBe('paragraph')
+		expect(flattenLayoutText(wrappedDoc)).toBe(
+			'Note - Alpha: 8.1 m. Note - Beta: 162 m. Note - Gamma status: ready.',
+		)
+		verifyLayoutSpans(wrappedDoc, wrappedSpans, wrappedColonText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {

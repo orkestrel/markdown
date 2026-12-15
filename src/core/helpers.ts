@@ -4568,8 +4568,14 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 		const firstChar = left.text[0] ?? ''
 		if (
 			right.text.length > 0 &&
+			!right.text.endsWith(':') &&
+			!(/[.?!]\s+\S/.test(right.text) && right.text.includes(':')) &&
 			left.text.length > 0 &&
 			left.text.length <= 64 &&
+			!left.text.includes(' - ') &&
+			!left.text.includes(' -- ') &&
+			!left.text.includes(' = ') &&
+			!left.text.includes(' -> ') &&
 			!['[', '>', '`', '#', '*'].includes(firstChar) &&
 			!/[?!.,;]$/.test(left.text) &&
 			left.text.split(/\s+/).length <= 7
@@ -4607,12 +4613,39 @@ export function collectLayoutWhitespaceTable(
 			extractFence(line.text) !== undefined ||
 			isQuote(line.text) ||
 			isThematicBreak(line.text) ||
-			extractOutlineMarker(line, tab) !== undefined
+			extractOutlineMarker(line, tab)?.marker.format === 'bullet' ||
+			extractLayoutPair(line) !== undefined
 		) {
 			break
 		}
 		if (!/\S[ \t]{2,}\S/.test(line.text)) break
 		rawLines.push(line)
+	}
+	const spanState = { next: start + rawLines.length }
+	if (rawLines.length === 1) {
+		const probe = { index: start + 1 }
+		while (probe.index < lines.length) {
+			while (probe.index < lines.length && isBlankLine(lines[probe.index]?.text ?? '')) {
+				probe.index += 1
+			}
+			const candidate = lines[probe.index]
+			if (
+				candidate === undefined ||
+				extractFence(candidate.text) !== undefined ||
+				isQuote(candidate.text) ||
+				isThematicBreak(candidate.text) ||
+				extractOutlineMarker(candidate, tab)?.marker.format === 'bullet' ||
+				extractLayoutPair(candidate) !== undefined ||
+				!/\S[ \t]{2,}\S/.test(candidate.text)
+			) {
+				break
+			}
+			const after = lines[probe.index + 1]
+			if (after !== undefined && !isBlankLine(after.text)) break
+			rawLines.push(candidate)
+			spanState.next = probe.index + 1
+			probe.index += 1
+		}
 	}
 	if (rawLines.length < 2) return undefined
 	const widthState = { maxCols: 0 }
@@ -4681,6 +4714,19 @@ export function collectLayoutWhitespaceTable(
 			return trimSource(sliceSource(row.line, from, to))
 		}),
 	)
+	if (colRanges.length === 2) {
+		const prosePairRows = parsedRows.filter((row) => {
+			const left = row[0]?.text.trim() ?? ''
+			const right = row[1]?.text.trim() ?? ''
+			return (
+				left.length > 0 &&
+				right.length > 0 &&
+				(/[.?!]$/.test(left) || left.includes(': ')) &&
+				(/[.?!]$/.test(right) || right.includes(': '))
+			)
+		}).length
+		if (prosePairRows >= 2) return undefined
+	}
 	const header = parsedRows[0]
 	if (header === undefined || header.filter((c) => c.text.length > 0).length < 2) return undefined
 	const secondRowText = parsedRows[1]?.map((c) => c.text).join('') ?? ''
@@ -4698,7 +4744,7 @@ export function collectLayoutWhitespaceTable(
 			rows: bodyRows,
 			align: Array.from({ length: colRanges.length }, () => null),
 		},
-		next: start + rawLines.length,
+		next: spanState.next,
 	}
 }
 
