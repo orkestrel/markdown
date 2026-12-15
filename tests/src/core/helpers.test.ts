@@ -3230,6 +3230,66 @@ describe('layout helpers', () => {
 		expect(outline.outline.entries).toHaveLength(1)
 	})
 
+	it('rejects decimal measurements and invalid dotted indices in extractSectionHeader while keeping real headings', () => {
+		for (const nonHeading of [
+			'9.7 meters',
+			'35.2 percent;',
+			'12.50 USD',
+			'24.0 C',
+			'12.5 kPa',
+			'72.4 dB',
+			'0.5 kg',
+			'0.5 Overview',
+			'00.1 Overview',
+			'1.01 Overview',
+			'1234.5 Overview',
+			'1.2 Title -- Value',
+			'2.1 Value: 42',
+			'2.1 First, rest',
+		]) {
+			const line = splitLines(nonHeading)[0]
+			if (!line) throw new Error('expected line')
+			expect(extractSectionHeader(line)).toBeUndefined()
+		}
+
+		for (const heading of [
+			'2.1 Overview',
+			'1.0 Summary',
+			'2.1 API Reference',
+			'1.2.3 Scope',
+			'2.1. API',
+			'2.1) Notes',
+			'1.0.0 Release',
+		]) {
+			const line = splitLines(heading)[0]
+			if (!line) throw new Error('expected heading line')
+			expect(extractSectionHeader(line)).toBeDefined()
+		}
+	})
+
+	it('rejects arithmetic/arrow labels and refuses outline, pair, heading, or separator lines inside collectLayoutStacked', () => {
+		for (const badLabel of ['a = 1', 'a - 1', 'a -> 1', '8 / 12 units']) {
+			expect(isLayoutLabel(badLabel)).toBe(false)
+		}
+		expect(isLayoutLabel('A / B')).toBe(true)
+		expect(isLayoutLabel('Net mass')).toBe(true)
+
+		for (const candidate of [
+			'- first\n- second\n10\n20',
+			'Header A\nHeader B\n- first\n- second',
+			'Header A\nHeader B\n(1) first\n(2) second',
+			'Header A\nHeader B\nKey: 10\n20',
+			'Header A\nHeader B\n10 -- Key\n20',
+			'Header A\nHeader B\nx = 5\ny = 6',
+			'Header A\nHeader B\nalpha - beta\ngamma — delta',
+			'Header A\nHeader B\nsource -> target\nnext -> final',
+			'Header A\n1.0 Summary of next section.\n10\n20',
+			'Header A\nKey: 10\nHeader B\n10\n20',
+		]) {
+			expect(collectLayoutStacked(splitLines(candidate), 0)).toBeUndefined()
+		}
+	})
+
 	it('walks and flattens LayoutTreeNodes iteratively within MARKDOWN_MAX_DEPTH', () => {
 		const seen: string[] = []
 		const sample = {

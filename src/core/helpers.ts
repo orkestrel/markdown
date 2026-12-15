@@ -4272,7 +4272,16 @@ export function isLayoutLabel(line: string): boolean {
 	const trimmed = line.trim()
 	if (trimmed.length === 0 || trimmed.length > 48) return false
 	if (/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)) return false
-	if (trimmed.includes(': ') || trimmed.includes(' -- ')) return false
+	if (
+		trimmed.includes(': ') ||
+		trimmed.includes(' -- ') ||
+		trimmed.includes(' = ') ||
+		trimmed.includes(' - ') ||
+		trimmed.includes(' -> ')
+	) {
+		return false
+	}
+	if (/\d/.test(trimmed) && /\s\/\s/.test(trimmed)) return false
 	const lastChar = trimmed[trimmed.length - 1] ?? ''
 	if ('.?!;,:'.includes(lastChar)) return false
 	const words = trimmed.split(/\s+/)
@@ -4475,10 +4484,31 @@ export function extractSectionHeader(
 	if (dottedMatch !== null && dottedMatch[1] !== undefined && dottedMatch[2] !== undefined) {
 		const rawMarker = dottedMatch[1]
 		const body = dottedMatch[2].trim()
-		if (body.length > 0 && body.length <= 100 && !/[.?!;]$/.test(body)) {
+		const cleanMarker = rawMarker.replace(/[.)]$/, '')
+		const parts = cleanMarker.split('.')
+		const invalidIndex =
+			parts[0] === '0' ||
+			parts.some((part) => part.length > 3 || (part.length > 1 && part.startsWith('0')))
+		const delimited = rawMarker.endsWith('.') || rawMarker.endsWith(')')
+		const words = body.split(/\s+/)
+		const firstWord = words[0] ?? ''
+		const validBareTwoPart =
+			delimited ||
+			parts.length >= 3 ||
+			(/^\p{Lu}/u.test(firstWord) &&
+				!/[.,;:]$/.test(firstWord) &&
+				(words.length > 1 || /^\p{Lu}\p{Ll}{2,}$/u.test(firstWord)))
+		if (
+			body.length > 0 &&
+			body.length <= 100 &&
+			!/[.?!;]$/.test(body) &&
+			!body.includes(' -- ') &&
+			extractLayoutPair(source) === undefined &&
+			!invalidIndex &&
+			validBareTwoPart
+		) {
 			const lead = source.text.length - source.text.trimStart().length
-			const segments = rawMarker.replace(/[.)]$/, '').split('.').length
-			const level = Math.min(6, Math.max(1, segments))
+			const level = Math.min(6, Math.max(1, parts.length))
 			return {
 				level,
 				marker: sliceSource(source, lead, lead + rawMarker.length),
@@ -4674,7 +4704,7 @@ export function collectLayoutWhitespaceTable(
 
 /**
  * Collects a vertical stacked header/value block (`LayoutStacked`), recording `interrupted: true`
- * when label lines span across an interjected prose sentence (`held-f11`).
+ * when label lines span across an interjected prose sentence.
  *
  * @param lines - Document line sources
  * @param start - Candidate start line index
@@ -4698,6 +4728,8 @@ export function collectLayoutStacked(
 		if (
 			extractSectionHeader(line, lines[cursor.index + 1]) !== undefined ||
 			extractOutlineMarker(line) !== undefined ||
+			extractLayoutPair(line) !== undefined ||
+			/\s(?:=|--|[-–—]|->)\s/.test(line.text.trim()) ||
 			extractFence(line.text) !== undefined ||
 			isQuote(line.text) ||
 			isThematicBreak(line.text) ||
@@ -4730,6 +4762,9 @@ export function collectLayoutStacked(
 				const trimmedVal = v.text.trim()
 				if (
 					trimmedVal.length > 64 ||
+					extractOutlineMarker(v) !== undefined ||
+					extractLayoutPair(v) !== undefined ||
+					/\s(?:=|--|[-–—]|->)\s/.test(trimmedVal) ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||
@@ -4763,6 +4798,14 @@ export function collectLayoutStacked(
 			}
 			const trimmed = line.text.trim()
 			if (
+				extractSectionHeader(line, lines[noteScan.index + 1]) === undefined &&
+				extractOutlineMarker(line) === undefined &&
+				extractLayoutPair(line) === undefined &&
+				!/\s(?:=|--|[-–—]|->)\s/.test(trimmed) &&
+				extractFence(line.text) === undefined &&
+				!isQuote(line.text) &&
+				!isThematicBreak(line.text) &&
+				!/\S[ \t]{2,}\S/.test(line.text) &&
 				!/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed) &&
 				(trimmed.length > 48 || /[.?!;]$/.test(trimmed) || trimmed.split(/\s+/).length > 5)
 			) {
@@ -4785,10 +4828,14 @@ export function collectLayoutStacked(
 			const intValid = { ok: true }
 			for (let j = 0; j < k; j += 1) {
 				const v = lines[noteScan.index + j]
+				const trimmedVal = v?.text.trim() ?? ''
 				if (
 					v === undefined ||
 					isBlankLine(v.text) ||
-					v.text.trim().length > 64 ||
+					trimmedVal.length > 64 ||
+					extractOutlineMarker(v) !== undefined ||
+					extractLayoutPair(v) !== undefined ||
+					/\s(?:=|--|[-–—]|->)\s/.test(trimmedVal) ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||
@@ -4827,6 +4874,8 @@ export function collectLayoutStacked(
 		if (
 			extractSectionHeader(line, lines[splitScan.index + 1]) !== undefined ||
 			extractOutlineMarker(line) !== undefined ||
+			extractLayoutPair(line) !== undefined ||
+			/\s(?:=|--|[-–—]|->)\s/.test(trimmed) ||
 			extractFence(line.text) !== undefined ||
 			isQuote(line.text) ||
 			isThematicBreak(line.text) ||
@@ -4876,6 +4925,9 @@ export function collectLayoutStacked(
 				const trimmedVal = v.text.trim()
 				if (
 					trimmedVal.length > 64 ||
+					extractOutlineMarker(v) !== undefined ||
+					extractLayoutPair(v) !== undefined ||
+					/\s(?:=|--|[-–—]|->)\s/.test(trimmedVal) ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||

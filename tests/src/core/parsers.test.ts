@@ -21,6 +21,7 @@ import {
 	inlineText,
 } from '../../setup.js'
 import {
+	flattenLayoutText,
 	parseBlocks,
 	parseFence,
 	parseLayout,
@@ -1222,6 +1223,24 @@ describe('parseLayout and parseLayoutProvenance', () => {
 		const [splitDoc, splitSpans] = parseLayoutProvenance(splitLabelText)
 		expect(splitDoc.children[0]).toMatchObject({ structure: 'stacked', interrupted: true })
 		verifyLayoutSpans(splitDoc, splitSpans, splitLabelText.length)
+	})
+
+	it('preserves decimal measurements as plain text and refuses stacked matches across outlines, pairs, and equations', () => {
+		const decimalsText = '9.7 meters\n35.2 percent\n12.50 USD'
+		const [decimalsDoc, decimalsSpans] = parseLayoutProvenance(decimalsText)
+		expect(decimalsDoc.children.some((node) => node.structure === 'section')).toBe(false)
+		expect(flattenLayoutText(decimalsDoc)).toBe('9.7 meters 35.2 percent 12.50 USD')
+		verifyLayoutSpans(decimalsDoc, decimalsSpans, decimalsText.length)
+
+		const outlineGuardText = 'Header A\nHeader B\n- item 1\n- item 2'
+		const [outlineDoc, outlineSpans] = parseLayoutProvenance(outlineGuardText)
+		expect(outlineDoc.children.some((node) => node.structure === 'stacked')).toBe(false)
+		verifyLayoutSpans(outlineDoc, outlineSpans, outlineGuardText.length)
+
+		const pairEquationText = 'Alpha\nBeta\nKey: 10\nValue = 20'
+		const [pairDoc, pairSpans] = parseLayoutProvenance(pairEquationText)
+		expect(pairDoc.children.some((node) => node.structure === 'stacked')).toBe(false)
+		verifyLayoutSpans(pairDoc, pairSpans, pairEquationText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {
