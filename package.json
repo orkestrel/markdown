@@ -75,7 +75,7 @@
 	"dependencies": {
 		"@orkestrel/contract": "^0.0.31",
 		"@orkestrel/csv": "^0.0.23",
-		"@orkestrel/html": "^0.0.27"
+		"@orkestrel/html": "^0.0.28"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.61.0",
