@@ -4092,4 +4092,55 @@ describe('layout helpers', () => {
 			['Core Load', '$310'],
 		])
 	})
+
+	it('drops leading blank width-ruler rows, collapses spacer and split currency/percent columns, and preserves anchor law', () => {
+		const html = [
+			'<table>',
+			'<tr><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>',
+			'<tr><td colspan="2"></td><td colspan="2">2026</td><td></td><td colspan="3">Delta</td></tr>',
+			'<tr><td colspan="2">North</td><td>$</td><td>198,083</td><td></td><td>11</td><td></td><td>%</td></tr>',
+			'<tr><td colspan="2">South</td><td colspan="2">127,604</td><td></td><td>(4)</td><td></td><td>%</td></tr>',
+			'</table>',
+		].join('')
+		const projected = projectHTML(html)
+		const tableBlock = projected.children.find((node) => node.element === 'table')
+		if (tableBlock === undefined) throw new Error('expected table node')
+		expect(tableBlock.header.map((cells) => inlineText(cells))).toEqual(['', '2026', 'Delta'])
+		expect(tableBlock.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['North', '$198,083', '11%'],
+			['South', '127,604', '(4)%'],
+		])
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+	})
+
+	it('merges multi-row headerless banner and sub-header rows and preserves anchor law', () => {
+		const html = [
+			'<table>',
+			'<tr><td></td><td colspan="2">Period A</td><td colspan="2">Period B</td></tr>',
+			'<tr><td></td><td>Q1</td><td>Q2</td><td>Q1</td><td>Q2</td></tr>',
+			'<tr><td>Unit A</td><td>10</td><td>12</td><td>14</td><td>16</td></tr>',
+			'</table>',
+		].join('')
+		const projected = projectHTML(html)
+		const tableBlock = projected.children.find((node) => node.element === 'table')
+		if (tableBlock === undefined) throw new Error('expected table node')
+		expect(tableBlock.header.map((cells) => inlineText(cells))).toEqual([
+			'',
+			'Period A Q1',
+			'Period A Q2',
+			'Period B Q1',
+			'Period B Q2',
+		])
+		expect(tableBlock.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['Unit A', '10', '12', '14', '16'],
+		])
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+	})
+
+	it('projects definition list terms and descriptions as distinct blocks with anchor law', () => {
+		const projected = projectHTML('<dl><dt>Frequency</dt><dd>Annual</dd></dl>')
+		expect(projected.children.map((block) => flattenText(block))).toEqual(['Frequency', 'Annual'])
+		expect(renderMarkdown(projected)).toBe('Frequency\n\nAnnual')
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+	})
 })

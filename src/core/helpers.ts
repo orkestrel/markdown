@@ -3145,6 +3145,8 @@ export function projectHTMLNode(
 	switch (node.name) {
 		case 'p':
 		case 'li':
+		case 'dt':
+		case 'dd':
 			return createProjection({
 				blocks: projectionToBlocks(merged),
 				text: merged.text,
@@ -3386,14 +3388,26 @@ export function projectHTMLNode(
 					cellCache.set(slot.node, cellProj.cells[0] ?? { align: undefined, inlines: [] })
 				}
 			}
+			const firstNonEmptyRow = rawGridRows.findIndex(
+				(gridRow) =>
+					gridRow?.some((slot) => {
+						if (slot === undefined) return false
+						const cell = cellCache.get(slot.node)
+						return (
+							cell !== undefined && collapseSpace(cell.inlines.map(flattenText).join('')) !== ''
+						)
+					}) ?? false,
+			)
+			const effectiveGridRows =
+				firstNonEmptyRow > 0 ? rawGridRows.slice(firstNonEmptyRow) : rawGridRows
 			const firstHeadingIdx = hasExplicitRows
-				? rawGridRows.findIndex((row) => row?.some((slot) => slot?.heading === true) ?? false)
+				? effectiveGridRows.findIndex((row) => row?.some((slot) => slot?.heading === true) ?? false)
 				: -1
 			const row0AllHeading =
 				firstHeadingIdx === 0 &&
-				(rawGridRows[0]?.every((slot) => slot === undefined || slot.heading) ?? false)
+				(effectiveGridRows[0]?.every((slot) => slot === undefined || slot.heading) ?? false)
 			const firstBodyAfterHeading = row0AllHeading
-				? rawGridRows.findIndex(
+				? effectiveGridRows.findIndex(
 						(row, idx) =>
 							idx > 0 && (row?.some((slot) => slot !== undefined && !slot.heading) ?? false),
 					)
@@ -3413,10 +3427,64 @@ export function projectHTMLNode(
 			} else if (headerEnd >= 0) {
 				headerIndexSet.add(headerEnd)
 			}
-			const headerRowIndices = Array.from(headerIndexSet)
+			if (firstHeadingIdx === -1 && hasExplicitRows && effectiveGridRows.length >= 3) {
+				const r0 = effectiveGridRows[0]
+				const r1 = effectiveGridRows[1]
+				const r0Col0Slot = r0?.[0]
+				const r0Col0Text =
+					r0Col0Slot === undefined
+						? ''
+						: collapseSpace(
+								(cellCache.get(r0Col0Slot.node)?.inlines ?? []).map(flattenText).join(''),
+							)
+				const r0HasSpannedBanner =
+					r0?.some((slot) => {
+						if (slot === undefined || slot.colspan <= 1) return false
+						return (
+							collapseSpace((cellCache.get(slot.node)?.inlines ?? []).map(flattenText).join('')) !==
+							''
+						)
+					}) ?? false
+				const r1Col0Slot = r1?.[0]
+				const r1Col0Text =
+					r1Col0Slot === undefined
+						? ''
+						: collapseSpace(
+								(cellCache.get(r1Col0Slot.node)?.inlines ?? []).map(flattenText).join(''),
+							)
+				const r1HasContent =
+					r1?.some((slot) => {
+						if (slot === undefined) return false
+						return (
+							collapseSpace((cellCache.get(slot.node)?.inlines ?? []).map(flattenText).join('')) !==
+							''
+						)
+					}) ?? false
+				const bodyHasContent = effectiveGridRows.slice(2).some(
+					(row) =>
+						row?.some((slot) => {
+							if (slot === undefined) return false
+							return (
+								collapseSpace(
+									(cellCache.get(slot.node)?.inlines ?? []).map(flattenText).join(''),
+								) !== ''
+							)
+						}) ?? false,
+				)
+				if (
+					r0Col0Text === '' &&
+					r0HasSpannedBanner &&
+					r1Col0Text === '' &&
+					r1HasContent &&
+					bodyHasContent
+				) {
+					headerIndexSet.add(1)
+				}
+			}
+			const headerRowIndices = Array.from(headerIndexSet).sort((a, b) => a - b)
 			const headerColBound = { max: -1 }
 			for (const rIdx of headerRowIndices) {
-				const hRow = rawGridRows[rIdx]
+				const hRow = effectiveGridRows[rIdx]
 				if (hRow === undefined) continue
 				for (let col = hRow.length - 1; col >= 0; col -= 1) {
 					if (hRow[col] !== undefined) {
@@ -3436,7 +3504,7 @@ export function projectHTMLNode(
 					continue
 				}
 				if (headerRowIndices.length === 1) {
-					const onlyRow = rawGridRows[headerRowIndices[0] ?? 0]
+					const onlyRow = effectiveGridRows[headerRowIndices[0] ?? 0]
 					const slot = onlyRow?.[column]
 					const cell = slot === undefined ? undefined : cellCache.get(slot.node)
 					rawHeader.push(cell?.inlines ?? [])
@@ -3447,7 +3515,7 @@ export function projectHTMLNode(
 				const columnParts: InlineNode[] = []
 				const columnAligns: TableAlign[] = []
 				for (const rIdx of headerRowIndices) {
-					const slot = rawGridRows[rIdx]?.[column]
+					const slot = effectiveGridRows[rIdx]?.[column]
 					if (slot === undefined || seenHeaderNodes.has(slot.node)) continue
 					seenHeaderNodes.add(slot.node)
 					const cell = cellCache.get(slot.node)
@@ -3461,7 +3529,7 @@ export function projectHTMLNode(
 				rawAlign.push(columnAligns[0] ?? null)
 			}
 			const rawBody: Array<Array<readonly InlineNode[]>> = []
-			for (const [rIdx, gridRow] of rawGridRows.entries()) {
+			for (const [rIdx, gridRow] of effectiveGridRows.entries()) {
 				if (gridRow === undefined || headerIndexSet.has(rIdx)) continue
 				const cells: Array<readonly InlineNode[]> = []
 				for (let column = 0; column < columnCount; column += 1) {
@@ -3488,38 +3556,118 @@ export function projectHTMLNode(
 				}
 				rawBody.push(cells)
 			}
+			const prunedCols: number[] = []
+			if (rawBody.length > 0 && columnCount > 0) {
+				const hasBodyContent = Array.from({ length: columnCount }, (_, col) =>
+					rawBody.some((row) => collapseSpace((row[col] ?? []).map(flattenText).join('')) !== ''),
+				)
+				for (let col = 0; col < columnCount; col += 1) {
+					if (hasBodyContent[col] === true) {
+						prunedCols.push(col)
+						continue
+					}
+					const hText = collapseSpace((rawHeader[col] ?? []).map(flattenText).join(''))
+					if (hText === '') continue
+					const isRedundantSpannedHeader = headerRowIndices.every((rIdx) => {
+						const hNode = effectiveGridRows[rIdx]?.[col]?.node
+						if (hNode === undefined) return true
+						for (let other = 0; other < columnCount; other += 1) {
+							if (other === col) continue
+							const otherNode = effectiveGridRows[rIdx]?.[other]?.node
+							if (
+								otherNode === hNode &&
+								(hasBodyContent[other] === true || prunedCols.includes(other))
+							) {
+								return true
+							}
+						}
+						return false
+					})
+					if (!isRedundantSpannedHeader) {
+						prunedCols.push(col)
+					}
+				}
+			}
+			const effectiveCols =
+				prunedCols.length > 0 ? prunedCols : Array.from({ length: columnCount }, (_, col) => col)
+			const activeHeader = effectiveCols.map((col) => rawHeader[col] ?? [])
+			const activeAlign = effectiveCols.map((col) => rawAlign[col] ?? null)
+			const activeBody = rawBody.map((row) => effectiveCols.map((col) => row[col] ?? []))
 			const absorbedCurrencyColumns = new Set<number>()
-			if (rawBody.length > 0 && rawHeader.length >= 2) {
-				for (let col = 0; col < rawHeader.length - 1; col += 1) {
+			if (activeBody.length > 0 && activeHeader.length >= 2) {
+				for (let col = 0; col < activeHeader.length - 1; col += 1) {
 					if (absorbedCurrencyColumns.has(col)) continue
-					const leftHeader = collapseSpace((rawHeader[col] ?? []).map(flattenText).join(''))
-					const rightHeader = collapseSpace((rawHeader[col + 1] ?? []).map(flattenText).join(''))
-					if (leftHeader !== '' && leftHeader !== rightHeader) continue
-					const leftTexts = rawBody.map((row) =>
-						collapseSpace((row[col] ?? []).map(flattenText).join('')),
-					)
-					const allCurrencyOrBlank = leftTexts.every((t) => t === '' || /^[$€£¥]$/.test(t))
-					const sawCurrency = leftTexts.some((t) => /^[$€£¥]$/.test(t))
-					const rightHasNumeric = rawBody.some((row) =>
-						/^[\d(+-]/.test(collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))),
-					)
-					if (!sawCurrency || !allCurrencyOrBlank || !rightHasNumeric) continue
-					absorbedCurrencyColumns.add(col)
-					for (const row of rawBody) {
+					const leftHeader = collapseSpace((activeHeader[col] ?? []).map(flattenText).join(''))
+					const rightHeader = collapseSpace((activeHeader[col + 1] ?? []).map(flattenText).join(''))
+					if (leftHeader !== '' && leftHeader !== rightHeader && rightHeader !== '') continue
+					const sawCurrencyWithNumber = activeBody.some((row) => {
 						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						return /^[$€£¥]$/.test(leftText) && /^[\d(+-]/.test(rightText)
+					})
+					const allRowsValidForPrefixMerge = activeBody.every((row) => {
+						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						return leftText === '' || /^[$€£¥]$/.test(leftText) || rightText === ''
+					})
+					if (!sawCurrencyWithNumber || !allRowsValidForPrefixMerge) continue
+					absorbedCurrencyColumns.add(col)
+					if (rightHeader === '' && leftHeader !== '') {
+						activeHeader[col + 1] = activeHeader[col] ?? []
+					}
+					for (const row of activeBody) {
+						const leftInlines = row[col] ?? []
 						const rightInlines = row[col + 1] ?? []
-						if (leftText !== '' && rightInlines.length > 0) {
+						const leftText = collapseSpace(leftInlines.map(flattenText).join(''))
+						if (/^[$€£¥]$/.test(leftText) && rightInlines.length > 0) {
 							row[col + 1] = coalesceText([{ element: 'text', value: leftText }, ...rightInlines])
+						} else if (leftInlines.length > 0 && rightInlines.length === 0) {
+							row[col + 1] = leftInlines
 						}
 					}
 				}
 			}
-			const keptColumns = Array.from({ length: columnCount }, (_, col) => col).filter(
+			const afterCurrencyCols = Array.from({ length: activeHeader.length }, (_, col) => col).filter(
 				(col) => !absorbedCurrencyColumns.has(col),
 			)
-			const header = keptColumns.map((col) => rawHeader[col] ?? [])
-			const align = keptColumns.map((col) => rawAlign[col] ?? null)
-			const body = rawBody.map((row) => keptColumns.map((col) => row[col] ?? []))
+			const remHeader = afterCurrencyCols.map((col) => activeHeader[col] ?? [])
+			const remAlign = afterCurrencyCols.map((col) => activeAlign[col] ?? null)
+			const remBody = activeBody.map((row) => afterCurrencyCols.map((col) => row[col] ?? []))
+			const absorbedSuffixColumns = new Set<number>()
+			if (remBody.length > 0 && remHeader.length >= 2) {
+				for (let col = 0; col < remHeader.length - 1; col += 1) {
+					if (absorbedSuffixColumns.has(col)) continue
+					const leftHeader = collapseSpace((remHeader[col] ?? []).map(flattenText).join(''))
+					const rightHeader = collapseSpace((remHeader[col + 1] ?? []).map(flattenText).join(''))
+					if (rightHeader !== '' && leftHeader !== rightHeader) continue
+					const allRightSuffixOrBlank = remBody.every((row) => {
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						return rightText === '' || /^[%‰]$/.test(rightText)
+					})
+					const sawSuffixWithDigit = remBody.some((row) => {
+						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						return /\d/.test(leftText) && /^[%‰]$/.test(rightText)
+					})
+					if (!allRightSuffixOrBlank || !sawSuffixWithDigit) continue
+					absorbedSuffixColumns.add(col + 1)
+					for (const row of remBody) {
+						const leftInlines = row[col] ?? []
+						const rightInlines = row[col + 1] ?? []
+						const leftText = collapseSpace(leftInlines.map(flattenText).join(''))
+						const rightText = collapseSpace(rightInlines.map(flattenText).join(''))
+						if (/\d/.test(leftText) && /^[%‰]$/.test(rightText)) {
+							row[col] = coalesceText([...leftInlines, { element: 'text', value: rightText }])
+						}
+					}
+				}
+			}
+			const finalCols = Array.from({ length: remHeader.length }, (_, col) => col).filter(
+				(col) => !absorbedSuffixColumns.has(col),
+			)
+			const header = finalCols.map((col) => remHeader[col] ?? [])
+			const align = finalCols.map((col) => remAlign[col] ?? null)
+			const body = remBody.map((row) => finalCols.map((col) => row[col] ?? []))
 			return createProjection({
 				blocks: [...captionBlocks, { element: 'table', header, rows: body, align }],
 				text: merged.text,
