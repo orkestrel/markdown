@@ -4674,8 +4674,9 @@ export function collectLayoutWhitespaceTable(
 	tab = DEFAULT_LAYOUT_TAB,
 ): { readonly table: LayoutTable; readonly next: number } | undefined {
 	const rawLines: MarkdownSource[] = []
-	for (let cursor = start; cursor < lines.length; cursor += 1) {
-		const line = lines[cursor]
+	const scanState = { cursor: start }
+	for (; scanState.cursor < lines.length; scanState.cursor += 1) {
+		const line = lines[scanState.cursor]
 		if (line === undefined || isBlankLine(line.text)) break
 		if (
 			extractFence(line.text) !== undefined ||
@@ -4686,12 +4687,36 @@ export function collectLayoutWhitespaceTable(
 		) {
 			break
 		}
-		if (!/\S[ \t]{2,}\S/.test(line.text)) break
+		if (!/\S[ \t]{2,}\S/.test(line.text)) {
+			const nextLine = lines[scanState.cursor + 1]
+			const trimmedLead = line.text.trim()
+			if (
+				rawLines.length >= 1 &&
+				nextLine !== undefined &&
+				!isBlankLine(nextLine.text) &&
+				extractHeading(line.text) === undefined &&
+				trimmedLead.length > 0 &&
+				trimmedLead.length <= 40 &&
+				trimmedLead.split(/\s+/u).length <= 4 &&
+				!/[.?!;:]$/u.test(trimmedLead) &&
+				/\S[ \t]{2,}\S/.test(nextLine.text) &&
+				/^[ \t]*\p{Ll}/u.test(nextLine.text) &&
+				extractFence(nextLine.text) === undefined &&
+				!isQuote(nextLine.text) &&
+				!isThematicBreak(nextLine.text) &&
+				extractLayoutPair(nextLine) === undefined
+			) {
+				rawLines.push(joinSources([trimSource(line), nextLine], ' '))
+				scanState.cursor += 1
+				continue
+			}
+			break
+		}
 		rawLines.push(line)
 	}
-	const spanState = { next: start + rawLines.length }
+	const spanState = { next: scanState.cursor }
 	if (rawLines.length === 1) {
-		const probe = { index: start + 1 }
+		const probe = { index: scanState.cursor }
 		while (probe.index < lines.length) {
 			while (probe.index < lines.length && isBlankLine(lines[probe.index]?.text ?? '')) {
 				probe.index += 1
@@ -5280,7 +5305,7 @@ export function collectLayoutStacked(
 					isThematicBreak(v.text) ||
 					/\S[ \t]{2,}\S/.test(v.text) ||
 					((!hadBlankBeforeVal || valCursor.sawBlankInValues) && /[.?!;]$/.test(trimmedVal)) ||
-					(!hadBlankBeforeVal && isLayoutLabel(v.text))
+					(!hadBlankBeforeVal && splitValues.length === 0 && isLayoutLabel(v.text))
 				) {
 					valCursor.ok = false
 					break
@@ -5290,7 +5315,7 @@ export function collectLayoutStacked(
 				valCursor.index += 1
 			}
 			const firstSplitValOk =
-				!valCursor.sawBlankInValues ||
+				(!valCursor.sawBlankInValues && hadBlankBeforeVal) ||
 				/^[(\s]*[+-]?[$€£¥]?\d/u.test((splitValues[0]?.text ?? '').trim())
 			const nextIdx = valCursor.lastLineIndex + 1
 			const afterSplit = lines[nextIdx]
@@ -5359,6 +5384,10 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 	if (first === undefined || second === undefined) return false
 	if (isBlankLine(first.text) || isBlankLine(second.text)) return false
 	if (countIndent(first.text) >= 4 || countIndent(second.text) >= 4) return false
+	const firstList = extractListItem(first.text)
+	const secondList = extractListItem(second.text)
+	const allowNumberedHeaderRow =
+		firstList !== undefined && /^\s*\d+[.)]\s/u.test(first.text) && secondList === undefined
 	if (
 		extractHeading(first.text) !== undefined ||
 		extractHeading(second.text) !== undefined ||
@@ -5368,8 +5397,8 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 		isThematicBreak(second.text) ||
 		isQuote(first.text) ||
 		isQuote(second.text) ||
-		(extractListItem(first.text) !== undefined && (extractListItem(first.text)?.indent ?? 0) < 4) ||
-		(extractListItem(second.text) !== undefined && (extractListItem(second.text)?.indent ?? 0) < 4)
+		(firstList !== undefined && firstList.indent < 4 && !allowNumberedHeaderRow) ||
+		(secondList !== undefined && secondList.indent < 4)
 	) {
 		return false
 	}
@@ -5418,31 +5447,94 @@ export function collectLayoutCommaTable(
 ): { readonly table: LayoutTable; readonly next: number } | undefined {
 	const rawRows: Array<readonly MarkdownSource[]> = []
 	const colState = { expected: 0 }
-	for (let index = start; index < lines.length; index += 1) {
-		const line = lines[index]
-		if (line === undefined || isBlankLine(line.text)) break
-		const trimmed = line.text.trim()
+	const rowCursor = { index: start }
+	while (rowCursor.index < lines.length) {
+		const rowStart = rowCursor.index
+		const firstLine = lines[rowStart]
+		if (firstLine === undefined || isBlankLine(firstLine.text)) break
+		const firstTrimmed = firstLine.text.trim()
 		if (
-			countIndent(line.text) >= 4 ||
-			extractHeading(line.text) !== undefined ||
-			extractFence(line.text) !== undefined ||
-			isThematicBreak(line.text) ||
-			isQuote(line.text) ||
-			(extractListItem(line.text) !== undefined && (extractListItem(line.text)?.indent ?? 0) < 4) ||
-			line.text.includes('|') ||
-			line.text.includes(' :: ') ||
-			line.text.includes(' => ') ||
-			!line.text.includes(',') ||
-			extractLayoutPair(line) !== undefined ||
-			(!trimmed.endsWith('"') && /[.?!]$/.test(trimmed))
+			countIndent(firstLine.text) >= 4 ||
+			extractHeading(firstLine.text) !== undefined ||
+			extractFence(firstLine.text) !== undefined ||
+			isThematicBreak(firstLine.text) ||
+			isQuote(firstLine.text) ||
+			(extractListItem(firstLine.text) !== undefined &&
+				(extractListItem(firstLine.text)?.indent ?? 0) < 4) ||
+			firstLine.text.includes('|') ||
+			firstLine.text.includes(' :: ') ||
+			firstLine.text.includes(' => ') ||
+			(!firstLine.text.includes(',') && !firstTrimmed.startsWith('"')) ||
+			extractLayoutPair(firstLine) !== undefined
+		) {
+			break
+		}
+		const rowState = {
+			logical: firstLine,
+			consumed: 1,
+			inQuotes: false,
+			skipNextQuote: false,
+			scanPos: 0,
+		}
+		while (true) {
+			for (let qi = rowState.scanPos; qi < rowState.logical.text.length; qi += 1) {
+				if (rowState.skipNextQuote) {
+					rowState.skipNextQuote = false
+					continue
+				}
+				if (rowState.logical.text.charCodeAt(qi) !== 34) continue
+				if (rowState.inQuotes && rowState.logical.text.charCodeAt(qi + 1) === 34) {
+					rowState.skipNextQuote = true
+					continue
+				}
+				rowState.inQuotes = !rowState.inQuotes
+			}
+			rowState.scanPos = rowState.logical.text.length
+			if (!rowState.inQuotes) break
+			if (rowState.consumed >= 8 || rowStart + rowState.consumed >= lines.length) break
+			const contLine = lines[rowStart + rowState.consumed]
+			if (
+				contLine === undefined ||
+				isBlankLine(contLine.text) ||
+				contLine.text.includes('|') ||
+				rowState.logical.text.length + 1 + contLine.text.length > 1024
+			) {
+				break
+			}
+			rowState.scanPos = rowState.logical.text.length + 1
+			rowState.logical = joinSources([rowState.logical, trimSource(contLine)], ' ')
+			rowState.consumed += 1
+		}
+		if (rowState.inQuotes) break
+		const logical = rowState.logical
+		const logicalTrimmed = logical.text.trim()
+		if (
+			!logical.text.includes(',') ||
+			logical.text.includes('|') ||
+			logical.text.includes(' :: ') ||
+			logical.text.includes(' => ') ||
+			(!logicalTrimmed.endsWith('"') && /[.?!]$/.test(logicalTrimmed))
 		) {
 			break
 		}
 		const cells: MarkdownSource[] = []
-		const scan = { cellStart: 0, inQuotes: false, hasUnquotedSemicolon: false }
-		for (let chIdx = 0; chIdx < line.text.length; chIdx += 1) {
-			const code = line.text.charCodeAt(chIdx)
+		const scan = {
+			cellStart: 0,
+			inQuotes: false,
+			skipNextQuote: false,
+			hasUnquotedSemicolon: false,
+		}
+		for (let chIdx = 0; chIdx < logical.text.length; chIdx += 1) {
+			if (scan.skipNextQuote) {
+				scan.skipNextQuote = false
+				continue
+			}
+			const code = logical.text.charCodeAt(chIdx)
 			if (code === 34) {
+				if (scan.inQuotes && logical.text.charCodeAt(chIdx + 1) === 34) {
+					scan.skipNextQuote = true
+					continue
+				}
 				scan.inQuotes = !scan.inQuotes
 				continue
 			}
@@ -5451,16 +5543,35 @@ export function collectLayoutCommaTable(
 				break
 			}
 			if (code === 44 && !scan.inQuotes) {
-				cells.push(trimSource(sliceSource(line, scan.cellStart, chIdx)))
+				cells.push(trimSource(sliceSource(logical, scan.cellStart, chIdx)))
 				scan.cellStart = chIdx + 1
 			}
 		}
-		cells.push(trimSource(sliceSource(line, scan.cellStart, line.text.length)))
-		const unquotedCells = cells.map((cell) =>
-			cell.text.length >= 2 && cell.text.startsWith('"') && cell.text.endsWith('"')
-				? sliceSource(cell, 1, cell.text.length - 1)
-				: cell,
-		)
+		cells.push(trimSource(sliceSource(logical, scan.cellStart, logical.text.length)))
+		const unquotedCells: MarkdownSource[] = []
+		for (const cell of cells) {
+			if (cell.text.length >= 2 && cell.text.startsWith('"') && cell.text.endsWith('"')) {
+				const inner = sliceSource(cell, 1, cell.text.length - 1)
+				if (!inner.text.includes('""')) {
+					unquotedCells.push(inner)
+				} else {
+					const parts: MarkdownSource[] = []
+					const qScan = { partStart: 0 }
+					for (
+						let qi = inner.text.indexOf('""');
+						qi !== -1;
+						qi = inner.text.indexOf('""', qScan.partStart)
+					) {
+						parts.push(sliceSource(inner, qScan.partStart, qi))
+						qScan.partStart = qi + 2
+					}
+					parts.push(sliceSource(inner, qScan.partStart, inner.text.length))
+					unquotedCells.push(joinSources(parts, '"'))
+				}
+			} else {
+				unquotedCells.push(cell)
+			}
+		}
 		if (
 			scan.hasUnquotedSemicolon ||
 			scan.inQuotes ||
@@ -5468,13 +5579,14 @@ export function collectLayoutCommaTable(
 			unquotedCells.length > 16
 		)
 			break
-		if (unquotedCells.some((cell) => cell.text.length > 80)) break
+		if (unquotedCells.some((cell) => cell.text.length > 240)) break
 		if (colState.expected === 0) {
 			colState.expected = unquotedCells.length
 		} else if (unquotedCells.length !== colState.expected) {
 			break
 		}
 		rawRows.push(unquotedCells)
+		rowCursor.index = rowStart + rowState.consumed
 	}
 	if (rawRows.length < 3 || colState.expected < 2) return undefined
 	const header = rawRows[0]
@@ -5483,13 +5595,13 @@ export function collectLayoutCommaTable(
 		header.some(
 			(cell) =>
 				cell.text.length === 0 ||
-				cell.text.length > 48 ||
-				cell.text.split(/\s+/).length > 6 ||
+				cell.text.length > 64 ||
+				cell.text.split(/\s+/).length > 8 ||
 				cell.text.includes(': ') ||
 				cell.text.endsWith(':') ||
 				!/^[A-Za-z0-9$€£¥%#(]/u.test(cell.text),
 		) ||
-		!header.some((c) => /^[A-Za-z]/u.test(c.text))
+		!header.some((c) => /^\p{L}/u.test(c.text))
 	) {
 		return undefined
 	}
@@ -5506,7 +5618,7 @@ export function collectLayoutCommaTable(
 			rows: bodyRows,
 			align: Array.from({ length: colState.expected }, () => null),
 		},
-		next: start + rawRows.length,
+		next: rowCursor.index,
 	}
 }
 
@@ -5579,10 +5691,11 @@ export function collectLayoutPipeTable(
 			}
 		}
 		const listItem = extractListItem(rawLine)
-		const isHyphenPipeRow =
+		const trimmedStart = rawLine.trimStart()
+		const isBarePipeListRow =
 			!hasDelimiter &&
 			rawLine.includes('|') &&
-			rawLine.trimStart().startsWith('- ') &&
+			(trimmedStart.startsWith('- ') || /^\d+[.)]\s/u.test(trimmedStart)) &&
 			splitRow(line ?? { text: '', segments: [] }).length === columns
 		if (
 			isBlankLine(rawLine) ||
@@ -5592,7 +5705,7 @@ export function collectLayoutPipeTable(
 			extractFence(rawLine) !== undefined ||
 			isThematicBreak(rawLine) ||
 			isQuote(rawLine) ||
-			(listItem !== undefined && listItem.indent < 4 && !isHyphenPipeRow)
+			(listItem !== undefined && listItem.indent < 4 && !isBarePipeListRow)
 		) {
 			break
 		}

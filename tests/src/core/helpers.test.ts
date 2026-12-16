@@ -3880,5 +3880,85 @@ describe('layout helpers', () => {
 			'beta',
 			'(a) gamma',
 		])
+
+		const multilineCsvSource = [
+			'"Code","Cycle',
+			'span","Notes"',
+			'"Item',
+			'alpha","12","Says ""ok"" here"',
+			'"Item beta","24","Standard"',
+		].join('\n')
+		const multilineCsv = collectLayoutCommaTable(splitLines(multilineCsvSource), 0)
+		expect(multilineCsv?.table.header.map((c) => c.text)).toEqual(['Code', 'Cycle span', 'Notes'])
+		expect(multilineCsv?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['Item alpha', '12', 'Says "ok" here'],
+			['Item beta', '24', 'Standard'],
+		])
+		expect(multilineCsv?.next).toBe(5)
+		const csvNumCell = multilineCsv?.table.rows[0]?.[1]
+		if (csvNumCell === undefined) throw new Error('expected csv numeric cell')
+		expect(projectMarkdownSpan(csvNumCell, 0, csvNumCell.text.length)).toEqual({
+			start: multilineCsvSource.indexOf('12'),
+			end: multilineCsvSource.indexOf('12') + 2,
+		})
+
+		const numberedBarePipeLines = splitLines(
+			[
+				'10. Section summary |  | ',
+				' | 2021 | 2022',
+				'1. Group Alpha | 100 | 120',
+				'2. Group Beta | 80 | 95',
+			].join('\n'),
+		)
+		expect(isBarePipeTableStart(numberedBarePipeLines, 0)).toBe(true)
+		const numberedBarePipe = collectLayoutPipeTable(numberedBarePipeLines, 0)
+		expect(numberedBarePipe.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['', '2021', '2022'],
+			['1. Group Alpha', '100', '120'],
+			['2. Group Beta', '80', '95'],
+		])
+		expect(isBarePipeTableStart(splitLines('1. a | b\n2. c | d'), 0)).toBe(false)
+
+		const wrappedWsLines = splitLines(
+			[
+				'Field label                    Value      Unit',
+				'Primary',
+				'span                   120        meters',
+				'Secondary span                 85         meters',
+			].join('\n'),
+		)
+		const wrappedWs = collectLayoutWhitespaceTable(wrappedWsLines, 0, 4)
+		expect(wrappedWs?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['Primary span', '120', 'meters'],
+			['Secondary span', '85', 'meters'],
+		])
+		expect(wrappedWs?.next).toBe(4)
+
+		const trailingScalarStack = collectLayoutStacked(
+			splitLines(
+				[
+					'Code',
+					'Index',
+					'Routine note spanning the baseline window.',
+					'Metric A',
+					'Metric B',
+					'Status flag',
+					'101',
+					'202',
+					'50 kg',
+					'75 kg',
+					'yes',
+				].join('\n'),
+			),
+			0,
+		)
+		expect(trailingScalarStack?.stacked.interrupted).toBe(true)
+		expect(trailingScalarStack?.stacked.entries.map((e) => [e.label.text, e.value.text])).toEqual([
+			['Code', '101'],
+			['Index', '202'],
+			['Metric A', '50 kg'],
+			['Metric B', '75 kg'],
+			['Status flag', 'yes'],
+		])
 	})
 })
