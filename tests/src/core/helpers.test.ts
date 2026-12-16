@@ -3794,5 +3794,91 @@ describe('layout helpers', () => {
 		]) {
 			expect(collectLayoutCard(splitLines(rejected), 0, 4)).toBeUndefined()
 		}
+
+		const wrappedPipeSource = [
+			'57 units | Primary label',
+			'46 units | Secondary',
+			'label.',
+			'18 units | Tertiary metric',
+		].join('\n')
+		const wrappedPipeLines = splitLines(wrappedPipeSource)
+		expect(isBarePipeTableStart(wrappedPipeLines, 0)).toBe(true)
+		const wrappedPipeTable = collectLayoutPipeTable(wrappedPipeLines, 0)
+		expect(wrappedPipeTable.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['46 units', 'Secondary label.'],
+			['18 units', 'Tertiary metric'],
+		])
+		expect(wrappedPipeTable.next).toBe(4)
+		const mergedCell = wrappedPipeTable.table.rows[0]?.[1]
+		if (mergedCell === undefined) throw new Error('expected wrapped pipe continuation cell')
+		expect(projectMarkdownSpan(mergedCell, 0, mergedCell.text.length)).toEqual({
+			start: wrappedPipeSource.indexOf('Secondary'),
+			end: wrappedPipeSource.indexOf('label.') + 'label.'.length,
+		})
+
+		const hyphenPipeLines = splitLines('Summary | Value\nAlpha | 10\n- remainder | 25\nTotal | 35')
+		const hyphenPipeTable = collectLayoutPipeTable(hyphenPipeLines, 0)
+		expect(hyphenPipeTable.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['Alpha', '10'],
+			['- remainder', '25'],
+			['Total', '35'],
+		])
+		expect(hyphenPipeTable.next).toBe(4)
+
+		const gfmListInterrupt = splitLines(
+			'| Item | Value |\n| --- | --- |\n| Alpha | 10 |\n- Beta | 20',
+		)
+		expect(collectLayoutPipeTable(gfmListInterrupt, 0).table.rows).toHaveLength(1)
+
+		const wrappedIndexedStack = collectLayoutStacked(
+			splitLines(
+				[
+					'Code',
+					'Index',
+					'(a) Measured vessel',
+					'temperature',
+					'(b) Measured vessel mass',
+					'Routine inspection note recorded across the baseline window.',
+					'101',
+					'202',
+					'8.5 C',
+					'400 kg',
+				].join('\n'),
+			),
+			0,
+		)
+		expect(wrappedIndexedStack?.stacked.interrupted).toBe(true)
+		expect(wrappedIndexedStack?.stacked.entries.map((e) => e.label.text)).toEqual([
+			'Code',
+			'Index',
+			'(a) Measured vessel temperature',
+			'(b) Measured vessel mass',
+		])
+		expect(wrappedIndexedStack?.stacked.entries.map((e) => e.value.text)).toEqual([
+			'101',
+			'202',
+			'8.5 C',
+			'400 kg',
+		])
+
+		const lowercaseSeparateLabels = collectLayoutStacked(
+			splitLines(
+				[
+					'alpha',
+					'beta',
+					'(a) gamma',
+					'Note spanning across the standard baseline window.',
+					'1',
+					'2',
+					'3',
+				].join('\n'),
+			),
+			0,
+		)
+		expect(lowercaseSeparateLabels?.stacked.entries.map((e) => e.label.text)).toEqual([
+			'alpha',
+			'beta',
+			'(a) gamma',
+		])
 	})
 })

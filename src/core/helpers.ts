@@ -5192,6 +5192,32 @@ export function collectLayoutStacked(
 			break
 		}
 		if (indexedLabel || isLayoutLabel(line.text)) {
+			const prevLabel = splitLabels[splitLabels.length - 1]
+			const prevText = prevLabel?.text ?? ''
+			const prevStartsTitled = /^(?:\([a-z]\)\s+)?\p{Lu}/u.test(prevText)
+			const prevWordCount = prevText
+				.replace(/^\([a-z]\)\s+/u, '')
+				.split(/\s+/u)
+				.filter(Boolean).length
+			const prevAcceptsWrap =
+				prevStartsTitled && (/^\([a-z]\)\s+/u.test(prevText) || prevWordCount >= 2)
+			if (
+				prevLabel !== undefined &&
+				!splitScan.trailingBlank &&
+				!splitScan.sawProse &&
+				!indexedLabel &&
+				prevAcceptsWrap &&
+				/^\p{Ll}/u.test(trimmed) &&
+				trimmed.length <= 32 &&
+				trimmed.split(/\s+/u).length <= 3 &&
+				!/[.?!;:,]$/u.test(trimmed) &&
+				prevText.length + 1 + trimmed.length <= 80
+			) {
+				splitLabels[splitLabels.length - 1] = joinSources([prevLabel, trimSource(line)], ' ')
+				splitScan.trailingBlank = false
+				splitScan.index += 1
+				continue
+			}
 			splitLabels.push(trimSource(line))
 			splitScan.trailingBlank = false
 			splitScan.index += 1
@@ -5517,7 +5543,47 @@ export function collectLayoutPipeTable(
 	const bodyStart = hasDelimiter ? start + 2 : start + 1
 	const state = { next: bodyStart }
 	for (let index = bodyStart; index < lines.length; index += 1) {
-		const rawLine = lines[index]?.text ?? ''
+		const line = lines[index]
+		const rawLine = line?.text ?? ''
+		if (!hasDelimiter && rows.length > 0 && !isBlankLine(rawLine) && !rawLine.includes('|')) {
+			const prevRow = rows[rows.length - 1]
+			const lastCell = prevRow?.[prevRow.length - 1]
+			const trimmedCont = rawLine.trim()
+			if (
+				line !== undefined &&
+				prevRow !== undefined &&
+				lastCell !== undefined &&
+				lastCell.text.length > 0 &&
+				!/[.?!;:]$/u.test(lastCell.text) &&
+				countIndent(rawLine) < 4 &&
+				extractHeading(rawLine) === undefined &&
+				extractFence(rawLine) === undefined &&
+				!isThematicBreak(rawLine) &&
+				!isQuote(rawLine) &&
+				extractListItem(rawLine) === undefined &&
+				extractOutlineMarker(line) === undefined &&
+				extractLayoutPair(line) === undefined &&
+				/^[a-z]/u.test(trimmedCont) &&
+				trimmedCont.length <= 32 &&
+				trimmedCont.split(/\s+/u).length <= 3 &&
+				!/[.?!]\s+\S/u.test(trimmedCont) &&
+				!/\S[ \t]{2,}\S/.test(rawLine) &&
+				lastCell.text.length + 1 + trimmedCont.length <= 120
+			) {
+				rows[rows.length - 1] = [
+					...prevRow.slice(0, -1),
+					joinSources([lastCell, trimSource(line)], ' '),
+				]
+				state.next = index + 1
+				continue
+			}
+		}
+		const listItem = extractListItem(rawLine)
+		const isHyphenPipeRow =
+			!hasDelimiter &&
+			rawLine.includes('|') &&
+			rawLine.trimStart().startsWith('- ') &&
+			splitRow(line ?? { text: '', segments: [] }).length === columns
 		if (
 			isBlankLine(rawLine) ||
 			!rawLine.includes('|') ||
@@ -5526,11 +5592,11 @@ export function collectLayoutPipeTable(
 			extractFence(rawLine) !== undefined ||
 			isThematicBreak(rawLine) ||
 			isQuote(rawLine) ||
-			(extractListItem(rawLine) !== undefined && (extractListItem(rawLine)?.indent ?? 0) < 4)
+			(listItem !== undefined && listItem.indent < 4 && !isHyphenPipeRow)
 		) {
 			break
 		}
-		const cells = splitRow(lines[index] ?? { text: '', segments: [] })
+		const cells = splitRow(line ?? { text: '', segments: [] })
 		if (
 			!hasDelimiter &&
 			(cells.length !== columns || cells.some((c) => c.text.trim().length > 120))
