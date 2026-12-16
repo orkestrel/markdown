@@ -23,6 +23,7 @@ import {
 import {
 	flattenLayoutText,
 	parseBlocks,
+	parseCSVLayout,
 	parseFence,
 	parseLayout,
 	parseLayoutProvenance,
@@ -1453,8 +1454,8 @@ describe('parseLayout and parseLayoutProvenance', () => {
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {
 		const md = '| Name | Type |\n| --- | --- |\n| `parse` | `(x: string \\| number) => void` |\n'
-		const [doc, spans] = parseMarkdownProvenance(md)
-		const table = doc.children[0]
+		const [document, spans] = parseMarkdownProvenance(md)
+		const table = document.children[0]
 		if (table?.element !== 'table') throw new Error('expected table block')
 		const typeCell = table.rows[0]?.[1]
 		const inline = typeCell?.[0]
@@ -1463,5 +1464,100 @@ describe('parseLayout and parseLayoutProvenance', () => {
 		const span = spans.get(inline)
 		if (span === undefined) throw new Error('expected inline span')
 		expect(md.slice(span.start, span.end)).toBe('`(x: string \\| number) => void`')
+	})
+
+	it('parses comma, tab, and semicolon layouts with BOM offsets, quarantine counts, and validation', () => {
+		const bomInput = '\ufeffmetric,value\r\nalpha,10\r\nbad,1,extra\r\n"beta\ntwo",20\r\n'
+		const parsed = parseCSVLayout(bomInput)
+		if (parsed === undefined) throw new Error('expected parsed CSV layout')
+		expect(parsed.table.format).toBe('comma')
+		expect(parsed.table.header.map((c) => c.text)).toEqual(['metric', 'value'])
+		expect(parsed.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['alpha', '10'],
+			['beta\ntwo', '20'],
+		])
+		expect(parsed.quarantined).toBe(1)
+		expect(parsed.faults).toBe(0)
+		expect(parsed.spans.get(parsed.table)).toEqual({ start: 0, end: bomInput.length })
+		const alphaCell = parsed.table.rows[0]?.[0]
+		if (alphaCell === undefined) throw new Error('expected alpha cell')
+		expect(bomInput.slice(alphaCell.segments[0]?.start ?? 0, alphaCell.segments[0]?.end ?? 0)).toBe(
+			'alpha',
+		)
+
+		const tsvParsed = parseCSVLayout('code\tcount\nA\t5\n', { delimiter: '\t' })
+		expect(tsvParsed?.table.format).toBe('tab')
+		expect(tsvParsed?.table.rows.map((r) => r.map((c) => c.text))).toEqual([['A', '5']])
+
+		const semiParsed = parseCSVLayout('code;count\nB;9\n', { delimiter: ';' })
+		expect(semiParsed?.table.format).toBe('semicolon')
+		expect(semiParsed?.table.rows.map((r) => r.map((c) => c.text))).toEqual([['B', '9']])
+
+		const manyFaultRows = [
+			'key,val',
+			...Array.from({ length: 120 }, () => 'left"mid,1'),
+			'clean,2',
+		].join('\n')
+		const faulty = parseCSVLayout(manyFaultRows)
+		expect(faulty?.faults).toBe(120)
+		expect(faulty?.quarantined).toBe(120)
+		expect(faulty?.table.rows.map((r) => r.map((c) => c.text))).toEqual([['clean', '2']])
+
+		expect(parseCSVLayout('   \n  ')).toBeUndefined()
+		expect(parseCSVLayout('"unterminated')).toBeUndefined()
+		expect(() => parseCSVLayout('a,b\n1,2', { quote: '' })).toThrow('quote')
+	})
+
+	it('resolves reference links, autolinks, HTML entities, and layoutSafe definitions cleanly', () => {
+		const md = [
+			'See [guide][g], [docs][], [ref], [][g], ![logo][img], ![][img], <https://x.dev>, <a@b.dev>, and A &amp; B &#35;1 &#x2A;.',
+			'',
+			'| Link | Value |',
+			'| ---- | ----- |',
+			'| [post] | 10  |',
+			'[post]: https://x.dev/post',
+			'',
+			'[g]: https://x.dev/guide',
+			'[docs]: https://x.dev/docs',
+			'[ref]: https://x.dev/ref',
+			'[img]: https://x.dev/logo.png',
+		].join('\n')
+		const [document, spans] = parseMarkdownProvenance(md)
+		const para = assertParagraphNode(document.children[0])
+		const links = para.children.filter((node) => node.element === 'link')
+		expect(links.map((node) => node.href)).toEqual([
+			'https://x.dev/guide',
+			'https://x.dev/docs',
+			'https://x.dev/ref',
+			'https://x.dev/guide',
+			'https://x.dev',
+			'mailto:a@b.dev',
+		])
+		const images = para.children.filter((node) => node.element === 'image')
+		expect(images.map((node) => node.src)).toEqual([
+			'https://x.dev/logo.png',
+			'https://x.dev/logo.png',
+		])
+		expect(images.map((node) => inlineText(node.children))).toEqual(['logo', ''])
+		const autoLink = links[4]
+		if (autoLink === undefined) throw new Error('expected URI autolink')
+		const autoChild = autoLink.children[0]
+		if (autoChild === undefined) throw new Error('expected autolink child text node')
+		const autoSpan = spans.get(autoChild)
+		if (autoSpan === undefined) throw new Error('expected autolink child span')
+		expect(md.slice(autoSpan.start, autoSpan.end)).toBe('https://x.dev')
+		expect(inlineText(para.children)).toContain('A & B #1 *')
+
+		const table = assertTableNode(document.children[1])
+		const tableCellLink = table.rows[0]?.[0]?.[0]
+		if (tableCellLink?.element !== 'link') throw new Error('expected link in table cell')
+		expect(tableCellLink.href).toBe('https://x.dev/post')
+
+		const [layoutDoc] = parseLayoutProvenance(
+			'[g]: https://x.dev/guide\n\n[Amount]: 42\n\nLabel: 99\n',
+		)
+		expect(layoutDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'pair'])
+		expect(flattenLayoutText(layoutDoc)).not.toContain('https://x.dev')
+		expect(flattenLayoutText(layoutDoc)).toContain('[Amount]: 42')
 	})
 })

@@ -1,5 +1,7 @@
 import type {
 	BlockNode,
+	CSVLayoutOptions,
+	CSVLayoutResult,
 	FenceBlock,
 	InlineNode,
 	LayoutCode,
@@ -11,6 +13,7 @@ import type {
 	LayoutQuote,
 	LayoutRule,
 	LayoutSection,
+	LayoutTable,
 	LayoutTreeNode,
 	MarkdownDocument,
 	MarkdownNode,
@@ -18,6 +21,8 @@ import type {
 	MarkdownSource,
 	MarkdownSpan,
 } from './types.js'
+import { pickDefined } from '@orkestrel/contract'
+import { CSVError, resolveParseOptions } from '@orkestrel/csv'
 import {
 	coalesceText,
 	collectLayoutCard,
@@ -26,6 +31,7 @@ import {
 	collectLayoutPipeTable,
 	collectLayoutStacked,
 	collectLayoutWhitespaceTable,
+	collectLinkDefinitions,
 	collectList,
 	collectTable,
 	extractFence,
@@ -45,6 +51,7 @@ import {
 	listChildren,
 	normalizeParagraphLine,
 	projectMarkdownSpan,
+	scanDelimitedRecord,
 	scanInline,
 	scanInlineSource,
 	sliceSource,
@@ -64,6 +71,7 @@ import { MarkdownLineIterator } from './MarkdownLineIterator.js'
  * @param depth - The current recursion depth (blockquotes/lists increment it).
  * @param spans - The optional operation-owned node span recorder.
  * @param end - The original-source end of this line run, including a removed terminator.
+ * @param definitions - Optional link reference definitions propagated across blocks.
  * @returns The parsed block nodes.
  *
  * @example
@@ -76,6 +84,7 @@ export function parseBlocks(
 	depth: number,
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 	end?: number,
+	definitions?: ReadonlyMap<string, string>,
 ): readonly BlockNode[] {
 	const text = lines.map((line) => line.text)
 	if (depth >= MARKDOWN_MAX_DEPTH) {
@@ -92,10 +101,20 @@ export function parseBlocks(
 		}
 		return [paragraph]
 	}
+	const { links: localLinks, consumed } = collectLinkDefinitions(lines, false)
+	const activeDefinitions: ReadonlyMap<string, string> =
+		definitions === undefined
+			? localLinks
+			: localLinks.size === 0
+				? definitions
+				: new Map([...definitions, ...localLinks])
 	const blocks: BlockNode[] = []
 	const indices = new MarkdownLineIterator(lines.keys())
 	indices.reduce((index, step) => {
 		if (step < index) return index
+		if (consumed.has(index)) {
+			return index + 1
+		}
 		const line = text[index] ?? ''
 		if (isBlankLine(line)) {
 			return index + 1
@@ -149,7 +168,10 @@ export function parseBlocks(
 			const node: BlockNode = {
 				element: 'heading',
 				level: heading.level,
-				children: coalesceText(scanInlineSource(content, 0, content.text.length, spans), spans),
+				children: coalesceText(
+					scanInlineSource(content, 0, content.text.length, spans, 0, undefined, activeDefinitions),
+					spans,
+				),
 			}
 			if (spans !== undefined) {
 				const span =
@@ -187,6 +209,7 @@ export function parseBlocks(
 					depth + 1,
 					spans,
 					next === lines.length && end !== undefined ? end : span?.end,
+					activeDefinitions,
 				),
 			}
 			if (spans !== undefined && span !== undefined) spans.set(node, span)
@@ -194,13 +217,13 @@ export function parseBlocks(
 			return next
 		}
 		if (isTableStart(line, text[index + 1])) {
-			const table = collectTable(lines, index, spans)
+			const table = collectTable(lines, index, spans, activeDefinitions)
 			blocks.push(table.node)
 			return table.next
 		}
 		const listItem = extractListItem(line)
 		if (listItem !== undefined && listItem.indent < 4) {
-			const list = collectList(lines, index, depth, spans, end)
+			const list = collectList(lines, index, depth, spans, end, activeDefinitions)
 			blocks.push(list.node)
 			return list.next
 		}
@@ -208,6 +231,7 @@ export function parseBlocks(
 		const paragraph: Array<readonly [number, MarkdownSource | undefined]> = [[index, lines[index]]]
 		while (
 			indices.value !== undefined &&
+			!consumed.has(indices.value) &&
 			!isBlankLine(text[indices.value] ?? '') &&
 			extractSetextLevel(text[indices.value] ?? '') === undefined &&
 			!startsBlock(text, indices.value)
@@ -231,7 +255,10 @@ export function parseBlocks(
 			const node: BlockNode = {
 				element: 'heading',
 				level: setextLevel,
-				children: coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans),
+				children: coalesceText(
+					scanInlineSource(source, 0, source.text.length, spans, 0, undefined, activeDefinitions),
+					spans,
+				),
 			}
 			if (spans !== undefined) {
 				const region = joinSources(lines.slice(start, next), '\n')
@@ -251,7 +278,10 @@ export function parseBlocks(
 		)
 		const node: BlockNode = {
 			element: 'paragraph',
-			children: coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans),
+			children: coalesceText(
+				scanInlineSource(source, 0, source.text.length, spans, 0, undefined, activeDefinitions),
+				spans,
+			),
 		}
 		if (spans !== undefined) {
 			const region = joinSources(lines.slice(start, next), '\n')
@@ -400,6 +430,7 @@ export function parseLayoutBlocks(
 		}
 		return [degraded]
 	}
+	const consumed = depth === 0 ? collectLinkDefinitions(lines, true).consumed : new Set<number>()
 	const rootChildren: LayoutNode[] = []
 	const sectionStack: Array<{
 		readonly level: number
@@ -412,7 +443,7 @@ export function parseLayoutBlocks(
 	const cursor = { index: 0 }
 	while (cursor.index < lines.length) {
 		const line = lines[cursor.index]
-		if (line === undefined || isBlankLine(line.text)) {
+		if (line === undefined || isBlankLine(line.text) || consumed.has(cursor.index)) {
 			cursor.index += 1
 			continue
 		}
@@ -655,6 +686,7 @@ export function parseLayoutBlocks(
 		const paraLines: MarkdownSource[] = [line]
 		cursor.index += 1
 		while (cursor.index < lines.length) {
+			if (consumed.has(cursor.index)) break
 			const candidate = lines[cursor.index]
 			if (candidate === undefined || isBlankLine(candidate.text)) break
 			const prevTrimmed = (paraLines[paraLines.length - 1]?.text ?? '').trim()
@@ -766,4 +798,118 @@ export function parseLayoutProvenance(text: string, options?: LayoutOptions): La
 	}
 	spans.set(document, { start: 0, end: text.length })
 	return [document, spans]
+}
+
+/**
+ * Parses a delimited input string (CSV, TSV, or semicolon) into a {@link LayoutTable} with
+ * exact UTF-16 `MarkdownSource` provenance, quarantining ragged rows rather than padding.
+ *
+ * @param input - The full delimited input text (BOM optional)
+ * @param options - Optional delimited parsing configuration
+ * @returns The parsed table, provenance map, and quarantine counts, or `undefined` when no table header exists
+ * @throws {CSVError} Thrown when `options` fail validation in `@orkestrel/csv`'s `resolveParseOptions`
+ *
+ * @remarks
+ * Supported `options`:
+ * - `delimiter`: Single-character field delimiter (`','`, `'\t'`, or `';'`). Default: `','`.
+ * - `quote`: Field-quoting character. Default: `'"'`.
+ * - `escape`: Quote escape convention (`'double'` or `'backslash'`). Default: `'double'`.
+ * - `trim`: If `true`, trims unquoted leading and trailing spaces and tabs per cell; if `false`, preserves them verbatim. Default: `true`.
+ *
+ * @example
+ * ```ts
+ * const parsed = parseCSVLayout('metric,value\nload,10')
+ * parsed?.table.rows.length // 1
+ * ```
+ */
+export function parseCSVLayout(
+	input: string,
+	options?: CSVLayoutOptions,
+): CSVLayoutResult | undefined {
+	if (
+		options?.delimiter !== undefined &&
+		options.delimiter !== ',' &&
+		options.delimiter !== '\t' &&
+		options.delimiter !== ';'
+	) {
+		throw new CSVError('delimiter must be comma, tab, or semicolon', { code: 'INVALID_OPTION' })
+	}
+	const resolved = resolveParseOptions(
+		pickDefined({
+			delimiter: options?.delimiter,
+			quote: options?.quote,
+			escape: options?.escape,
+			trim: options?.trim ?? true,
+		}),
+	)
+	const resolvedOptions: CSVLayoutOptions = {
+		delimiter: resolved.delimiter === '\t' ? '\t' : resolved.delimiter === ';' ? ';' : ',',
+		quote: resolved.quote,
+		escape: resolved.escape,
+		trim: resolved.trim,
+	}
+	const startOffset = input.charCodeAt(0) === 0xfeff ? 1 : 0
+	const source: MarkdownSource = {
+		text: startOffset > 0 ? input.slice(startOffset) : input,
+		segments: [{ offset: 0, start: startOffset, end: input.length }],
+	}
+	if (source.text.length === 0) return undefined
+	const state: {
+		offset: number
+		header: readonly MarkdownSource[] | undefined
+		rows: Array<readonly MarkdownSource[]>
+		quarantined: number
+		faults: number
+	} = {
+		offset: 0,
+		header: undefined,
+		rows: [],
+		quarantined: 0,
+		faults: 0,
+	}
+	while (state.offset < source.text.length) {
+		const scanned = scanDelimitedRecord(source, state.offset, resolvedOptions)
+		if (scanned === undefined || scanned.nextOffset <= state.offset) break
+		state.offset = scanned.nextOffset
+		if (scanned.blank && scanned.errors === 0) continue
+		if (state.header === undefined) {
+			if (scanned.errors > 0 || scanned.cells.length < 1) {
+				state.faults += scanned.errors
+				return undefined
+			}
+			state.header = scanned.cells
+			continue
+		}
+		if (scanned.errors > 0) {
+			state.faults += scanned.errors
+			state.quarantined += 1
+			continue
+		}
+		if (scanned.cells.length !== state.header.length) {
+			state.quarantined += 1
+			continue
+		}
+		state.rows.push(scanned.cells)
+	}
+	if (state.header === undefined) return undefined
+	const format: 'comma' | 'tab' | 'semicolon' =
+		resolvedOptions.delimiter === '\t'
+			? 'tab'
+			: resolvedOptions.delimiter === ';'
+				? 'semicolon'
+				: 'comma'
+	const table: LayoutTable = {
+		structure: 'table',
+		format,
+		header: state.header,
+		rows: state.rows,
+		align: Array.from({ length: state.header.length }, () => null),
+	}
+	const spans = new Map<LayoutTreeNode, MarkdownSpan>([[table, { start: 0, end: input.length }]])
+	return {
+		table,
+		spans,
+		quarantined: state.quarantined,
+		faults: state.faults,
+	}
 }

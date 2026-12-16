@@ -43,6 +43,7 @@ import {
 	trimLeading,
 	trimTrailing,
 	collectList,
+	collectLinkDefinitions,
 	collectLayoutCard,
 	collectLayoutCommaTable,
 	collectLayoutOutline,
@@ -96,6 +97,7 @@ import {
 	renderMarkdown,
 	rewriteMarkdownDocument,
 	scanCode,
+	scanDelimitedRecord,
 	scanEmphasis,
 	scanInline,
 	scanInlineSource,
@@ -3959,6 +3961,135 @@ describe('layout helpers', () => {
 			['Metric A', '50 kg'],
 			['Metric B', '75 kg'],
 			['Status flag', 'yes'],
+		])
+	})
+
+	it('collects link reference definitions outside fences and paragraphs with layout-safe filtering', () => {
+		const collected = collectLinkDefinitions(
+			splitLines(
+				[
+					'[ref]: https://example.dev/guide "Guide"',
+					'```md',
+					'[fenced]: https://ignored.example',
+					'```',
+					'Paragraph line',
+					'[after]: https://not-consumed.example',
+					'',
+					'[Label]: 42',
+				].join('\n'),
+			),
+			false,
+		)
+		expect(collected.links.get('ref')).toBe('https://example.dev/guide')
+		expect(collected.links.has('fenced')).toBe(false)
+		expect(collected.links.has('after')).toBe(false)
+		expect(collected.links.get('label')).toBe('42')
+
+		const layoutSafe = collectLinkDefinitions(
+			splitLines('[url]: https://example.dev/spec\n[Amount]: 42\n'),
+			true,
+		)
+		expect(layoutSafe.links.get('url')).toBe('https://example.dev/spec')
+		expect(layoutSafe.links.has('amount')).toBe(false)
+		expect(layoutSafe.consumed.has(0)).toBe(true)
+		expect(layoutSafe.consumed.has(1)).toBe(false)
+	})
+
+	it('scans delimited records with exact UTF-16 provenance across escape modes', () => {
+		const raw = 'alpha,"beta""two","gamma\\\\three"\n10,20,30\n'
+		const source = { text: raw, segments: [{ offset: 0, start: 0, end: raw.length }] }
+		const first = scanDelimitedRecord(source, 0)
+		expect(first?.cells.map((c) => c.text)).toEqual(['alpha', 'beta"two', 'gamma\\\\three'])
+		expect(first?.errors).toBe(0)
+		const cell0 = first?.cells[0]
+		const cell1 = first?.cells[1]
+		if (cell0 === undefined || cell1 === undefined) throw new Error('expected first csv cells')
+		expect(projectMarkdownSpan(cell0, 0, cell0.text.length)).toEqual({ start: 0, end: 5 })
+		expect(projectMarkdownSpan(cell1, 0, cell1.text.length)).toEqual({ start: 7, end: 16 })
+
+		const bsRaw = '"left \\"mid\\"","tail"\n'
+		const bsSource = { text: bsRaw, segments: [{ offset: 0, start: 0, end: bsRaw.length }] }
+		const bsRec = scanDelimitedRecord(bsSource, 0, { escape: 'backslash' })
+		expect(bsRec?.cells.map((c) => c.text)).toEqual(['left "mid"', 'tail'])
+		expect(bsRec?.errors).toBe(0)
+		const bsCell0 = bsRec?.cells[0]
+		if (bsCell0 === undefined) throw new Error('expected backslash csv cell')
+		expect(projectMarkdownSpan(bsCell0, 0, bsCell0.text.length)).toEqual({ start: 1, end: 13 })
+	})
+
+	it('extracts delimited TSV and long CSV blocks while refusing unquoted semicolons', () => {
+		const quotedTsv = [
+			'"Region, North"\t"Quantity"\t"Rate"',
+			'"Sector A"\t"120"\t"4.5"',
+			'"Sector B"\t"140"\t"5.0"',
+		].join('\n')
+		const tsvResult = collectLayoutCommaTable(splitLines(quotedTsv), 0)
+		expect(tsvResult?.table.format).toBe('tab')
+		expect(tsvResult?.table.header.map((c) => c.text)).toEqual([
+			'Region, North',
+			'Quantity',
+			'Rate',
+		])
+		expect(tsvResult?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['Sector A', '120', '4.5'],
+			['Sector B', '140', '5.0'],
+		])
+
+		const ambiguousTsv = ['Sector, A\t10\t20', 'Sector, B\t30\t40', 'Sector, C\t50\t60'].join('\n')
+		const tsvFirstResult = collectLayoutCommaTable(splitLines(ambiguousTsv), 0)
+		expect(tsvFirstResult?.table.format).toBe('tab')
+		expect(tsvFirstResult?.table.header.map((c) => c.text)).toEqual(['Sector, A', '10', '20'])
+
+		const semiText = ['label,value;note', 'a,10;20', 'b,30;40'].join('\n')
+		expect(collectLayoutCommaTable(splitLines(semiText), 0)).toBeUndefined()
+
+		const longRows = ['Metric,Count', ...Array.from({ length: 270 }, (_, i) => `row_${i},${i + 1}`)]
+		const longResult = collectLayoutCommaTable(splitLines(longRows.join('\n')), 0)
+		expect(longResult?.table.format).toBe('comma')
+		expect(longResult?.table.rows.length).toBe(270)
+		expect(longResult?.next).toBe(271)
+	})
+
+	it('projects hidden elements, captions, superscripts, multi-row headers, spans, and currency columns cleanly', () => {
+		const html = [
+			'<div>',
+			'<ix:header><ix:hidden><p>Secret 999</p></ix:hidden></ix:header>',
+			'<span style="display: none !important">Hidden 888</span>',
+			'<p aria-hidden="true">Screen only 777</p>',
+			'<p>Baseline 100<sup>1</sup> <del>old</del></p>',
+			'<table>',
+			'<caption>Summary table</caption>',
+			'<thead>',
+			'<tr><th>Code</th><th colspan="2">Series A</th></tr>',
+			'<tr><th>Name</th><th colspan="2">Value</th></tr>',
+			'</thead>',
+			'<tbody>',
+			'<tr><td colspan="3">Section Banner</td></tr>',
+			'<tr><td rowspan="2">Core Load</td><td>$</td><td>250</td></tr>',
+			'<tr><td>$</td><td>310</td></tr>',
+			'</tbody>',
+			'</table>',
+			'</div>',
+		].join('')
+		const projected = projectHTML(html)
+		const rendered = renderMarkdown(projected)
+		expect(rendered).not.toContain('999')
+		expect(rendered).not.toContain('888')
+		expect(rendered).not.toContain('777')
+		expect(flattenText(projected)).toContain('Baseline 100 [^1] old')
+		const captionNode = projected.children[1]
+		expect(captionNode?.element).toBe('paragraph')
+		expect(captionNode === undefined ? '' : flattenText(captionNode)).toBe('Summary table')
+		const tableBlock = projected.children.find((node) => node.element === 'table')
+		if (tableBlock === undefined) throw new Error('expected table node')
+		expect(tableBlock.header.map((cells) => inlineText(cells))).toEqual([
+			'Code Name',
+			'Series A Value',
+		])
+		expect(tableBlock.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['Section Banner', ''],
+			['Core Load', '$250'],
+			['Core Load', '$310'],
 		])
 	})
 })

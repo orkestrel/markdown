@@ -547,7 +547,7 @@ export const isLayoutOutline: Guard<LayoutOutline> = recordOf({
  */
 export const isLayoutTable: Guard<LayoutTable> = recordOf({
 	structure: literalOf('table'),
-	format: literalOf('pipe', 'whitespace', 'comma'),
+	format: literalOf('pipe', 'whitespace', 'comma', 'tab', 'semicolon'),
 	header: arrayOf(isMarkdownSource),
 	rows: arrayOf(arrayOf(isMarkdownSource)),
 	align: arrayOf(nullableOf(literalOf('left', 'right', 'center'))),

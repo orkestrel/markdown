@@ -1,3 +1,5 @@
+import type { EscapeStyle } from '@orkestrel/csv'
+
 //  Markdown AST
 //
 // A {@link MarkdownInterface} parses a markdown document into a typed AST — a
@@ -753,10 +755,10 @@ export interface OutlineMarker {
 }
 
 /**
- * Names how a `LayoutTable` was delimited in source text (`pipe`, `whitespace`-aligned, or
- * `comma`-separated columns).
+ * Names how a `LayoutTable` was delimited in source text (`pipe`, `whitespace`-aligned,
+ * `comma`, `tab`, or `semicolon`-separated columns).
  */
-export type LayoutTableFormat = 'pipe' | 'whitespace' | 'comma'
+export type LayoutTableFormat = 'pipe' | 'whitespace' | 'comma' | 'tab' | 'semicolon'
 
 /**
  * Names whether a `LayoutPair` placed its label before its separator (`forward`) or its value
@@ -816,12 +818,12 @@ export interface LayoutOutline {
 }
 
 /**
- * Represents a pipe-delimited, space-aligned, or comma-separated multi-column table in a
- * plain-text or PDF layout.
+ * Represents a delimited (`pipe`, `comma`, `tab`, `semicolon`) or `whitespace`-aligned
+ * multi-column table in a plain-text or PDF layout.
  */
 export interface LayoutTable {
 	readonly structure: 'table'
-	/** Holds whether columns came from `pipe` markers, aligned `whitespace` gutters, or `comma` separators. */
+	/** Holds how columns were delimited (`pipe`, `whitespace`, `comma`, `tab`, or `semicolon`). */
 	readonly format: LayoutTableFormat
 	/** Holds each column's unwrapped header cell source. */
 	readonly header: readonly MarkdownSource[]
@@ -953,3 +955,63 @@ export type LayoutParseResult = readonly [
 	document: LayoutDocument,
 	spans: ReadonlyMap<LayoutTreeNode, MarkdownSpan>,
 ]
+
+/**
+ * Configures {@link parseCSVLayout} — delimited input delimiter, quoting, escaping, and trimming.
+ *
+ * @remarks
+ * - `delimiter`: Single-character field delimiter (`','`, `'\t'`, or `';'`). Default: `','`.
+ * - `quote`: Field-quoting character. Default: `'"'`.
+ * - `escape`: Quote escape convention (`'double'` or `'backslash'`). Default: `'double'`.
+ * - `trim`: If `true`, trims unquoted leading and trailing spaces and tabs per cell; if `false`, preserves them verbatim. Default: `true`.
+ *
+ * @example
+ * ```ts
+ * import type { CSVLayoutOptions } from '@orkestrel/markdown'
+ *
+ * const options: CSVLayoutOptions = { delimiter: '\t', trim: true }
+ * ```
+ */
+export interface CSVLayoutOptions {
+	/** Sets the single-character field delimiter. Default: `','`. */
+	readonly delimiter?: ',' | '\t' | ';'
+	/** Sets the field-quoting character. Default: `'"'`. */
+	readonly quote?: string
+	/** Sets how embedded quotes are escaped inside quoted fields. Default: `'double'`. */
+	readonly escape?: EscapeStyle
+	/** If `true`, trims unquoted leading and trailing spaces and tabs; if `false`, preserves them verbatim. Default: `true`. */
+	readonly trim?: boolean
+}
+
+/**
+ * Pairs a parsed delimited {@link LayoutTable} with its UTF-16 provenance map and row-level
+ * quarantine counts.
+ *
+ * @example
+ * ```ts
+ * import type { CSVLayoutResult } from '@orkestrel/markdown'
+ *
+ * const result: CSVLayoutResult = {
+ *   table: {
+ *     structure: 'table',
+ *     format: 'comma',
+ *     header: [{ text: 'a', segments: [] }],
+ *     rows: [],
+ *     align: [null],
+ *   },
+ *   spans: new Map(),
+ *   quarantined: 0,
+ *   faults: 0,
+ * }
+ * ```
+ */
+export interface CSVLayoutResult {
+	/** Holds the parsed rectangular header and body rows as a `LayoutTable`. */
+	readonly table: LayoutTable
+	/** Maps the parsed `table` node to its original-input half-open UTF-16 region. */
+	readonly spans: ReadonlyMap<LayoutTreeNode, MarkdownSpan>
+	/** Counts body rows omitted due to tokenizer errors or mismatched field count. */
+	readonly quarantined: number
+	/** Counts total tokenizer faults across the entire input without capping. */
+	readonly faults: number
+}

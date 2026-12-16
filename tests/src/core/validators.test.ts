@@ -117,6 +117,12 @@ describe('layout AST validators', () => {
 		).toBe(true)
 		expect(
 			isLayoutTable({ structure: 'table', format: 'tab', header: [], rows: [], align: [] }),
+		).toBe(true)
+		expect(
+			isLayoutTable({ structure: 'table', format: 'semicolon', header: [], rows: [], align: [] }),
+		).toBe(true)
+		expect(
+			isLayoutTable({ structure: 'table', format: 'tsv', header: [], rows: [], align: [] }),
 		).toBe(false)
 		expect(
 			isLayoutOutline({ structure: 'outline', format: 'bullet', delimiter: '-', entries: [] }),

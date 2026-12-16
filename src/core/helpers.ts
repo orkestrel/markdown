@@ -6,8 +6,10 @@ import type {
 	HTMLNode,
 	TextNode as HTMLTextNode,
 } from '@orkestrel/html'
+import type { ResolvedParseOptions } from '@orkestrel/csv'
 import type {
 	BlockNode,
+	CSVLayoutOptions,
 	CodeSpanMatch,
 	EmphasisBounds,
 	EmphasisScan,
@@ -57,14 +59,26 @@ import {
 	isNonEmptyString,
 	isString,
 	parseInteger,
+	pickDefined,
 } from '@orkestrel/contract'
+import {
+	advancePosition,
+	matchesBlankCSVRecord,
+	resolveParseOptions,
+	scanBreak,
+	scanField,
+} from '@orkestrel/csv'
 import {
 	SAFE_URL_SCHEMES,
 	TABLE_ALIGNMENTS,
 	UNSAFE_ELEMENTS,
 	collapseSpace,
+	decodeEntities,
+	extractHTMLTableGrid,
 	findAttribute,
 	foldNode as foldHTMLNode,
+	lowercaseASCII,
+	matchesHiddenElement,
 	renderText,
 	sanitizeURL,
 } from '@orkestrel/html'
@@ -1651,6 +1665,7 @@ export function scanInlineSource(
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 	depth = 0,
 	emphasisBounds?: ReadonlyMap<number, EmphasisBounds>,
+	definitions?: ReadonlyMap<string, string>,
 ): readonly InlineNode[] {
 	if (depth >= MARKDOWN_MAX_DEPTH) {
 		if (from >= to) return []
@@ -1685,8 +1700,33 @@ export function scanInlineSource(
 			state.literalStart = state.index
 			continue
 		}
-		if (code === 32 || code === 96 || code === 33 || code === 91 || code === 42 || code === 95) {
-			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, bounds)
+		if (code === 38) {
+			const match = /^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.exec(
+				text.slice(state.index, Math.min(to, state.index + 36)),
+			)
+			if (match !== null && state.index + match[0].length <= to) {
+				const decoded = decodeEntities(match[0])
+				if (decoded !== match[0]) {
+					if (state.literalStart < state.index) {
+						parts.push(text.slice(state.literalStart, state.index))
+					}
+					parts.push(decoded)
+					state.index += match[0].length
+					state.literalStart = state.index
+					continue
+				}
+			}
+		}
+		if (
+			code === 32 ||
+			code === 96 ||
+			code === 33 ||
+			code === 60 ||
+			code === 91 ||
+			code === 42 ||
+			code === 95
+		) {
+			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, bounds, definitions)
 			if (scanned !== undefined) {
 				if (state.literalStart < state.index) {
 					if (parts.length === 0) {
@@ -1734,12 +1774,123 @@ export function scanInlineSource(
 }
 
 /**
+ * Collects CommonMark link reference definitions (`[label]: destination "title"`) at block
+ * boundaries (ignoring indented lines, fenced blocks, and paragraph continuations) and returns the
+ * normalized destination lookup map alongside consumed line indices.
+ *
+ * @param lines - Document line sources
+ * @param layoutSafe - If `true`, admits only explicit URL, mailto, hash, or path destinations so plain numeric `[Label]: 42` pairs stay layout key-value pairs; if `false`, follows full CommonMark destination syntax. Default: `false`.
+ * @returns Normalized link destinations and consumed definition line indices
+ *
+ * @example
+ * ```ts
+ * collectLinkDefinitions(splitLines('[g]: https://x.dev\n\n[g]')).links.get('g') // 'https://x.dev'
+ * ```
+ */
+export function collectLinkDefinitions(
+	lines: readonly MarkdownSource[],
+	layoutSafe = false,
+): {
+	readonly links: ReadonlyMap<string, string>
+	readonly consumed: ReadonlySet<number>
+} {
+	const links = new Map<string, string>()
+	const consumed = new Set<number>()
+	const scanState = { index: 0, fenceMarker: '', inParagraph: false, inTable: false }
+	while (scanState.index < lines.length) {
+		const raw = lines[scanState.index]?.text ?? ''
+		if (scanState.fenceMarker !== '') {
+			if (isFenceClose(raw, scanState.fenceMarker)) scanState.fenceMarker = ''
+			scanState.index += 1
+			continue
+		}
+		const fence = extractFence(raw)
+		if (fence !== undefined) {
+			scanState.fenceMarker = fence.marker
+			scanState.inParagraph = false
+			scanState.inTable = false
+			scanState.index += 1
+			continue
+		}
+		if (isBlankLine(raw)) {
+			scanState.inParagraph = false
+			scanState.inTable = false
+			scanState.index += 1
+			continue
+		}
+		if (
+			scanState.inTable &&
+			(!raw.includes('|') ||
+				extractHeading(raw) !== undefined ||
+				isThematicBreak(raw) ||
+				isQuote(raw))
+		) {
+			scanState.inTable = false
+		}
+		if (
+			!scanState.inParagraph &&
+			!scanState.inTable &&
+			countIndent(raw) < 4 &&
+			extractHeading(raw) === undefined &&
+			!isThematicBreak(raw) &&
+			!isQuote(raw)
+		) {
+			const defMatch =
+				/^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(?:<([^\n<>\\]*(?:\\.[^\n<>\\]*)*)>|([^\s]+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/u.exec(
+					raw,
+				)
+			if (defMatch !== null) {
+				const rawLabel = defMatch[1] ?? ''
+				const label = rawLabel.trim().replace(/\s+/g, ' ').toLowerCase()
+				const rawDest = defMatch[2] ?? defMatch[3] ?? ''
+				const ctrlCheck = { clean: true }
+				if (defMatch[3] !== undefined) {
+					for (let dIdx = 0; dIdx < rawDest.length; dIdx += 1) {
+						const dCode = rawDest.charCodeAt(dIdx)
+						if (dCode <= 31 || dCode === 127) {
+							ctrlCheck.clean = false
+							break
+						}
+					}
+				}
+				const looksLikeUrl =
+					defMatch[2] !== undefined || /^(?:[A-Za-z][A-Za-z0-9+.-]*:|#|\/|\.\.?\/)/i.test(rawDest)
+				if (
+					ctrlCheck.clean &&
+					label.length > 0 &&
+					label.length <= 999 &&
+					(!layoutSafe || looksLikeUrl)
+				) {
+					if (!links.has(label)) links.set(label, decodeEntities(unescapeText(rawDest)))
+					consumed.add(scanState.index)
+					scanState.index += 1
+					continue
+				}
+			}
+		}
+		if (isTableStart(raw, lines[scanState.index + 1]?.text)) {
+			scanState.inTable = true
+			scanState.inParagraph = false
+		} else if (!scanState.inTable) {
+			scanState.inParagraph =
+				extractHeading(raw) === undefined &&
+				!isThematicBreak(raw) &&
+				!isQuote(raw) &&
+				extractSetextLevel(raw) === undefined
+		}
+		scanState.index += 1
+	}
+	return { links, consumed }
+}
+
+/**
  * Collects a GFM table starting at a header row, parsing the header, the
  * alignment row, and every contiguous body row that follows.
  *
  * @param lines - The markdown lines to scan.
  * @param start - The index of the header row.
  * @param spans - The optional operation-owned node span recorder.
+ * @param definitions - Optional link reference definitions for inline resolution.
  * @returns The parsed table node and the index of the first line after it.
  *
  * @example
@@ -1751,12 +1902,16 @@ export function collectTable(
 	lines: readonly MarkdownSource[],
 	start: number,
 	spans?: Map<MarkdownNode, MarkdownSpan>,
+	definitions?: ReadonlyMap<string, string>,
 ): TableCollection {
 	const headerCells = splitTableSources(lines[start] ?? { text: '', segments: [] })
 	const columns = headerCells.length
 	const header = headerCells.map((cell) => {
 		const source = trimSource(cell)
-		return coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans)
+		return coalesceText(
+			scanInlineSource(source, 0, source.text.length, spans, 0, undefined, definitions),
+			spans,
+		)
 	})
 	const align = delimiterToAlignments(lines[start + 1]?.text ?? '')
 	const padded = Array.from({ length: columns }, (_, column) => align[column] ?? null)
@@ -1778,7 +1933,10 @@ export function collectTable(
 		const cells = splitTableSources(lines[index] ?? { text: '', segments: [] })
 		const row = Array.from({ length: columns }, (_, column) => {
 			const source = trimSource(cells[column] ?? { text: '', segments: [] })
-			return coalesceText(scanInlineSource(source, 0, source.text.length, spans), spans)
+			return coalesceText(
+				scanInlineSource(source, 0, source.text.length, spans, 0, undefined, definitions),
+				spans,
+			)
 		})
 		rows.push(row)
 		state.next = index + 1
@@ -1802,6 +1960,7 @@ export function collectTable(
  * @param depth - The current recursion depth (each item recurses at `depth + 1`).
  * @param spans - The optional operation-owned node span recorder.
  * @param end - The original-source end of this line run, including a removed terminator.
+ * @param definitions - Optional link reference definitions propagated into nested items.
  * @returns The parsed list node and the index of the first line after it.
  *
  * @example
@@ -1815,6 +1974,7 @@ export function collectList(
 	depth: number,
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 	end?: number,
+	definitions?: ReadonlyMap<string, string>,
 ): ListCollection {
 	const firstText = lines[start]?.text ?? ''
 	const first = extractListItem(firstText)
@@ -1989,7 +2149,7 @@ export function collectList(
 		const itemEnd = next === lines.length && end !== undefined ? end : segment?.end
 		const item: ListItemNode = {
 			element: 'entry',
-			children: parseBlocks(itemLines, depth + 1, spans, itemEnd),
+			children: parseBlocks(itemLines, depth + 1, spans, itemEnd, definitions),
 		}
 		if (spans !== undefined) {
 			const source = joinSources(lines.slice(itemStart, next), '\n')
@@ -2967,14 +3127,7 @@ export function projectHTMLNode(
 ): MarkdownProjection {
 	if (node.category === 'document') return mergeProjections(children)
 	if (UNSAFE_ELEMENTS.includes(node.name)) return createProjection()
-	if (
-		node.name === 'ix:header' ||
-		node.name === 'ix:hidden' ||
-		findAttribute(node, 'hidden') !== undefined ||
-		/(?:^|;)\s*display\s*:\s*none\b/i.test(findAttribute(node, 'style') ?? '')
-	) {
-		return createProjection()
-	}
+	if (matchesHiddenElement(node)) return createProjection()
 	const merged = mergeProjections(children)
 	const level = /^h([1-6])$/.exec(node.name)
 	if (level !== null) {
@@ -3156,73 +3309,219 @@ export function projectHTMLNode(
 				text: merged.text,
 			})
 		}
+		case 'sup': {
+			const inner = trimInlines(normalizeInlines(projectionToInlines(merged), true))
+			if (!isNonEmptyArray(inner)) return createProjection({ text: merged.text })
+			return createProjection({
+				inlines: coalesceText([
+					{ element: 'text', value: ' [^' },
+					...inner,
+					{ element: 'text', value: ']' },
+				]),
+				text: merged.text,
+			})
+		}
+		case 'caption':
+			return createProjection({
+				blocks: projectionToBlocks(merged),
+				text: merged.text,
+			})
 		case 'table': {
-			const rows: Array<readonly MarkdownCell[]> = []
-			for (const row of merged.rows) if (row !== undefined) rows.push(row)
-			if (isNonEmptyArray(merged.cells)) rows.push(merged.cells)
-			const headings: boolean[] = []
-			const rowed: boolean[] = []
-			const sources: Array<{
-				readonly children: readonly HTMLNode[]
-				readonly index: number
-				readonly direct: boolean
-			}> = [{ children: node.children, index: 0, direct: false }]
-			while (sources.length > 0) {
-				const source = sources.pop()
-				if (source === undefined) continue
-				if (source.index >= source.children.length) continue
-				const child = source.children[source.index]
-				sources.push({
-					...source,
-					index: source.index + 1,
-					direct:
-						child?.category === 'element'
-							? child.name === 'th' || child.name === 'td'
-							: source.direct,
-				})
-				if (child?.category !== 'element') continue
-				if (child.name === 'th' || child.name === 'td') {
-					if (!source.direct) {
-						headings.push(false)
-						rowed.push(false)
+			const captionBlocks: BlockNode[] = []
+			for (const [index, child] of node.children.entries()) {
+				if (child?.category === 'element' && lowercaseASCII(child.name) === 'caption') {
+					const projected = children[index]
+					if (projected !== undefined) {
+						for (const block of projected.blocks) {
+							if (block !== undefined) captionBlocks.push(block)
+						}
 					}
-					continue
 				}
-				if (child.name === 'tr') {
-					const heading = Iterator.from(child.children).some(
-						(cell) => cell?.category === 'element' && cell.name === 'th',
-					)
-					headings.push(heading)
-					rowed.push(true)
-					continue
-				}
-				sources.push({ children: child.children, index: 0, direct: false })
 			}
-			// The header is the first structurally th-bearing row, then the first explicit
-			// row; a table made only of direct cells receives an empty synthetic header.
-			const position =
-				headings.entries().find(([, heading]) => heading)?.[0] ??
-				rowed.entries().find(([, structural]) => structural)?.[0]
-			const headerRow = position === undefined ? undefined : rows[position]
-			const columns = headerRow?.length ?? rows[0]?.length ?? 0
-			if (columns === 0) {
+			const grid = extractHTMLTableGrid(node)
+			if (grid.columns === 0) {
 				return createProjection({
 					blocks: projectionToBlocks(merged),
 					text: merged.text,
 				})
 			}
-			const headerCells = Array.from({ length: columns }, (_, column) => headerRow?.[column])
-			const header = headerCells.map((cell) => cell?.inlines ?? [])
-			const align = headerCells.map((cell) => cell?.align ?? null)
-			const body: Array<ReadonlyArray<readonly InlineNode[]>> = []
-			for (const [index, row] of rows.entries()) {
-				if (row === undefined || index === position) continue
-				const cells: Array<readonly InlineNode[]> = []
-				for (const column of header.keys()) cells.push(row[column]?.inlines ?? [])
-				body.push(cells)
+			const firstDirectCellIdx = node.children.findIndex(
+				(child) =>
+					child?.category === 'element' &&
+					(lowercaseASCII(child.name) === 'td' || lowercaseASCII(child.name) === 'th'),
+			)
+			const firstRowContainerIdx = node.children.findIndex((child) => {
+				if (child?.category !== 'element') return false
+				const n = lowercaseASCII(child.name)
+				return n === 'tr' || n === 'thead' || n === 'tbody' || n === 'tfoot'
+			})
+			const hasDirectBeforeRows =
+				firstDirectCellIdx >= 0 &&
+				firstRowContainerIdx >= 0 &&
+				firstDirectCellIdx < firstRowContainerIdx
+			const hasExplicitRows = isNonEmptyArray(merged.rows)
+			const rawGridRows =
+				hasDirectBeforeRows && grid.rows.length > 1
+					? [grid.rows[grid.rows.length - 1], ...grid.rows.slice(0, -1)]
+					: grid.rows
+			const cellCache = new Map<ElementNode, MarkdownCell>()
+			const handlers: {
+				readonly document: typeof projectHTMLNode
+				readonly element: typeof projectHTMLNode
+				readonly text: typeof projectHTMLLeaf
+				readonly comment: typeof projectHTMLLeaf
+				readonly doctype: typeof projectHTMLLeaf
+			} = {
+				document: projectHTMLNode,
+				element: projectHTMLNode,
+				text: projectHTMLLeaf,
+				comment: projectHTMLLeaf,
+				doctype: projectHTMLLeaf,
 			}
+			for (const gridRow of rawGridRows) {
+				if (gridRow === undefined) continue
+				for (const slot of gridRow) {
+					if (slot === undefined || cellCache.has(slot.node)) continue
+					const cellProj = foldHTMLNode<MarkdownProjection>(slot.node, handlers)
+					cellCache.set(slot.node, cellProj.cells[0] ?? { align: undefined, inlines: [] })
+				}
+			}
+			const firstHeadingIdx = hasExplicitRows
+				? rawGridRows.findIndex((row) => row?.some((slot) => slot?.heading === true) ?? false)
+				: -1
+			const row0AllHeading =
+				firstHeadingIdx === 0 &&
+				(rawGridRows[0]?.every((slot) => slot === undefined || slot.heading) ?? false)
+			const firstBodyAfterHeading = row0AllHeading
+				? rawGridRows.findIndex(
+						(row, idx) =>
+							idx > 0 && (row?.some((slot) => slot !== undefined && !slot.heading) ?? false),
+					)
+				: -1
+			const headerEnd = row0AllHeading
+				? firstBodyAfterHeading <= 0
+					? 0
+					: firstBodyAfterHeading - 1
+				: firstHeadingIdx === -1
+					? hasExplicitRows
+						? 0
+						: -1
+					: firstHeadingIdx
+			const headerIndexSet = new Set<number>()
+			if (row0AllHeading && headerEnd >= 0) {
+				for (let idx = 0; idx <= headerEnd; idx += 1) headerIndexSet.add(idx)
+			} else if (headerEnd >= 0) {
+				headerIndexSet.add(headerEnd)
+			}
+			const headerRowIndices = Array.from(headerIndexSet)
+			const headerColBound = { max: -1 }
+			for (const rIdx of headerRowIndices) {
+				const hRow = rawGridRows[rIdx]
+				if (hRow === undefined) continue
+				for (let col = hRow.length - 1; col >= 0; col -= 1) {
+					if (hRow[col] !== undefined) {
+						headerColBound.max = Math.max(headerColBound.max, col)
+						break
+					}
+				}
+			}
+			const columnCount =
+				headerIndexSet.size > 0 && headerColBound.max >= 0 ? headerColBound.max + 1 : grid.columns
+			const rawHeader: Array<readonly InlineNode[]> = []
+			const rawAlign: Array<TableAlign | null> = []
+			for (let column = 0; column < columnCount; column += 1) {
+				if (headerRowIndices.length === 0) {
+					rawHeader.push([])
+					rawAlign.push(null)
+					continue
+				}
+				if (headerRowIndices.length === 1) {
+					const onlyRow = rawGridRows[headerRowIndices[0] ?? 0]
+					const slot = onlyRow?.[column]
+					const cell = slot === undefined ? undefined : cellCache.get(slot.node)
+					rawHeader.push(cell?.inlines ?? [])
+					rawAlign.push(cell?.align ?? null)
+					continue
+				}
+				const seenHeaderNodes = new Set<ElementNode>()
+				const columnParts: InlineNode[] = []
+				const columnAligns: TableAlign[] = []
+				for (const rIdx of headerRowIndices) {
+					const slot = rawGridRows[rIdx]?.[column]
+					if (slot === undefined || seenHeaderNodes.has(slot.node)) continue
+					seenHeaderNodes.add(slot.node)
+					const cell = cellCache.get(slot.node)
+					if (cell === undefined) continue
+					if (cell.align !== undefined) columnAligns.push(cell.align)
+					if (cell.inlines.length === 0) continue
+					if (columnParts.length > 0) columnParts.push({ element: 'text', value: ' ' })
+					for (const inline of cell.inlines) columnParts.push(inline)
+				}
+				rawHeader.push(trimInlines(normalizeInlines(coalesceText(columnParts), false)))
+				rawAlign.push(columnAligns[0] ?? null)
+			}
+			const rawBody: Array<Array<readonly InlineNode[]>> = []
+			for (const [rIdx, gridRow] of rawGridRows.entries()) {
+				if (gridRow === undefined || headerIndexSet.has(rIdx)) continue
+				const cells: Array<readonly InlineNode[]> = []
+				for (let column = 0; column < columnCount; column += 1) {
+					const slot = gridRow[column]
+					if (slot === undefined) {
+						cells.push([])
+						continue
+					}
+					const cell = cellCache.get(slot.node)
+					if (cell === undefined) {
+						cells.push([])
+						continue
+					}
+					if (slot.origin) {
+						cells.push(cell.inlines)
+						continue
+					}
+					if (column > 0 && gridRow[column - 1]?.node === slot.node) {
+						cells.push([])
+						continue
+					}
+					const text = collapseSpace(cell.inlines.map(flattenText).join(''))
+					cells.push(/\d/.test(text) ? [] : cell.inlines)
+				}
+				rawBody.push(cells)
+			}
+			const absorbedCurrencyColumns = new Set<number>()
+			if (rawBody.length > 0 && rawHeader.length >= 2) {
+				for (let col = 0; col < rawHeader.length - 1; col += 1) {
+					if (absorbedCurrencyColumns.has(col)) continue
+					const leftHeader = collapseSpace((rawHeader[col] ?? []).map(flattenText).join(''))
+					const rightHeader = collapseSpace((rawHeader[col + 1] ?? []).map(flattenText).join(''))
+					if (leftHeader !== '' && leftHeader !== rightHeader) continue
+					const leftTexts = rawBody.map((row) =>
+						collapseSpace((row[col] ?? []).map(flattenText).join('')),
+					)
+					const allCurrencyOrBlank = leftTexts.every((t) => t === '' || /^[$€£¥]$/.test(t))
+					const sawCurrency = leftTexts.some((t) => /^[$€£¥]$/.test(t))
+					const rightHasNumeric = rawBody.some((row) =>
+						/^[\d(+-]/.test(collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))),
+					)
+					if (!sawCurrency || !allCurrencyOrBlank || !rightHasNumeric) continue
+					absorbedCurrencyColumns.add(col)
+					for (const row of rawBody) {
+						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
+						const rightInlines = row[col + 1] ?? []
+						if (leftText !== '' && rightInlines.length > 0) {
+							row[col + 1] = coalesceText([{ element: 'text', value: leftText }, ...rightInlines])
+						}
+					}
+				}
+			}
+			const keptColumns = Array.from({ length: columnCount }, (_, col) => col).filter(
+				(col) => !absorbedCurrencyColumns.has(col),
+			)
+			const header = keptColumns.map((col) => rawHeader[col] ?? [])
+			const align = keptColumns.map((col) => rawAlign[col] ?? null)
+			const body = rawBody.map((row) => keptColumns.map((col) => row[col] ?? []))
 			return createProjection({
-				blocks: [{ element: 'table', header, rows: body, align }],
+				blocks: [...captionBlocks, { element: 'table', header, rows: body, align }],
 				text: merged.text,
 			})
 		}
@@ -3990,6 +4289,7 @@ export function scanMarkdownInline(
 	spans: Map<MarkdownNode, MarkdownSpan> | undefined,
 	depth: number,
 	emphasisBounds?: ReadonlyMap<number, EmphasisBounds>,
+	definitions?: ReadonlyMap<string, string>,
 ): MarkdownInlineScan | undefined {
 	const character = source.text[index] ?? ''
 	if (character === ' ') {
@@ -4001,6 +4301,45 @@ export function scanMarkdownInline(
 		const span = scanCode(source.text, index, to)
 		if (span) return { node: { element: 'code', value: span.value }, end: span.end }
 	}
+	if (character === '<') {
+		const closeAt = source.text.indexOf('>', index + 1)
+		if (closeAt !== -1 && closeAt < to) {
+			const inner = source.text.slice(index + 1, closeAt)
+			const ctrl = { clean: !/[<\s]/.test(inner) }
+			if (ctrl.clean) {
+				for (let cIdx = 0; cIdx < inner.length; cIdx += 1) {
+					const code = inner.charCodeAt(cIdx)
+					if (code <= 31 || code === 127) {
+						ctrl.clean = false
+						break
+					}
+				}
+			}
+			if (ctrl.clean) {
+				const isUri = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*$/.test(inner)
+				const isEmail =
+					!isUri &&
+					/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(
+						inner,
+					)
+				if (isUri || isEmail) {
+					const textChild: InlineNode = { element: 'text', value: inner }
+					if (spans !== undefined) {
+						const childSpan = projectMarkdownSpan(source, index + 1, closeAt)
+						if (childSpan !== undefined) spans.set(textChild, childSpan)
+					}
+					return {
+						node: {
+							element: 'link',
+							href: isEmail ? `mailto:${inner}` : inner,
+							children: [textChild],
+						},
+						end: closeAt + 1,
+					}
+				}
+			}
+		}
+	}
 	if (character === '!' && source.text[index + 1] === '[') {
 		const link = locateLink(source.text, index + 1, to)
 		if (link !== undefined)
@@ -4009,12 +4348,79 @@ export function scanMarkdownInline(
 					element: 'image',
 					src: extractLinkDestination(source.text.slice(link.close + 2, link.end - 1)),
 					children: coalesceText(
-						scanInlineSource(source, index + 2, link.close, spans, depth + 1),
+						scanInlineSource(
+							source,
+							index + 2,
+							link.close,
+							spans,
+							depth + 1,
+							undefined,
+							definitions,
+						),
 						spans,
 					),
 				},
 				end: link.end,
 			}
+		if (definitions !== undefined && definitions.size > 0) {
+			const close = locateMarkdownDelimiter(source.text, index + 1, to, '[', ']')
+			if (close !== undefined) {
+				const rawLabel = source.text.slice(index + 2, close)
+				const follow = source.text[close + 1]
+				if (follow === '[') {
+					const refClose = locateMarkdownDelimiter(source.text, close + 1, to, '[', ']')
+					if (refClose !== undefined && (refClose > close + 2 || close > index + 2)) {
+						const refRaw =
+							refClose === close + 2 ? rawLabel : source.text.slice(close + 2, refClose)
+						const src = definitions.get(refRaw.trim().replace(/\s+/g, ' ').toLowerCase())
+						if (src !== undefined) {
+							return {
+								node: {
+									element: 'image',
+									src,
+									children: coalesceText(
+										scanInlineSource(
+											source,
+											index + 2,
+											close,
+											spans,
+											depth + 1,
+											undefined,
+											definitions,
+										),
+										spans,
+									),
+								},
+								end: refClose + 1,
+							}
+						}
+					}
+				} else if (follow !== '(' && close > index + 2) {
+					const src = definitions.get(rawLabel.trim().replace(/\s+/g, ' ').toLowerCase())
+					if (src !== undefined) {
+						return {
+							node: {
+								element: 'image',
+								src,
+								children: coalesceText(
+									scanInlineSource(
+										source,
+										index + 2,
+										close,
+										spans,
+										depth + 1,
+										undefined,
+										definitions,
+									),
+									spans,
+								),
+							},
+							end: close + 1,
+						}
+					}
+				}
+			}
+		}
 	}
 	if (character === '[') {
 		const link = locateLink(source.text, index, to)
@@ -4024,12 +4430,79 @@ export function scanMarkdownInline(
 					element: 'link',
 					href: extractLinkDestination(source.text.slice(link.close + 2, link.end - 1)),
 					children: coalesceText(
-						scanInlineSource(source, index + 1, link.close, spans, depth + 1),
+						scanInlineSource(
+							source,
+							index + 1,
+							link.close,
+							spans,
+							depth + 1,
+							undefined,
+							definitions,
+						),
 						spans,
 					),
 				},
 				end: link.end,
 			}
+		if (definitions !== undefined && definitions.size > 0) {
+			const close = locateMarkdownDelimiter(source.text, index, to, '[', ']')
+			if (close !== undefined) {
+				const rawLabel = source.text.slice(index + 1, close)
+				const follow = source.text[close + 1]
+				if (follow === '[') {
+					const refClose = locateMarkdownDelimiter(source.text, close + 1, to, '[', ']')
+					if (refClose !== undefined && (refClose > close + 2 || close > index + 1)) {
+						const refRaw =
+							refClose === close + 2 ? rawLabel : source.text.slice(close + 2, refClose)
+						const href = definitions.get(refRaw.trim().replace(/\s+/g, ' ').toLowerCase())
+						if (href !== undefined) {
+							return {
+								node: {
+									element: 'link',
+									href,
+									children: coalesceText(
+										scanInlineSource(
+											source,
+											index + 1,
+											close,
+											spans,
+											depth + 1,
+											undefined,
+											definitions,
+										),
+										spans,
+									),
+								},
+								end: refClose + 1,
+							}
+						}
+					}
+				} else if (follow !== '(' && close > index + 1) {
+					const href = definitions.get(rawLabel.trim().replace(/\s+/g, ' ').toLowerCase())
+					if (href !== undefined) {
+						return {
+							node: {
+								element: 'link',
+								href,
+								children: coalesceText(
+									scanInlineSource(
+										source,
+										index + 1,
+										close,
+										spans,
+										depth + 1,
+										undefined,
+										definitions,
+									),
+									spans,
+								),
+							},
+							end: close + 1,
+						}
+					}
+				}
+			}
+		}
 	}
 	if (character === '*' || character === '_') {
 		const emphasis =
@@ -4049,6 +4522,7 @@ export function scanMarkdownInline(
 							spans,
 							depth + 1,
 							emphasisBounds,
+							definitions,
 						),
 						spans,
 					),
@@ -5428,13 +5902,138 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 }
 
 /**
- * Collects a contiguous comma-separated multi-column table starting at `start`, returning the
- * `LayoutTable` (`format: 'comma'`) and next unconsumed line index when at least three rectangular
- * rows carry a clean column header and at least one numeric body cell.
+ * Scans one delimited record from `source` starting at `offset` using `@orkestrel/csv`'s
+ * `scanField`, `scanBreak`, and `advancePosition`, preserving exact UTF-16 `MarkdownSource`
+ * provenance for every unquoted and quoted field.
+ *
+ * @param source - The offset-bearing input source
+ * @param offset - UTF-16 offset where the record starts
+ * @param options - Optional delimiter, quoting, escaping, and trim settings
+ * @returns Scanned field sources, end offset, blank/quote flags, and tokenizer error count, or `undefined` at end-of-input
+ *
+ * @example
+ * ```ts
+ * scanDelimitedRecord({ text: 'a,"b""c"\nd,1', segments: [{ offset: 0, start: 0, end: 12 }] }, 0)?.cells.map((c) => c.text)
+ * // ['a', 'b"c']
+ * ```
+ */
+export function scanDelimitedRecord(
+	source: MarkdownSource,
+	offset: number,
+	options?: CSVLayoutOptions,
+):
+	| {
+			readonly cells: readonly MarkdownSource[]
+			readonly nextOffset: number
+			readonly blank: boolean
+			readonly lastQuoted: boolean
+			readonly raw: string
+			readonly errors: number
+	  }
+	| undefined {
+	const resolved: ResolvedParseOptions = resolveParseOptions(
+		options === undefined
+			? undefined
+			: pickDefined({
+					delimiter: options.delimiter,
+					quote: options.quote,
+					escape: options.escape,
+					trim: options.trim,
+				}),
+	)
+	const text = source.text
+	if (offset >= text.length) return undefined
+	const quoteChar = resolved.quote
+	const delimiterCode = resolved.delimiter.charCodeAt(0)
+	const cells: MarkdownSource[] = []
+	const rawFields: Array<{ readonly value: string; readonly quoted: boolean }> = []
+	const state = {
+		offset,
+		errors: 0,
+		lastQuoted: false,
+	}
+	while (true) {
+		const fieldStart = state.offset
+		const scanned = scanField(text, { offset: fieldStart, line: 1, column: 1 }, resolved)
+		state.errors += scanned.errors.length
+		state.lastQuoted = scanned.field.quoted
+		rawFields.push(scanned.field)
+		if (!scanned.field.quoted) {
+			const rawSlice = sliceSource(source, fieldStart, scanned.next.offset)
+			cells.push(resolved.trim ? trimSource(rawSlice) : rawSlice)
+		} else if (scanned.errors.length > 0 || scanned.next.offset < fieldStart + 2) {
+			cells.push(sliceSource(source, fieldStart, scanned.next.offset))
+		} else {
+			const inner = sliceSource(source, fieldStart + 1, scanned.next.offset - 1)
+			if (resolved.escape === 'double') {
+				const doubled = `${quoteChar}${quoteChar}`
+				if (!inner.text.includes(doubled)) {
+					cells.push(inner)
+				} else {
+					const pieces: MarkdownSource[] = []
+					const qState = { partStart: 0 }
+					for (
+						let hit = inner.text.indexOf(doubled);
+						hit !== -1;
+						hit = inner.text.indexOf(doubled, qState.partStart)
+					) {
+						pieces.push(sliceSource(inner, qState.partStart, hit + 1))
+						qState.partStart = hit + 2
+					}
+					pieces.push(sliceSource(inner, qState.partStart, inner.text.length))
+					cells.push(joinSources(pieces, ''))
+				}
+			} else {
+				const quoteCode = quoteChar.charCodeAt(0)
+				const pieces: MarkdownSource[] = []
+				const bState = { partStart: 0, skipUntil: 0 }
+				for (let chIdx = 0; chIdx < inner.text.length - 1; chIdx += 1) {
+					if (chIdx < bState.skipUntil) continue
+					if (inner.text.charCodeAt(chIdx) === 92) {
+						const nextCode = inner.text.charCodeAt(chIdx + 1)
+						if (nextCode === quoteCode || nextCode === 92) {
+							pieces.push(sliceSource(inner, bState.partStart, chIdx))
+							bState.partStart = chIdx + 1
+							bState.skipUntil = chIdx + 2
+						}
+					}
+				}
+				if (pieces.length === 0) {
+					cells.push(inner)
+				} else {
+					pieces.push(sliceSource(inner, bState.partStart, inner.text.length))
+					cells.push(joinSources(pieces, ''))
+				}
+			}
+		}
+		state.offset = scanned.next.offset
+		if (state.offset < text.length && text.charCodeAt(state.offset) === delimiterCode) {
+			state.offset = advancePosition(scanned.next).offset
+			continue
+		}
+		const afterBreak = scanBreak(text, { offset: state.offset, line: 1, column: 1 })
+		const rawEnd = state.offset
+		if (afterBreak !== undefined) state.offset = afterBreak.offset
+		return {
+			cells,
+			nextOffset: state.offset,
+			blank: matchesBlankCSVRecord(rawFields),
+			lastQuoted: state.lastQuoted,
+			raw: text.slice(offset, rawEnd),
+			errors: state.errors,
+		}
+	}
+}
+
+/**
+ * Collects a contiguous comma- or tab-delimited multi-column table starting at `start` using
+ * `@orkestrel/csv`'s tokenizer (`scanDelimitedRecord`), returning the `LayoutTable` (`format: 'comma'`
+ * or `'tab'`) and next unconsumed line index when at least three rectangular rows carry a clean
+ * header and at least one numeric body cell.
  *
  * @param lines - Document line sources
  * @param start - Candidate header row index
- * @returns Parsed comma table and next index, or `undefined`
+ * @returns Parsed comma or tab table and next index, or `undefined`
  *
  * @example
  * ```ts
@@ -5445,181 +6044,192 @@ export function collectLayoutCommaTable(
 	lines: readonly MarkdownSource[],
 	start: number,
 ): { readonly table: LayoutTable; readonly next: number } | undefined {
-	const rawRows: Array<readonly MarkdownSource[]> = []
-	const colState = { expected: 0 }
-	const rowCursor = { index: start }
-	while (rowCursor.index < lines.length) {
-		const rowStart = rowCursor.index
-		const firstLine = lines[rowStart]
-		if (firstLine === undefined || isBlankLine(firstLine.text)) break
-		const firstTrimmed = firstLine.text.trim()
-		if (
-			countIndent(firstLine.text) >= 4 ||
-			extractHeading(firstLine.text) !== undefined ||
-			extractFence(firstLine.text) !== undefined ||
-			isThematicBreak(firstLine.text) ||
-			isQuote(firstLine.text) ||
-			(extractListItem(firstLine.text) !== undefined &&
-				(extractListItem(firstLine.text)?.indent ?? 0) < 4) ||
-			firstLine.text.includes('|') ||
-			firstLine.text.includes(' :: ') ||
-			firstLine.text.includes(' => ') ||
-			(!firstLine.text.includes(',') && !firstTrimmed.startsWith('"')) ||
-			extractLayoutPair(firstLine) !== undefined
-		) {
-			break
-		}
-		const rowState = {
-			logical: firstLine,
-			consumed: 1,
-			inQuotes: false,
-			skipNextQuote: false,
-			scanPos: 0,
-		}
-		while (true) {
-			for (let qi = rowState.scanPos; qi < rowState.logical.text.length; qi += 1) {
-				if (rowState.skipNextQuote) {
-					rowState.skipNextQuote = false
-					continue
-				}
-				if (rowState.logical.text.charCodeAt(qi) !== 34) continue
-				if (rowState.inQuotes && rowState.logical.text.charCodeAt(qi + 1) === 34) {
-					rowState.skipNextQuote = true
-					continue
-				}
-				rowState.inQuotes = !rowState.inQuotes
-			}
-			rowState.scanPos = rowState.logical.text.length
-			if (!rowState.inQuotes) break
-			if (rowState.consumed >= 8 || rowStart + rowState.consumed >= lines.length) break
-			const contLine = lines[rowStart + rowState.consumed]
-			if (
-				contLine === undefined ||
-				isBlankLine(contLine.text) ||
-				contLine.text.includes('|') ||
-				rowState.logical.text.length + 1 + contLine.text.length > 1024
-			) {
-				break
-			}
-			rowState.scanPos = rowState.logical.text.length + 1
-			rowState.logical = joinSources([rowState.logical, trimSource(contLine)], ' ')
-			rowState.consumed += 1
-		}
-		if (rowState.inQuotes) break
-		const logical = rowState.logical
-		const logicalTrimmed = logical.text.trim()
-		if (
-			!logical.text.includes(',') ||
-			logical.text.includes('|') ||
-			logical.text.includes(' :: ') ||
-			logical.text.includes(' => ') ||
-			(!logicalTrimmed.endsWith('"') && /[.?!]$/.test(logicalTrimmed))
-		) {
-			break
-		}
-		const cells: MarkdownSource[] = []
-		const scan = {
-			cellStart: 0,
-			inQuotes: false,
-			skipNextQuote: false,
-			hasUnquotedSemicolon: false,
-		}
-		for (let chIdx = 0; chIdx < logical.text.length; chIdx += 1) {
-			if (scan.skipNextQuote) {
-				scan.skipNextQuote = false
-				continue
-			}
-			const code = logical.text.charCodeAt(chIdx)
-			if (code === 34) {
-				if (scan.inQuotes && logical.text.charCodeAt(chIdx + 1) === 34) {
-					scan.skipNextQuote = true
-					continue
-				}
-				scan.inQuotes = !scan.inQuotes
-				continue
-			}
-			if (code === 59 && !scan.inQuotes) {
-				scan.hasUnquotedSemicolon = true
-				break
-			}
-			if (code === 44 && !scan.inQuotes) {
-				cells.push(trimSource(sliceSource(logical, scan.cellStart, chIdx)))
-				scan.cellStart = chIdx + 1
-			}
-		}
-		cells.push(trimSource(sliceSource(logical, scan.cellStart, logical.text.length)))
-		const unquotedCells: MarkdownSource[] = []
-		for (const cell of cells) {
-			if (cell.text.length >= 2 && cell.text.startsWith('"') && cell.text.endsWith('"')) {
-				const inner = sliceSource(cell, 1, cell.text.length - 1)
-				if (!inner.text.includes('""')) {
-					unquotedCells.push(inner)
-				} else {
-					const parts: MarkdownSource[] = []
-					const qScan = { partStart: 0 }
-					for (
-						let qi = inner.text.indexOf('""');
-						qi !== -1;
-						qi = inner.text.indexOf('""', qScan.partStart)
-					) {
-						parts.push(sliceSource(inner, qScan.partStart, qi))
-						qScan.partStart = qi + 2
-					}
-					parts.push(sliceSource(inner, qScan.partStart, inner.text.length))
-					unquotedCells.push(joinSources(parts, '"'))
-				}
-			} else {
-				unquotedCells.push(cell)
-			}
-		}
-		if (
-			scan.hasUnquotedSemicolon ||
-			scan.inQuotes ||
-			unquotedCells.length < 2 ||
-			unquotedCells.length > 16
-		)
-			break
-		if (unquotedCells.some((cell) => cell.text.length > 240)) break
-		if (colState.expected === 0) {
-			colState.expected = unquotedCells.length
-		} else if (unquotedCells.length !== colState.expected) {
-			break
-		}
-		rawRows.push(unquotedCells)
-		rowCursor.index = rowStart + rowState.consumed
-	}
-	if (rawRows.length < 3 || colState.expected < 2) return undefined
-	const header = rawRows[0]
+	const firstLine = lines[start]
+	if (firstLine === undefined || isBlankLine(firstLine.text)) return undefined
+	const firstTrimmed = firstLine.text.trim()
 	if (
-		header === undefined ||
-		header.some(
-			(cell) =>
-				cell.text.length === 0 ||
-				cell.text.length > 64 ||
-				cell.text.split(/\s+/).length > 8 ||
-				cell.text.includes(': ') ||
-				cell.text.endsWith(':') ||
-				!/^[A-Za-z0-9$€£¥%#(]/u.test(cell.text),
-		) ||
-		!header.some((c) => /^\p{L}/u.test(c.text))
+		countIndent(firstLine.text) >= 4 ||
+		extractHeading(firstLine.text) !== undefined ||
+		extractFence(firstLine.text) !== undefined ||
+		isThematicBreak(firstLine.text) ||
+		isQuote(firstLine.text) ||
+		(extractListItem(firstLine.text) !== undefined &&
+			(extractListItem(firstLine.text)?.indent ?? 0) < 4) ||
+		firstLine.text.includes('|') ||
+		firstLine.text.includes(' :: ') ||
+		firstLine.text.includes(' => ') ||
+		extractLayoutPair(firstLine) !== undefined
 	) {
 		return undefined
 	}
-	const bodyRows = rawRows.slice(1)
-	const hasNumericValue = bodyRows.some((row) =>
-		row.slice(1).some((cell) => /^[+-]?[$€£¥]?\d/u.test(cell.text)),
-	)
-	if (!hasNumericValue) return undefined
-	return {
-		table: {
-			structure: 'table',
-			format: 'comma',
-			header,
-			rows: bodyRows,
-			align: Array.from({ length: colState.expected }, () => null),
-		},
-		next: rowCursor.index,
+	const delimiters: Array<',' | '\t'> = []
+	if (firstTrimmed.includes('\t')) delimiters.push('\t')
+	if (firstTrimmed.includes(',') || firstTrimmed.startsWith('"')) delimiters.push(',')
+	if (delimiters.length === 0) return undefined
+
+	const probeRegion = joinSources(lines.slice(start, Math.min(lines.length, start + 8)), '\n')
+	for (const delimiter of delimiters) {
+		const headerProbe = scanDelimitedRecord(probeRegion, 0, { delimiter, trim: true })
+		if (headerProbe === undefined || headerProbe.errors > 0 || headerProbe.blank) continue
+		if (headerProbe.raw.length > 1024) continue
+		if (!headerProbe.lastQuoted && /[.?!]$/.test(headerProbe.raw.trim())) continue
+		if (delimiter === ',' && headerProbe.raw.includes(';')) {
+			const hq = { inQuote: false, skipNext: false, found: false }
+			for (let hIdx = 0; hIdx < headerProbe.raw.length; hIdx += 1) {
+				if (hq.skipNext) {
+					hq.skipNext = false
+					continue
+				}
+				const code = headerProbe.raw.charCodeAt(hIdx)
+				if (code === 34) {
+					if (!hq.inQuote) hq.inQuote = true
+					else if (headerProbe.raw.charCodeAt(hIdx + 1) === 34) hq.skipNext = true
+					else hq.inQuote = false
+				} else if (code === 59 && !hq.inQuote) {
+					hq.found = true
+					break
+				}
+			}
+			if (hq.found) continue
+		}
+		if (headerProbe.cells.length < 2 || headerProbe.cells.length > 16) continue
+		if (headerProbe.cells.some((cell) => cell.text.length > 240)) continue
+		if (
+			headerProbe.cells.some(
+				(cell) =>
+					cell.text.length === 0 ||
+					cell.text.length > 64 ||
+					cell.text.split(/\s+/).length > 8 ||
+					cell.text.includes(': ') ||
+					cell.text.endsWith(':') ||
+					!/^[A-Za-z0-9$€£¥%#(]/u.test(cell.text),
+			) ||
+			!headerProbe.cells.some((c) => /^\p{L}/u.test(c.text))
+		) {
+			continue
+		}
+
+		const endState = { stop: start }
+		for (let idx = start; idx < lines.length; idx += 1) {
+			const candidate = lines[idx]
+			if (
+				candidate === undefined ||
+				isBlankLine(candidate.text) ||
+				candidate.text.includes('|') ||
+				candidate.text.includes(' :: ') ||
+				candidate.text.includes(' => ')
+			) {
+				break
+			}
+			endState.stop = idx + 1
+		}
+		if (endState.stop - start < 3) continue
+		const candidateEnd = endState.stop
+		const region = joinSources(lines.slice(start, candidateEnd), '\n')
+		const lineOffsets: number[] = []
+		const offAcc = { at: 0 }
+		for (let idx = start; idx < candidateEnd; idx += 1) {
+			lineOffsets.push(offAcc.at)
+			offAcc.at += (lines[idx]?.text.length ?? 0) + 1
+		}
+
+		const rawRows: Array<readonly MarkdownSource[]> = []
+		const parseState = { offset: 0, lineIndex: start, expectedCols: 0 }
+		while (parseState.offset < region.text.length && parseState.lineIndex < candidateEnd) {
+			const currentLine = lines[parseState.lineIndex]
+			if (currentLine === undefined || isBlankLine(currentLine.text)) break
+			if (
+				countIndent(currentLine.text) >= 4 ||
+				extractHeading(currentLine.text) !== undefined ||
+				extractFence(currentLine.text) !== undefined ||
+				isThematicBreak(currentLine.text) ||
+				isQuote(currentLine.text) ||
+				(extractListItem(currentLine.text) !== undefined &&
+					(extractListItem(currentLine.text)?.indent ?? 0) < 4) ||
+				extractLayoutPair(currentLine) !== undefined
+			) {
+				break
+			}
+			const scanned = scanDelimitedRecord(region, parseState.offset, { delimiter, trim: true })
+			if (scanned === undefined || scanned.errors > 0 || scanned.blank) break
+			if (scanned.raw.length > 1024) break
+			if (!scanned.lastQuoted && /[.?!]$/.test(scanned.raw.trim())) break
+			if (delimiter === ',' && scanned.raw.includes(';')) {
+				const q = { inQuote: false, skipNext: false, found: false }
+				for (let rIdx = 0; rIdx < scanned.raw.length; rIdx += 1) {
+					if (q.skipNext) {
+						q.skipNext = false
+						continue
+					}
+					const code = scanned.raw.charCodeAt(rIdx)
+					if (code === 34) {
+						if (!q.inQuote) q.inQuote = true
+						else if (scanned.raw.charCodeAt(rIdx + 1) === 34) q.skipNext = true
+						else q.inQuote = false
+					} else if (code === 59 && !q.inQuote) {
+						q.found = true
+						break
+					}
+				}
+				if (q.found) break
+			}
+			if (scanned.cells.length < 2 || scanned.cells.length > 16) break
+			if (scanned.cells.some((cell) => cell.text.length > 240)) break
+			if (parseState.expectedCols === 0) {
+				parseState.expectedCols = scanned.cells.length
+			} else if (scanned.cells.length !== parseState.expectedCols) {
+				break
+			}
+			const relStart = parseState.lineIndex - start
+			const lineCountScan = { idx: relStart }
+			while (
+				lineCountScan.idx < lineOffsets.length &&
+				(lineOffsets[lineCountScan.idx] ?? region.text.length) < scanned.nextOffset
+			) {
+				lineCountScan.idx += 1
+			}
+			const consumedLines = lineCountScan.idx - relStart
+			if (consumedLines > 8) break
+			const normalizedCells = scanned.cells.map((cell) => {
+				if (!cell.text.includes('\n')) return cell
+				const parts: MarkdownSource[] = []
+				const nlState = { start: 0 }
+				for (
+					let nl = cell.text.indexOf('\n');
+					nl !== -1;
+					nl = cell.text.indexOf('\n', nlState.start)
+				) {
+					const lineEnd = nl > nlState.start && cell.text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl
+					parts.push(sliceSource(cell, nlState.start, lineEnd))
+					nlState.start = nl + 1
+				}
+				parts.push(sliceSource(cell, nlState.start, cell.text.length))
+				return trimSource(joinSources(parts, ' '))
+			})
+			rawRows.push(normalizedCells)
+			parseState.offset = scanned.nextOffset
+			parseState.lineIndex += Math.max(1, consumedLines)
+		}
+		if (rawRows.length < 3 || parseState.expectedCols < 2) continue
+		const header = rawRows[0]
+		if (header === undefined) continue
+		const bodyRows = rawRows.slice(1)
+		const hasNumericValue = bodyRows.some((row) =>
+			row.slice(1).some((cell) => /^[+-]?[$€£¥]?\d/u.test(cell.text)),
+		)
+		if (!hasNumericValue) continue
+		return {
+			table: {
+				structure: 'table',
+				format: delimiter === '\t' ? 'tab' : 'comma',
+				header,
+				rows: bodyRows,
+				align: Array.from({ length: parseState.expectedCols }, () => null),
+			},
+			next: parseState.lineIndex,
+		}
 	}
+	return undefined
 }
 
 /**
