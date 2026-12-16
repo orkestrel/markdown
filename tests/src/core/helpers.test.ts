@@ -3563,4 +3563,64 @@ describe('layout helpers', () => {
 		expect(collectLayoutCommaTable(splitLines('a,b\nalpha,beta\ngamma,delta'), 0)).toBeUndefined()
 		expect(collectLayoutCommaTable(splitLines('k: 1, m: 2\na,10\nb,20'), 0)).toBeUndefined()
 	})
+
+	it('admits bare pipe tables with leading-pipe empty-first-cell headers and single-blank-line numeric cards', () => {
+		const singleGapHeader = splitLines(
+			' | 2021 | 2022\nmetric alpha ( units ) | 120 | 145\nmetric beta | 88 | 92',
+		)
+		expect(isBarePipeTableStart(singleGapHeader, 0)).toBe(true)
+		const singleGapTable = collectLayoutPipeTable(singleGapHeader, 0)
+		expect(singleGapTable.table.header.map((c) => c.text)).toEqual(['', '2021', '2022'])
+		expect(singleGapTable.table.rows).toHaveLength(2)
+
+		const doubleGapHeader = splitLines(
+			' |  | 2021 | 2022\nsensor_a ( $ /unit ) | $ 12.50 | $ 14.00 | $ 16.25',
+		)
+		expect(isBarePipeTableStart(doubleGapHeader, 0)).toBe(true)
+		const doubleGapTable = collectLayoutPipeTable(doubleGapHeader, 0)
+		expect(doubleGapTable.table.header.map((c) => c.text)).toEqual(['', '', '2021', '2022'])
+		expect(doubleGapTable.table.rows[0]?.map((c) => c.text)).toEqual([
+			'sensor_a ( $ /unit )',
+			'$ 12.50',
+			'$ 14.00',
+			'$ 16.25',
+		])
+
+		expect(isBarePipeTableStart(splitLines('| a | b |\n1 | 2 | 3'), 0)).toBe(false)
+		expect(isBarePipeTableStart(splitLines(' | a | b\n| 1 | 2 | 3'), 0)).toBe(false)
+		expect(
+			collectLayoutPipeTable(splitLines(' | 2021 | 2022\nmetric | 100'), 0).table.header.map(
+				(c) => c.text,
+			),
+		).toEqual(['2021', '2022'])
+
+		const blankCardLines = splitLines('PEAK FLOW\n\n240 L/s\n\nCYCLE SPAN\n\n38 hours')
+		const firstBlankCard = collectLayoutCard(blankCardLines, 0, 4)
+		expect(firstBlankCard?.card).toMatchObject({
+			structure: 'card',
+			label: { text: 'PEAK FLOW' },
+			value: { text: '240 L/s' },
+		})
+		expect(firstBlankCard?.next).toBe(3)
+		const secondBlankCard = collectLayoutCard(blankCardLines, 4, 4)
+		expect(secondBlankCard?.card).toMatchObject({
+			structure: 'card',
+			label: { text: 'CYCLE SPAN' },
+			value: { text: '38 hours' },
+		})
+		expect(secondBlankCard?.next).toBe(7)
+
+		for (const rejected of [
+			'STATUS\n\nnominal',
+			'LIMIT\n\n10 units above baseline threshold',
+			'LIMIT\n\n\n10 kg',
+			'LIMIT\n\n10 kg\nnext',
+			'LIMIT\n\n10 kg.',
+			'LIMIT\n\n1. First item',
+			'LIMIT\n\n1.0 Overview',
+			'LIMIT\n\n10: 20',
+		]) {
+			expect(collectLayoutCard(splitLines(rejected), 0, 4)).toBeUndefined()
+		}
+	})
 })

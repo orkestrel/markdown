@@ -1378,6 +1378,31 @@ describe('parseLayout and parseLayoutProvenance', () => {
 			'pair',
 		])
 		verifyLayoutSpans(specDoc, specSpans, arrowSpecAndLedger.length)
+
+		const leadingPipeTableText = [
+			'Observed telemetry follow:',
+			' |  | 2021 | 2022',
+			'sensor_alpha ( $ /unit ) ( 1 ) | $ 12.50 | $ 14.00 | $ 16.25',
+			'sensor_beta ( 2 ) | 40% ( 40 % ) | 55% ( 55 % ) | 60% ( 60 % )',
+		].join('\n')
+		const [leadingPipeDoc, leadingPipeSpans] = parseLayoutProvenance(leadingPipeTableText)
+		expect(leadingPipeDoc.children.map((node) => node.structure)).toEqual(['paragraph', 'table'])
+		expect(leadingPipeDoc.children[1]).toMatchObject({
+			structure: 'table',
+			format: 'pipe',
+		})
+		verifyLayoutSpans(leadingPipeDoc, leadingPipeSpans, leadingPipeTableText.length)
+
+		const spacedCardsText = ['PEAK FLOW', '', '240 L/s', '', 'CYCLE SPAN', '', '38 hours'].join(
+			'\n',
+		)
+		const [spacedCardsDoc, spacedCardsSpans] = parseLayoutProvenance(spacedCardsText)
+		expect(spacedCardsDoc.children.map((node) => node.structure)).toEqual(['card', 'card'])
+		expect(spacedCardsDoc.children).toMatchObject([
+			{ structure: 'card', label: { text: 'PEAK FLOW' }, value: { text: '240 L/s' } },
+			{ structure: 'card', label: { text: 'CYCLE SPAN' }, value: { text: '38 hours' } },
+		])
+		verifyLayoutSpans(spacedCardsDoc, spacedCardsSpans, spacedCardsText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {

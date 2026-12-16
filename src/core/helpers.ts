@@ -5305,8 +5305,16 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 		return false
 	}
 	if (isTableStart(first.text, second.text)) return false
-	const firstCells = splitTableSources(first).map(trimSource)
+	const rawFirstCells = splitTableSources(first).map(trimSource)
 	const secondCells = splitTableSources(second).map(trimSource)
+	const prependEmptyHeader =
+		first.text.trimStart().startsWith('|') &&
+		!first.text.trimEnd().endsWith('|') &&
+		!second.text.trimStart().startsWith('|') &&
+		rawFirstCells.length + 1 === secondCells.length
+	const firstCells = prependEmptyHeader
+		? [{ text: '', segments: [] }, ...rawFirstCells]
+		: rawFirstCells
 	if (firstCells.length < 2 || secondCells.length !== firstCells.length) return false
 	if (firstCells.some((cell) => cell.text.length > 120)) return false
 	if (secondCells.some((cell) => cell.text.length > 120)) return false
@@ -5433,7 +5441,16 @@ export function collectLayoutPipeTable(
 	const firstLine = lines[start] ?? { text: '', segments: [] }
 	const secondLine = lines[start + 1]
 	const hasDelimiter = isTableStart(firstLine.text, secondLine?.text)
-	const header = splitTableSources(firstLine).map(trimSource)
+	const rawHeader = splitTableSources(firstLine).map(trimSource)
+	const secondCells = !hasDelimiter && secondLine !== undefined ? splitTableSources(secondLine) : []
+	const prependEmptyHeader =
+		!hasDelimiter &&
+		secondLine !== undefined &&
+		firstLine.text.trimStart().startsWith('|') &&
+		!firstLine.text.trimEnd().endsWith('|') &&
+		!secondLine.text.trimStart().startsWith('|') &&
+		rawHeader.length + 1 === secondCells.length
+	const header = prependEmptyHeader ? [{ text: '', segments: [] }, ...rawHeader] : rawHeader
 	const columns = header.length
 	const alignList = hasDelimiter ? delimiterToAlignments(secondLine?.text ?? '') : []
 	const align = Array.from({ length: columns }, (_, column) => alignList[column] ?? null)
@@ -5742,15 +5759,20 @@ export function collectLayoutCard(
 	tab = DEFAULT_LAYOUT_TAB,
 ): { readonly card: LayoutCard; readonly next: number } | undefined {
 	if (start > 0 && !isBlankLine(lines[start - 1]?.text ?? '')) return undefined
-	const afterLine = lines[start + 2]
-	if (afterLine !== undefined && !isBlankLine(afterLine.text)) return undefined
 	const labelLine = lines[start]
-	const valueLine = lines[start + 1]
-	if (labelLine === undefined || valueLine === undefined) return undefined
-	if (isBlankLine(labelLine.text) || isBlankLine(valueLine.text)) return undefined
+	const middleLine = lines[start + 1]
+	if (labelLine === undefined || middleLine === undefined || isBlankLine(labelLine.text)) {
+		return undefined
+	}
+	const hasBlankGap = isBlankLine(middleLine.text)
+	const valueIndex = hasBlankGap ? start + 2 : start + 1
+	const valueLine = lines[valueIndex]
+	const afterLine = lines[valueIndex + 1]
+	if (valueLine === undefined || isBlankLine(valueLine.text)) return undefined
+	if (afterLine !== undefined && !isBlankLine(afterLine.text)) return undefined
 	if (!isLayoutLabel(labelLine.text)) return undefined
 	if (
-		extractSectionHeader(labelLine, valueLine, tab) !== undefined ||
+		extractSectionHeader(labelLine, hasBlankGap ? undefined : valueLine, tab) !== undefined ||
 		extractOutlineMarker(labelLine, tab) !== undefined ||
 		extractFence(labelLine.text) !== undefined ||
 		isQuote(labelLine.text) ||
@@ -5772,13 +5794,21 @@ export function collectLayoutCard(
 	) {
 		return undefined
 	}
+	if (
+		hasBlankGap &&
+		(!/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmedValue) ||
+			trimmedValue.split(/\s+/).length > 4 ||
+			/[.?!]\s+\S/u.test(trimmedValue))
+	) {
+		return undefined
+	}
 	return {
 		card: {
 			structure: 'card',
 			label: trimSource(labelLine),
 			value: trimSource(valueLine),
 		},
-		next: start + 2,
+		next: valueIndex + 1,
 	}
 }
 
