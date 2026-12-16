@@ -4,6 +4,7 @@ import type {
 	ElementNode,
 	HTMLDocument,
 	HTMLNode,
+	HTMLTableGridCell,
 	TextNode as HTMLTextNode,
 } from '@orkestrel/html'
 import type { ResolvedParseOptions } from '@orkestrel/csv'
@@ -3087,6 +3088,146 @@ export function projectHTMLLeaf(
 }
 
 /**
+ * Extracts collapsed plain text for one HTML table grid slot from a precomputed cell cache.
+ *
+ * @param slot - Grid cell entry, or undefined when empty
+ * @param cellCache - Precomputed map of HTML cell elements to projected Markdown cells
+ * @returns Whitespace-collapsed cell text, or empty string when missing
+ *
+ * @example
+ * ```ts
+ * extractGridCellText(undefined, new Map()) // ''
+ * ```
+ */
+export function extractGridCellText(
+	slot: HTMLTableGridCell | undefined,
+	cellCache: ReadonlyMap<ElementNode, MarkdownCell>,
+): string {
+	if (slot === undefined) return ''
+	const cell = cellCache.get(slot.node)
+	return cell === undefined ? '' : collapseSpace(cell.inlines.map(flattenText).join(''))
+}
+
+/**
+ * Reports whether every slot in an HTML table grid row projects to blank text.
+ *
+ * @param row - HTML table grid row, or undefined
+ * @param cellCache - Precomputed map of HTML cell elements to projected Markdown cells
+ * @returns True if `row` is missing or all of its slots are blank; false otherwise
+ *
+ * @example
+ * ```ts
+ * isGridRowBlank(undefined, new Map()) // true
+ * ```
+ */
+export function isGridRowBlank(
+	row: ReadonlyArray<HTMLTableGridCell | undefined> | undefined,
+	cellCache: ReadonlyMap<ElementNode, MarkdownCell>,
+): boolean {
+	if (row === undefined) return true
+	return !row.some((slot) => extractGridCellText(slot, cellCache) !== '')
+}
+
+/**
+ * Reports whether an HTML table's leading row is a single parenthetical metadata banner across
+ * at least three grid columns.
+ *
+ * @param row - Leading HTML table grid row
+ * @param cellCache - Precomputed map of HTML cell elements to projected Markdown cells
+ * @param columnCount - Total grid column count
+ * @returns True if only column 0 (or one spanned node starting at column 0) carries parenthetical text; false otherwise
+ *
+ * @example
+ * ```ts
+ * isLeadingParentheticalBannerRow(undefined, new Map(), 3) // false
+ * ```
+ */
+export function isLeadingParentheticalBannerRow(
+	row: ReadonlyArray<HTMLTableGridCell | undefined> | undefined,
+	cellCache: ReadonlyMap<ElementNode, MarkdownCell>,
+	columnCount: number,
+): boolean {
+	if (row === undefined || columnCount < 3) return false
+	const firstSlot = row[0]
+	if (firstSlot === undefined) return false
+	const bannerText = extractGridCellText(firstSlot, cellCache)
+	if (!/^\([^()\r\n]{1,120}\)(?:\s*\([^()\r\n]{1,60}\))*$/u.test(bannerText)) return false
+	return row
+		.slice(1)
+		.every(
+			(slot) =>
+				slot === undefined ||
+				slot.node === firstSlot.node ||
+				extractGridCellText(slot, cellCache) === '',
+		)
+}
+
+/**
+ * Computes the zero-based header row indices for a normalized HTML table grid.
+ *
+ * @param rows - Normalized HTML table grid rows
+ * @param hasExplicitRows - Whether any explicit `<tr>` rows were projected
+ * @returns Set of row indices belonging to the table header block
+ *
+ * @example
+ * ```ts
+ * computeTableHeaderIndices([], false).size // 0
+ * ```
+ */
+export function computeTableHeaderIndices(
+	rows: ReadonlyArray<ReadonlyArray<HTMLTableGridCell | undefined>>,
+	hasExplicitRows: boolean,
+): ReadonlySet<number> {
+	const firstHeadingIdx = hasExplicitRows
+		? rows.findIndex((row) => row?.some((slot) => slot?.heading === true) ?? false)
+		: -1
+	const row0AllHeading =
+		firstHeadingIdx === 0 && (rows[0]?.every((slot) => slot === undefined || slot.heading) ?? false)
+	const firstBodyAfterHeading = row0AllHeading
+		? rows.findIndex(
+				(row, idx) =>
+					idx > 0 && (row?.some((slot) => slot !== undefined && !slot.heading) ?? false),
+			)
+		: -1
+	const headerEnd = row0AllHeading
+		? firstBodyAfterHeading <= 0
+			? 0
+			: firstBodyAfterHeading - 1
+		: firstHeadingIdx === -1
+			? hasExplicitRows
+				? 0
+				: -1
+			: firstHeadingIdx
+	const headerIndexSet = new Set<number>()
+	if (row0AllHeading && headerEnd >= 0) {
+		for (let idx = 0; idx <= headerEnd; idx += 1) headerIndexSet.add(idx)
+	} else if (headerEnd >= 0) {
+		headerIndexSet.add(headerEnd)
+	}
+	return headerIndexSet
+}
+
+/**
+ * Reports whether an adjacent right table cell is a standalone unit or unclosed-paren suffix for
+ * the numeric left cell.
+ *
+ * @param leftText - Collapsed text of the numeric cell to the left
+ * @param rightText - Collapsed text of the adjacent cell to the right
+ * @returns True if `rightText` merges onto `leftText` as a suffix; false otherwise
+ *
+ * @example
+ * ```ts
+ * isStandaloneSuffixCell('(3,660', ')') // true
+ * isStandaloneSuffixCell('38', ')') // false
+ * ```
+ */
+export function isStandaloneSuffixCell(leftText: string, rightText: string): boolean {
+	if (!/\d/.test(leftText)) return false
+	if (rightText === '%' || rightText === '\u2030') return true
+	return /^(?:\)|%\)|\)%)$/u.test(rightText) && leftText.includes('(') && !leftText.includes(')')
+}
+
+/**
  * Projects one HTML container — the document root or an element — from its children's
  * already-computed projections. The element mapping, and the only place that decides
  * what an HTML tag becomes in markdown.
@@ -3362,10 +3503,10 @@ export function projectHTMLNode(
 				firstRowContainerIdx >= 0 &&
 				firstDirectCellIdx < firstRowContainerIdx
 			const hasExplicitRows = isNonEmptyArray(merged.rows)
-			const rawGridRows =
-				hasDirectBeforeRows && grid.rows.length > 1
-					? [grid.rows[grid.rows.length - 1], ...grid.rows.slice(0, -1)]
-					: grid.rows
+			const lastGridRow =
+				hasDirectBeforeRows && grid.rows.length > 1 ? grid.rows[grid.rows.length - 1] : undefined
+			const rawGridRows: ReadonlyArray<ReadonlyArray<HTMLTableGridCell | undefined>> =
+				lastGridRow !== undefined ? [lastGridRow, ...grid.rows.slice(0, -1)] : grid.rows
 			const cellCache = new Map<ElementNode, MarkdownCell>()
 			const handlers: {
 				readonly document: typeof projectHTMLNode
@@ -3389,96 +3530,87 @@ export function projectHTMLNode(
 				}
 			}
 			const firstNonEmptyRow = rawGridRows.findIndex(
-				(gridRow) =>
-					gridRow?.some((slot) => {
-						if (slot === undefined) return false
-						const cell = cellCache.get(slot.node)
-						return (
-							cell !== undefined && collapseSpace(cell.inlines.map(flattenText).join('')) !== ''
-						)
-					}) ?? false,
+				(gridRow) => !isGridRowBlank(gridRow, cellCache),
 			)
-			const effectiveGridRows =
+			const trimmedGridRows =
 				firstNonEmptyRow > 0 ? rawGridRows.slice(firstNonEmptyRow) : rawGridRows
-			const firstHeadingIdx = hasExplicitRows
-				? effectiveGridRows.findIndex((row) => row?.some((slot) => slot?.heading === true) ?? false)
+			const initialHeadingIdx = hasExplicitRows
+				? trimmedGridRows.findIndex((row) => row?.some((slot) => slot?.heading === true) ?? false)
 				: -1
-			const row0AllHeading =
-				firstHeadingIdx === 0 &&
-				(effectiveGridRows[0]?.every((slot) => slot === undefined || slot.heading) ?? false)
-			const firstBodyAfterHeading = row0AllHeading
-				? effectiveGridRows.findIndex(
-						(row, idx) =>
-							idx > 0 && (row?.some((slot) => slot !== undefined && !slot.heading) ?? false),
-					)
-				: -1
-			const headerEnd = row0AllHeading
-				? firstBodyAfterHeading <= 0
+			const bannerRelIdx =
+				initialHeadingIdx === -1 &&
+				hasExplicitRows &&
+				trimmedGridRows.length >= 4 &&
+				isLeadingParentheticalBannerRow(trimmedGridRows[0], cellCache, grid.columns) &&
+				isGridRowBlank(trimmedGridRows[1], cellCache)
+					? trimmedGridRows
+							.slice(2, Math.min(5, trimmedGridRows.length))
+							.findIndex((row) => !isGridRowBlank(row, cellCache))
+					: -1
+			const bannerCandidateIdx = bannerRelIdx >= 0 ? bannerRelIdx + 2 : -1
+			const bannerCandidate =
+				bannerCandidateIdx >= 2 ? trimmedGridRows[bannerCandidateIdx] : undefined
+			const bannerDistinctDataCells =
+				bannerCandidate === undefined
 					? 0
-					: firstBodyAfterHeading - 1
-				: firstHeadingIdx === -1
-					? hasExplicitRows
-						? 0
-						: -1
-					: firstHeadingIdx
-			const headerIndexSet = new Set<number>()
-			if (row0AllHeading && headerEnd >= 0) {
-				for (let idx = 0; idx <= headerEnd; idx += 1) headerIndexSet.add(idx)
-			} else if (headerEnd >= 0) {
-				headerIndexSet.add(headerEnd)
-			}
-			if (firstHeadingIdx === -1 && hasExplicitRows && effectiveGridRows.length >= 3) {
-				const r0 = effectiveGridRows[0]
-				const r1 = effectiveGridRows[1]
-				const r0Col0Slot = r0?.[0]
-				const r0Col0Text =
-					r0Col0Slot === undefined
-						? ''
-						: collapseSpace(
-								(cellCache.get(r0Col0Slot.node)?.inlines ?? []).map(flattenText).join(''),
-							)
-				const r0HasSpannedBanner =
-					r0?.some((slot) => {
-						if (slot === undefined || slot.colspan <= 1) return false
-						return (
-							collapseSpace((cellCache.get(slot.node)?.inlines ?? []).map(flattenText).join('')) !==
-							''
-						)
-					}) ?? false
-				const r1Col0Slot = r1?.[0]
-				const r1Col0Text =
-					r1Col0Slot === undefined
-						? ''
-						: collapseSpace(
-								(cellCache.get(r1Col0Slot.node)?.inlines ?? []).map(flattenText).join(''),
-							)
-				const r1HasContent =
-					r1?.some((slot) => {
-						if (slot === undefined) return false
-						return (
-							collapseSpace((cellCache.get(slot.node)?.inlines ?? []).map(flattenText).join('')) !==
-							''
-						)
-					}) ?? false
-				const bodyHasContent = effectiveGridRows.slice(2).some(
-					(row) =>
-						row?.some((slot) => {
-							if (slot === undefined) return false
-							return (
-								collapseSpace(
-									(cellCache.get(slot.node)?.inlines ?? []).map(flattenText).join(''),
-								) !== ''
-							)
-						}) ?? false,
+					: new Set(
+							bannerCandidate
+								.slice(1)
+								.filter((slot) => extractGridCellText(slot, cellCache) !== '')
+								.map((slot) => slot?.node),
+						).size
+			const bannerPromoteIndex =
+				bannerCandidateIdx >= 2 &&
+				bannerDistinctDataCells >= 2 &&
+				trimmedGridRows.slice(bannerCandidateIdx + 1).some((row) => !isGridRowBlank(row, cellCache))
+					? bannerCandidateIdx
+					: -1
+			const effectiveGridRows =
+				bannerPromoteIndex >= 2 ? trimmedGridRows.slice(bannerPromoteIndex) : trimmedGridRows
+			if (bannerPromoteIndex >= 2) {
+				const bannerSlot = trimmedGridRows[0]?.[0]
+				const bannerCell = bannerSlot === undefined ? undefined : cellCache.get(bannerSlot.node)
+				const bannerInlines = trimInlines(
+					normalizeInlines(coalesceText([...(bannerCell?.inlines ?? [])]), false),
 				)
-				if (
-					r0Col0Text === '' &&
-					r0HasSpannedBanner &&
-					r1Col0Text === '' &&
-					r1HasContent &&
-					bodyHasContent
-				) {
-					headerIndexSet.add(1)
+				if (bannerInlines.length > 0) {
+					captionBlocks.push({ element: 'paragraph', children: bannerInlines })
+				}
+			}
+			const headerIndexSet = new Set<number>(
+				computeTableHeaderIndices(effectiveGridRows, hasExplicitRows),
+			)
+			const skippedBannerSpacers = new Set<number>()
+			if (
+				headerIndexSet.size === 1 &&
+				headerIndexSet.has(0) &&
+				hasExplicitRows &&
+				effectiveGridRows.length >= 3
+			) {
+				const r0 = effectiveGridRows[0]
+				const r0Col0Text = extractGridCellText(r0?.[0], cellCache)
+				const r0HasSpannedBanner =
+					r0?.some(
+						(slot) =>
+							slot !== undefined && slot.colspan > 1 && extractGridCellText(slot, cellCache) !== '',
+					) ?? false
+				if (r0Col0Text === '' && r0HasSpannedBanner) {
+					const maxTierIdx = Math.min(3, effectiveGridRows.length - 1)
+					for (let idx = 1; idx <= maxTierIdx; idx += 1) {
+						const rNext = effectiveGridRows[idx]
+						if (isGridRowBlank(rNext, cellCache)) continue
+						const rNextCol0Text = extractGridCellText(rNext?.[0], cellCache)
+						const bodyHasCol0Content = effectiveGridRows
+							.slice(idx + 1)
+							.some((row) => extractGridCellText(row?.[0], cellCache) !== '')
+						if (rNextCol0Text === '' && bodyHasCol0Content) {
+							headerIndexSet.add(idx)
+							for (const [spacerIdx] of effectiveGridRows.entries()) {
+								if (spacerIdx >= 1 && spacerIdx < idx) skippedBannerSpacers.add(spacerIdx)
+							}
+						}
+						break
+					}
 				}
 			}
 			const headerRowIndices = Array.from(headerIndexSet).sort((a, b) => a - b)
@@ -3530,7 +3662,9 @@ export function projectHTMLNode(
 			}
 			const rawBody: Array<Array<readonly InlineNode[]>> = []
 			for (const [rIdx, gridRow] of effectiveGridRows.entries()) {
-				if (gridRow === undefined || headerIndexSet.has(rIdx)) continue
+				if (gridRow === undefined || headerIndexSet.has(rIdx) || skippedBannerSpacers.has(rIdx)) {
+					continue
+				}
 				const cells: Array<readonly InlineNode[]> = []
 				for (let column = 0; column < columnCount; column += 1) {
 					const slot = gridRow[column]
@@ -3641,13 +3775,14 @@ export function projectHTMLNode(
 					const rightHeader = collapseSpace((remHeader[col + 1] ?? []).map(flattenText).join(''))
 					if (rightHeader !== '' && leftHeader !== rightHeader) continue
 					const allRightSuffixOrBlank = remBody.every((row) => {
+						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
 						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
-						return rightText === '' || /^[%‰]$/.test(rightText)
+						return rightText === '' || isStandaloneSuffixCell(leftText, rightText)
 					})
 					const sawSuffixWithDigit = remBody.some((row) => {
 						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
 						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
-						return /\d/.test(leftText) && /^[%‰]$/.test(rightText)
+						return isStandaloneSuffixCell(leftText, rightText)
 					})
 					if (!allRightSuffixOrBlank || !sawSuffixWithDigit) continue
 					absorbedSuffixColumns.add(col + 1)
@@ -3656,7 +3791,7 @@ export function projectHTMLNode(
 						const rightInlines = row[col + 1] ?? []
 						const leftText = collapseSpace(leftInlines.map(flattenText).join(''))
 						const rightText = collapseSpace(rightInlines.map(flattenText).join(''))
-						if (/\d/.test(leftText) && /^[%‰]$/.test(rightText)) {
+						if (isStandaloneSuffixCell(leftText, rightText)) {
 							row[col] = coalesceText([...leftInlines, { element: 'text', value: rightText }])
 						}
 					}

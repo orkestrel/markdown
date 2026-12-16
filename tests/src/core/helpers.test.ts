@@ -3,6 +3,7 @@ import type {
 	BlockNode,
 	BlockquoteNode,
 	InlineNode,
+	MarkdownCell,
 	MarkdownDocument,
 	MarkdownNode,
 	ParagraphNode,
@@ -52,6 +53,7 @@ import {
 	collectLayoutWhitespaceTable,
 	collectTable,
 	computeColumnIndent,
+	computeTableHeaderIndices,
 	createProjection,
 	extractFence,
 	extractHeading,
@@ -68,6 +70,9 @@ import {
 	countIndent,
 	isBarePipeTableStart,
 	isBlankLine,
+	isGridRowBlank,
+	isLeadingParentheticalBannerRow,
+	isStandaloneSuffixCell,
 	stripColumnIndent,
 	unwrapLayoutSources,
 	walkLayoutNodes,
@@ -93,6 +98,7 @@ import {
 	projectMarkdownSpan,
 	projectionToBlocks,
 	projectionToInlines,
+	extractGridCellText,
 	renderMarkdownHTML,
 	renderMarkdown,
 	rewriteMarkdownDocument,
@@ -4137,10 +4143,194 @@ describe('layout helpers', () => {
 		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
 	})
 
+	it('merges spanned th banner headers across optional blank spacer rows and preserves negative controls', () => {
+		const htmlWithSpacer = [
+			'<table>',
+			'<thead>',
+			'<tr><th></th><th colspan="2">Span A</th><th colspan="2">Span B</th></tr>',
+			'<tr><td></td><td></td><td></td><td></td><td></td></tr>',
+			'<tr><td></td><td>2025</td><td>2026</td><td>2025</td><td>2026</td></tr>',
+			'</thead>',
+			'<tbody>',
+			'<tr><td>Item One</td><td>10</td><td>12</td><td>14</td><td>16</td></tr>',
+			'</tbody>',
+			'</table>',
+		].join('')
+		const projected = projectHTML(htmlWithSpacer)
+		const tableBlock = projected.children.find((node) => node.element === 'table')
+		if (tableBlock === undefined) throw new Error('expected table node')
+		expect(tableBlock.header.map((cells) => inlineText(cells))).toEqual([
+			'',
+			'Span A 2025',
+			'Span A 2026',
+			'Span B 2025',
+			'Span B 2026',
+		])
+		expect(tableBlock.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['Item One', '10', '12', '14', '16'],
+		])
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+
+		const negativeNoCol0Body = [
+			'<table>',
+			'<tr><th></th><th colspan="2">Span A</th></tr>',
+			'<tr><td></td><td>2025</td><td>2026</td></tr>',
+			'<tr><td></td><td>10</td><td>12</td></tr>',
+			'</table>',
+		].join('')
+		const negProjected = projectHTML(negativeNoCol0Body)
+		const negTable = negProjected.children.find((node) => node.element === 'table')
+		if (negTable === undefined) throw new Error('expected table node')
+		expect(negTable.header.map((cells) => inlineText(cells))).toEqual(['Span A', 'Span A'])
+		expect(negTable.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['2025', '2026'],
+			['10', '12'],
+		])
+	})
+
+	it('promotes leading parenthetical banners separated by blank spacers into paragraphs before the real header', () => {
+		const html = [
+			'<table>',
+			'<tr><td>(In units) (Preliminary)</td><td></td><td></td></tr>',
+			'<tr><td></td><td></td><td></td></tr>',
+			'<tr><td></td><td></td><td></td></tr>',
+			'<tr><td></td><td>June 30, 2025</td><td>June 30, 2026</td></tr>',
+			'<tr><td>Load</td><td>100</td><td>120</td></tr>',
+			'</table>',
+		].join('')
+		const projected = projectHTML(html)
+		expect(projected.children[0]?.element).toBe('paragraph')
+		expect(projected.children[0] === undefined ? '' : flattenText(projected.children[0])).toBe(
+			'(In units) (Preliminary)',
+		)
+		const tableBlock = projected.children.find((node) => node.element === 'table')
+		if (tableBlock === undefined) throw new Error('expected table node')
+		expect(tableBlock.header.map((cells) => inlineText(cells))).toEqual([
+			'',
+			'June 30, 2025',
+			'June 30, 2026',
+		])
+		expect(tableBlock.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['Load', '100', '120'],
+		])
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+
+		const nonParenthetical = [
+			'<table>',
+			'<tr><td>Summary banner</td><td></td><td></td></tr>',
+			'<tr><td></td><td></td><td></td></tr>',
+			'<tr><td></td><td>A</td><td>B</td></tr>',
+			'<tr><td>Row</td><td>1</td><td>2</td></tr>',
+			'</table>',
+		].join('')
+		const negProjected = projectHTML(nonParenthetical)
+		expect(negProjected.children.length).toBe(1)
+		const negTable = negProjected.children[0]
+		if (negTable?.element !== 'table') throw new Error('expected table node')
+		expect(negTable.header.map((cells) => inlineText(cells))).toEqual(['Summary banner', '', ''])
+
+		const noSpacerHtml = [
+			'<table>',
+			'<tr><td>(In units)</td><td></td><td></td></tr>',
+			'<tr><td></td><td>A</td><td>B</td></tr>',
+			'<tr><td>Row</td><td>1</td><td>2</td></tr>',
+			'</table>',
+		].join('')
+		expect(projectHTML(noSpacerHtml).children[0]?.element).toBe('table')
+
+		const noBodyAfterHtml = [
+			'<table>',
+			'<tr><td>(In units)</td><td></td><td></td></tr>',
+			'<tr><td></td><td></td><td></td></tr>',
+			'<tr><td></td><td>A</td><td>B</td></tr>',
+			'<tr><td></td><td></td><td></td></tr>',
+			'</table>',
+		].join('')
+		expect(projectHTML(noBodyAfterHtml).children[0]?.element).toBe('table')
+
+		const singleColspanHeaderHtml = [
+			'<table>',
+			'<tr><td>(In units)</td><td></td><td></td></tr>',
+			'<tr><td></td><td></td><td></td></tr>',
+			'<tr><td></td><td colspan="2">Single Banner</td></tr>',
+			'<tr><td>Row</td><td>1</td><td>2</td></tr>',
+			'</table>',
+		].join('')
+		expect(projectHTML(singleColspanHeaderHtml).children[0]?.element).toBe('table')
+	})
+
+	it('merges standalone closing-paren suffix columns only when paired with an unclosed opening paren', () => {
+		const html = [
+			'<table>',
+			'<tr><th>Metric</th><th>Period A</th><th></th><th>Period B</th><th></th></tr>',
+			'<tr><td>Alpha</td><td>38</td><td></td><td>(3,660</td><td>)</td></tr>',
+			'<tr><td>Beta</td><td>(12</td><td>)</td><td>45</td><td></td></tr>',
+			'</table>',
+		].join('')
+		const projected = projectHTML(html)
+		const tableBlock = projected.children.find((node) => node.element === 'table')
+		if (tableBlock === undefined) throw new Error('expected table node')
+		expect(tableBlock.header.map((cells) => inlineText(cells))).toEqual([
+			'Metric',
+			'Period A',
+			'Period B',
+		])
+		expect(tableBlock.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['Alpha', '38', '(3,660)'],
+			['Beta', '(12)', '45'],
+		])
+		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+
+		const negativeUnopened = [
+			'<table>',
+			'<tr><th>Metric</th><th>Period A</th><th></th></tr>',
+			'<tr><td>Alpha</td><td>38</td><td>)</td></tr>',
+			'</table>',
+		].join('')
+		const negTable = projectHTML(negativeUnopened).children.find((node) => node.element === 'table')
+		if (negTable === undefined) throw new Error('expected table node')
+		expect(negTable.rows.map((row) => row.map((cells) => inlineText(cells)))).toEqual([
+			['Alpha', '38', ')'],
+		])
+	})
+
 	it('projects definition list terms and descriptions as distinct blocks with anchor law', () => {
 		const projected = projectHTML('<dl><dt>Frequency</dt><dd>Annual</dd></dl>')
 		expect(projected.children.map((block) => flattenText(block))).toEqual(['Frequency', 'Annual'])
 		expect(renderMarkdown(projected)).toBe('Frequency\n\nAnnual')
 		expect(parseMarkdown(renderMarkdown(projected))).toEqual(projected)
+	})
+
+	it('exposes table grid cell, blank row, parenthetical banner, header index, and suffix helpers', () => {
+		const cellNode: ElementNode = {
+			category: 'element',
+			name: 'td',
+			attributes: [],
+			children: [],
+		}
+		const cache = new Map<ElementNode, MarkdownCell>([
+			[cellNode, { align: undefined, inlines: [{ element: 'text', value: ' (In   units) ' }] }],
+		])
+		const slot = { node: cellNode, origin: true, heading: false, rowspan: 1, colspan: 1 }
+		expect(extractGridCellText(undefined, cache)).toBe('')
+		expect(extractGridCellText(slot, cache)).toBe('(In units)')
+		expect(isGridRowBlank(undefined, cache)).toBe(true)
+		expect(isGridRowBlank([slot, undefined, undefined], cache)).toBe(false)
+		expect(isLeadingParentheticalBannerRow([slot, undefined, undefined], cache, 3)).toBe(true)
+		expect(isLeadingParentheticalBannerRow([slot, undefined], cache, 2)).toBe(false)
+		expect(Array.from(computeTableHeaderIndices([], false))).toEqual([])
+		expect(
+			Array.from(
+				computeTableHeaderIndices(
+					[[{ ...slot, heading: true }], [{ ...slot, heading: false }]],
+					true,
+				),
+			),
+		).toEqual([0])
+		expect(isStandaloneSuffixCell('(3,660', ')')).toBe(true)
+		expect(isStandaloneSuffixCell('12', '%')).toBe(true)
+		expect(isStandaloneSuffixCell('(12', '%)')).toBe(true)
+		expect(isStandaloneSuffixCell('(12', ')%')).toBe(true)
+		expect(isStandaloneSuffixCell('38', ')')).toBe(false)
 	})
 })
