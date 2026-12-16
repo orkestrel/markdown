@@ -82,6 +82,7 @@ import {
 	joinSources,
 	locateEmphasis,
 	locateLink,
+	matchesOuterPipeRow,
 	mergeProjections,
 	normalizeInlines,
 	normalizeParagraphLine,
@@ -100,6 +101,7 @@ import {
 	scanInlineSource,
 	scanLink,
 	sliceSource,
+	splitBarePipeSources,
 	splitLines,
 	splitTableRow,
 	splitTableSources,
@@ -662,6 +664,32 @@ describe('splitTableSources', () => {
 		const cell = trimSource(splitTableSources(source)[0] ?? { text: '', segments: [] })
 		expect(cell.text).toBe('a|b')
 		expect(projectMarkdownSpan(cell, 0, cell.text.length)).toEqual({ start: 2, end: 6 })
+	})
+})
+
+describe('splitBarePipeSources', () => {
+	it('splits on every unescaped pipe outside code spans without stripping outer pipes and keeps UTF-16 provenance', () => {
+		const raw = ' |  | Cycle | '
+		const source = splitLines(raw)[0]
+		if (source === undefined) throw new Error('expected a bare pipe source')
+		const cells = splitBarePipeSources(source)
+		expect(cells).toHaveLength(4)
+		expect(cells.map((cell) => trimSource(cell).text)).toEqual(['', '', 'Cycle', ''])
+		const labelCell = trimSource(cells[2] ?? { text: '', segments: [] })
+		expect(projectMarkdownSpan(labelCell, 0, labelCell.text.length)).toEqual({ start: 6, end: 11 })
+
+		const escaped = ' a\\|b | `c|d` '
+		const escapedSource = splitLines(escaped)[0]
+		if (escapedSource === undefined) throw new Error('expected escaped pipe source')
+		const escapedCells = splitBarePipeSources(escapedSource)
+		expect(escapedCells.map((cell) => trimSource(cell).text)).toEqual(['a|b', '`c|d`'])
+		const first = trimSource(escapedCells[0] ?? { text: '', segments: [] })
+		expect(projectMarkdownSpan(first, 0, first.text.length)).toEqual({ start: 1, end: 5 })
+
+		expect(matchesOuterPipeRow(source)).toBe(false)
+		const uniform = splitLines('| Metric | Value |')[0]
+		if (uniform === undefined) throw new Error('expected uniform pipe row')
+		expect(matchesOuterPipeRow(uniform)).toBe(true)
 	})
 })
 
@@ -2365,6 +2393,41 @@ describe('projectHTMLNode', () => {
 			).inlines,
 		).toEqual([{ element: 'image', src: 'x.png', children: [{ element: 'text', value: 'a b' }] }])
 	})
+
+	it('suppresses ix:header, ix:hidden, hidden attributes, and display:none elements', () => {
+		const child = buildProjection({
+			inlines: [{ element: 'text', value: 'hidden' }],
+			text: 'hidden',
+		})
+		for (const node of [
+			{ category: 'element' as const, name: 'ix:header', attributes: [], children: [] },
+			{ category: 'element' as const, name: 'ix:hidden', attributes: [], children: [] },
+			{
+				category: 'element' as const,
+				name: 'div',
+				attributes: [{ name: 'hidden', value: '' }],
+				children: [],
+			},
+			{
+				category: 'element' as const,
+				name: 'span',
+				attributes: [{ name: 'style', value: 'color: gray; display: none; margin: 0' }],
+				children: [],
+			},
+		]) {
+			expect(projectHTMLNode(node, [child])).toEqual(EMPTY_PROJECTION)
+		}
+		expect(
+			htmlToMarkdown(
+				parseHTMLDocument(
+					'<div><ix:header>meta</ix:header><ix:hidden>999</ix:hidden><p hidden>secret</p><span style="margin:0; display: none">ghost</span><p style="display: block">visible</p></div>',
+				),
+			),
+		).toEqual({
+			element: 'document',
+			children: [{ element: 'paragraph', children: [{ element: 'text', value: 'visible' }] }],
+		})
+	})
 })
 
 describe('htmlToMarkdown — element mapping', () => {
@@ -3555,10 +3618,40 @@ describe('layout helpers', () => {
 		expect(commaTable?.table.format).toBe('comma')
 		expect(commaTable?.table.header.map((c) => c.text)).toEqual(['field', 'measured', 'unit'])
 		expect(commaTable?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
-			['metric_load', '"1,250"', 'kg'],
+			['metric_load', '1,250', 'kg'],
 			['metric_flow', '222.1', 'L'],
 		])
+		const quotedCell = commaTable?.table.rows[0]?.[1]
+		if (quotedCell === undefined) throw new Error('expected unquoted CSV cell')
+		const quotedSpan = projectMarkdownSpan(quotedCell, 0, quotedCell.text.length)
+		expect(quotedSpan).toBeDefined()
+		expect(
+			'field,measured,unit\nmetric_load,"1,250",kg\nmetric_flow,222.1,L'.slice(
+				quotedSpan?.start,
+				quotedSpan?.end,
+			),
+		).toBe('1,250')
 		expect(commaTable?.next).toBe(3)
+
+		const quotedCsv = collectLayoutCommaTable(
+			splitLines('"Slot","1 unit","2 units"\n"Alpha","12","24"\n"Beta","15","30"'),
+			0,
+		)
+		expect(quotedCsv?.table.header.map((c) => c.text)).toEqual(['Slot', '1 unit', '2 units'])
+		expect(quotedCsv?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['Alpha', '12', '24'],
+			['Beta', '15', '30'],
+		])
+
+		const quotedPunctCsv = collectLayoutCommaTable(
+			splitLines(
+				'"Label","Note; detail","Score"\n"Item A","Note; ok.","10"\n"Item B","Check.","20"',
+			),
+			0,
+		)
+		expect(quotedPunctCsv?.table.rows).toHaveLength(2)
+		expect(collectLayoutCommaTable(splitLines('"1","2"\n"10","20"\n"30","40"'), 0)).toBeUndefined()
+		expect(collectLayoutCommaTable(splitLines('a;b,10\nc,20\nd,30'), 0)).toBeUndefined()
 
 		expect(collectLayoutCommaTable(splitLines('a,b\nalpha,beta\ngamma,delta'), 0)).toBeUndefined()
 		expect(collectLayoutCommaTable(splitLines('k: 1, m: 2\na,10\nb,20'), 0)).toBeUndefined()
@@ -3586,13 +3679,92 @@ describe('layout helpers', () => {
 			'$ 16.25',
 		])
 
+		const emptyCornerWrapped = splitLines(
+			' |  | Cycle | \n | 2019 | 2018 | 2017\nSection: |  |  | \nMetric A | 10 | 20 | 30',
+		)
+		expect(isBarePipeTableStart(emptyCornerWrapped, 0)).toBe(true)
+		const emptyCornerTable = collectLayoutPipeTable(emptyCornerWrapped, 0)
+		expect(emptyCornerTable.table.header.map((c) => c.text)).toEqual(['', '', 'Cycle', ''])
+		expect(emptyCornerTable.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['', '2019', '2018', '2017'],
+			['Section:', '', '', ''],
+			['Metric A', '10', '20', '30'],
+		])
+
+		const trailingEmptySection = splitLines(' | 2009 | 2008\nSection: |  | \nMetric A | 100 | 90')
+		expect(isBarePipeTableStart(trailingEmptySection, 0)).toBe(true)
+		expect(collectLayoutPipeTable(trailingEmptySection, 0).table.rows).toHaveLength(2)
+
+		const uniformWrapped = splitLines('| Metric | Value |\n| Alpha | 10 |')
+		expect(isBarePipeTableStart(uniformWrapped, 0)).toBe(true)
+		expect(collectLayoutPipeTable(uniformWrapped, 0).table.header.map((c) => c.text)).toEqual([
+			'Metric',
+			'Value',
+		])
+
 		expect(isBarePipeTableStart(splitLines('| a | b |\n1 | 2 | 3'), 0)).toBe(false)
 		expect(isBarePipeTableStart(splitLines(' | a | b\n| 1 | 2 | 3'), 0)).toBe(false)
+		expect(isBarePipeTableStart(splitLines(' | 2021 | 2022\nmetric | 100'), 0)).toBe(false)
 		expect(
 			collectLayoutPipeTable(splitLines(' | 2021 | 2022\nmetric | 100'), 0).table.header.map(
 				(c) => c.text,
 			),
-		).toEqual(['2021', '2022'])
+		).toEqual(['', '2021', '2022'])
+
+		const indexedWorksheet = collectLayoutStacked(
+			splitLines(
+				[
+					'Total output',
+					'',
+					'(a) Primary load',
+					'',
+					'(b) Backup load',
+					'',
+					'Measured across the standard baseline window.',
+					'',
+					'120 kg',
+					'',
+					'45 kg',
+					'',
+					'165 kg',
+					'Metric key: 99',
+				].join('\n'),
+			),
+			0,
+		)
+		expect(indexedWorksheet?.stacked.interrupted).toBe(true)
+		expect(indexedWorksheet?.stacked.entries.map((e) => e.label.text)).toEqual([
+			'Total output',
+			'(a) Primary load',
+			'(b) Backup load',
+		])
+		expect(indexedWorksheet?.stacked.entries.map((e) => e.value.text)).toEqual([
+			'120 kg',
+			'45 kg',
+			'165 kg',
+		])
+		expect(indexedWorksheet?.next).toBe(13)
+
+		const indexedBeforeHeading = collectLayoutStacked(
+			splitLines(
+				[
+					'Total output',
+					'(a) Primary load',
+					'(b) Backup load',
+					'Measured across the standard baseline window.',
+					'120 kg',
+					'45 kg',
+					'165 kg',
+					'## Summary',
+				].join('\n\n'),
+			),
+			0,
+		)
+		expect(indexedBeforeHeading?.stacked.interrupted).toBe(true)
+		expect(indexedBeforeHeading?.next).toBe(13)
+		expect(
+			collectLayoutStacked(splitLines('(a) First\n(b) Second\nNote here.\n10\n20'), 0),
+		).toBeUndefined()
 
 		const blankCardLines = splitLines('PEAK FLOW\n\n240 L/s\n\nCYCLE SPAN\n\n38 hours')
 		const firstBlankCard = collectLayoutCard(blankCardLines, 0, 4)

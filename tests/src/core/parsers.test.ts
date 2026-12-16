@@ -1403,6 +1403,52 @@ describe('parseLayout and parseLayoutProvenance', () => {
 			{ structure: 'card', label: { text: 'CYCLE SPAN' }, value: { text: '38 hours' } },
 		])
 		verifyLayoutSpans(spacedCardsDoc, spacedCardsSpans, spacedCardsText.length)
+
+		const round3LayoutText = [
+			'"Slot","1 unit","2 units"',
+			'"Alpha","12","24"',
+			'"Beta","15","30"',
+			'',
+			' |  | Cycle | ',
+			' | 2019 | 2018 | 2017',
+			'Section: |  |  | ',
+			'Metric A | 10 | 20 | 30',
+			'',
+			'Total output',
+			'',
+			'(a) Primary load',
+			'',
+			'(b) Backup load',
+			'',
+			'Measured across the standard baseline window.',
+			'',
+			'120 kg',
+			'',
+			'45 kg',
+			'',
+			'165 kg',
+			'Metric key: 99',
+		].join('\n')
+		const [round3Doc, round3Spans] = parseLayoutProvenance(round3LayoutText)
+		expect(round3Doc.children.map((node) => node.structure)).toEqual([
+			'table',
+			'table',
+			'stacked',
+			'pair',
+		])
+		expect(round3Doc.children[0]).toMatchObject({
+			structure: 'table',
+			format: 'comma',
+		})
+		expect(round3Doc.children[1]).toMatchObject({
+			structure: 'table',
+			format: 'pipe',
+		})
+		expect(round3Doc.children[2]).toMatchObject({
+			structure: 'stacked',
+			interrupted: true,
+		})
+		verifyLayoutSpans(round3Doc, round3Spans, round3LayoutText.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {

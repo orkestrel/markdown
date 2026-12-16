@@ -1016,18 +1016,19 @@ export function splitTableRow(row: string): readonly string[] {
 }
 
 /**
- * Splits an offset-bearing GFM table row into offset-bearing cells, honoring backslash parity,
- * backtick code spans, and strict outer pipe stripping.
+ * Splits an offset-bearing bare pipe row on every unescaped `|` outside backtick code spans
+ * without stripping leading or trailing outer pipes, honoring backslash parity and preserving
+ * exact UTF-16 `MarkdownSegment` provenance across `k + 1` cells for `k` unescaped pipes.
  *
- * @param row - The offset-bearing table row
- * @returns The row's cells with their original-string coordinates
+ * @param row - The offset-bearing pipe-delimited row
+ * @returns The row's `k + 1` cells with their original-string coordinates
  *
  * @example
  * ```ts
- * splitTableSources(splitLines('| a\\|b |')[0]).map((cell) => cell.text) // [' a|b ']
+ * splitBarePipeSources(splitLines(' | a | b ')[0]).map((cell) => cell.text) // ['', ' a ', ' b']
  * ```
  */
-export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[] {
+export function splitBarePipeSources(row: MarkdownSource): readonly MarkdownSource[] {
 	const source = trimSource(row)
 	const text = source.text
 	const length = text.length
@@ -1036,11 +1037,8 @@ export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[
 	const state = {
 		start: 0,
 		pieceOffset: 0,
-		trailingPipe: false,
-		pipeCount: 0,
 		index: 0,
 	}
-	const hasLeadingPipe = length > 0 && text.charCodeAt(0) === 124
 	while (state.index < length) {
 		const code = text.charCodeAt(state.index)
 		if (code === 92 && state.index + 1 < length && text.charCodeAt(state.index + 1) === 124) {
@@ -1092,8 +1090,6 @@ export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[
 			}
 			cells.push(joinSources(pieces.slice(state.pieceOffset), ''))
 			state.pieceOffset = pieces.length
-			state.pipeCount += 1
-			state.trailingPipe = state.index === length - 1
 			state.index += 1
 			state.start = state.index
 			continue
@@ -1104,11 +1100,27 @@ export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[
 		pieces.push(sliceSource(source, state.start, length))
 	}
 	cells.push(joinSources(pieces.slice(state.pieceOffset), ''))
-	const first = hasLeadingPipe && cells[0] !== undefined && isEmptyString(cells[0].text) ? 1 : 0
+	return cells
+}
+
+/**
+ * Splits an offset-bearing GFM table row into offset-bearing cells, honoring backslash parity,
+ * backtick code spans, and strict outer pipe stripping.
+ *
+ * @param row - The offset-bearing table row
+ * @returns The row's cells with their original-string coordinates
+ *
+ * @example
+ * ```ts
+ * splitTableSources(splitLines('| a\\|b |')[0]).map((cell) => cell.text) // [' a|b ']
+ * ```
+ */
+export function splitTableSources(row: MarkdownSource): readonly MarkdownSource[] {
+	const cells = splitBarePipeSources(row)
+	const first = cells.length >= 2 && isEmptyString(cells[0]?.text ?? '') ? 1 : 0
 	const end =
-		state.trailingPipe &&
 		cells.length - first > 0 &&
-		cells[cells.length - 1] !== undefined &&
+		cells.length >= 2 &&
 		isEmptyString(cells[cells.length - 1]?.text ?? '')
 			? cells.length - 1
 			: cells.length
@@ -2955,6 +2967,14 @@ export function projectHTMLNode(
 ): MarkdownProjection {
 	if (node.category === 'document') return mergeProjections(children)
 	if (UNSAFE_ELEMENTS.includes(node.name)) return createProjection()
+	if (
+		node.name === 'ix:header' ||
+		node.name === 'ix:hidden' ||
+		findAttribute(node, 'hidden') !== undefined ||
+		/(?:^|;)\s*display\s*:\s*none\b/i.test(findAttribute(node, 'style') ?? '')
+	) {
+		return createProjection()
+	}
 	const merged = mergeProjections(children)
 	const level = /^h([1-6])$/.exec(node.name)
 	if (level !== null) {
@@ -5151,9 +5171,16 @@ export function collectLayoutStacked(
 			continue
 		}
 		const trimmed = line.text.trim()
+		const outline = extractOutlineMarker(line)
+		const indexedLabel =
+			splitLabels.length >= 1 &&
+			outline !== undefined &&
+			outline.marker.format === 'lowerAlpha' &&
+			outline.marker.delimiter === '()' &&
+			isLayoutLabel(outline.content.text)
 		if (
 			extractSectionHeader(line, lines[splitScan.index + 1]) !== undefined ||
-			extractOutlineMarker(line) !== undefined ||
+			(outline !== undefined && !indexedLabel) ||
 			extractLayoutPair(line) !== undefined ||
 			/\s(?:=|--|[-–—]|->)\s/.test(trimmed) ||
 			extractFence(line.text) !== undefined ||
@@ -5164,7 +5191,7 @@ export function collectLayoutStacked(
 		) {
 			break
 		}
-		if (isLayoutLabel(line.text)) {
+		if (indexedLabel || isLayoutLabel(line.text)) {
 			splitLabels.push(trimSource(line))
 			splitScan.trailingBlank = false
 			splitScan.index += 1
@@ -5245,7 +5272,10 @@ export function collectLayoutStacked(
 				valCursor.ok &&
 				splitValues.length === splitCount &&
 				firstSplitValOk &&
-				(afterSplit === undefined || isBlankLine(afterSplit.text))
+				(afterSplit === undefined ||
+					isBlankLine(afterSplit.text) ||
+					extractLayoutPair(afterSplit) !== undefined ||
+					extractSectionHeader(afterSplit) !== undefined)
 			) {
 				const entries: LayoutStackedEntry[] = splitLabels.map((label, idx) => ({
 					label,
@@ -5259,6 +5289,28 @@ export function collectLayoutStacked(
 		}
 	}
 	return undefined
+}
+
+/**
+ * Checks whether `row` is uniformly wrapped in leading and trailing outer pipes with non-empty
+ * inner boundary cells, so bare pipe tables can safely strip outer pipes without swallowing empty
+ * leading/trailing columns.
+ *
+ * @param row - Offset-bearing pipe row source
+ * @returns True if `row` has outer pipes and non-empty first and last inner cells; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesOuterPipeRow(splitLines('| a | b |')[0]) // true
+ * ```
+ */
+export function matchesOuterPipeRow(row: MarkdownSource): boolean {
+	const trimmed = row.text.trim()
+	if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) return false
+	const inner = splitTableSources(row).map(trimSource)
+	const first = inner[0]
+	const last = inner[inner.length - 1]
+	return first !== undefined && last !== undefined && first.text.length > 0 && last.text.length > 0
 }
 
 /**
@@ -5305,16 +5357,12 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 		return false
 	}
 	if (isTableStart(first.text, second.text)) return false
-	const rawFirstCells = splitTableSources(first).map(trimSource)
-	const secondCells = splitTableSources(second).map(trimSource)
-	const prependEmptyHeader =
-		first.text.trimStart().startsWith('|') &&
-		!first.text.trimEnd().endsWith('|') &&
-		!second.text.trimStart().startsWith('|') &&
-		rawFirstCells.length + 1 === secondCells.length
-	const firstCells = prependEmptyHeader
-		? [{ text: '', segments: [] }, ...rawFirstCells]
-		: rawFirstCells
+	const splitRow =
+		matchesOuterPipeRow(first) && matchesOuterPipeRow(second)
+			? splitTableSources
+			: splitBarePipeSources
+	const firstCells = splitRow(first).map(trimSource)
+	const secondCells = splitRow(second).map(trimSource)
 	if (firstCells.length < 2 || secondCells.length !== firstCells.length) return false
 	if (firstCells.some((cell) => cell.text.length > 120)) return false
 	if (secondCells.some((cell) => cell.text.length > 120)) return false
@@ -5358,20 +5406,23 @@ export function collectLayoutCommaTable(
 			line.text.includes('|') ||
 			line.text.includes(' :: ') ||
 			line.text.includes(' => ') ||
-			line.text.includes(';') ||
 			!line.text.includes(',') ||
 			extractLayoutPair(line) !== undefined ||
-			/[.?!]$/.test(trimmed)
+			(!trimmed.endsWith('"') && /[.?!]$/.test(trimmed))
 		) {
 			break
 		}
 		const cells: MarkdownSource[] = []
-		const scan = { cellStart: 0, inQuotes: false }
+		const scan = { cellStart: 0, inQuotes: false, hasUnquotedSemicolon: false }
 		for (let chIdx = 0; chIdx < line.text.length; chIdx += 1) {
 			const code = line.text.charCodeAt(chIdx)
 			if (code === 34) {
 				scan.inQuotes = !scan.inQuotes
 				continue
+			}
+			if (code === 59 && !scan.inQuotes) {
+				scan.hasUnquotedSemicolon = true
+				break
 			}
 			if (code === 44 && !scan.inQuotes) {
 				cells.push(trimSource(sliceSource(line, scan.cellStart, chIdx)))
@@ -5379,14 +5430,25 @@ export function collectLayoutCommaTable(
 			}
 		}
 		cells.push(trimSource(sliceSource(line, scan.cellStart, line.text.length)))
-		if (scan.inQuotes || cells.length < 2 || cells.length > 16) break
-		if (cells.some((cell) => cell.text.length > 80)) break
+		const unquotedCells = cells.map((cell) =>
+			cell.text.length >= 2 && cell.text.startsWith('"') && cell.text.endsWith('"')
+				? sliceSource(cell, 1, cell.text.length - 1)
+				: cell,
+		)
+		if (
+			scan.hasUnquotedSemicolon ||
+			scan.inQuotes ||
+			unquotedCells.length < 2 ||
+			unquotedCells.length > 16
+		)
+			break
+		if (unquotedCells.some((cell) => cell.text.length > 80)) break
 		if (colState.expected === 0) {
-			colState.expected = cells.length
-		} else if (cells.length !== colState.expected) {
+			colState.expected = unquotedCells.length
+		} else if (unquotedCells.length !== colState.expected) {
 			break
 		}
-		rawRows.push(cells)
+		rawRows.push(unquotedCells)
 	}
 	if (rawRows.length < 3 || colState.expected < 2) return undefined
 	const header = rawRows[0]
@@ -5396,11 +5458,12 @@ export function collectLayoutCommaTable(
 			(cell) =>
 				cell.text.length === 0 ||
 				cell.text.length > 48 ||
-				cell.text.split(/\s+/).length > 5 ||
-				!/^[A-Za-z]/u.test(cell.text) ||
+				cell.text.split(/\s+/).length > 6 ||
 				cell.text.includes(': ') ||
-				cell.text.endsWith(':'),
-		)
+				cell.text.endsWith(':') ||
+				!/^[A-Za-z0-9$€£¥%#(]/u.test(cell.text),
+		) ||
+		!header.some((c) => /^[A-Za-z]/u.test(c.text))
 	) {
 		return undefined
 	}
@@ -5441,16 +5504,12 @@ export function collectLayoutPipeTable(
 	const firstLine = lines[start] ?? { text: '', segments: [] }
 	const secondLine = lines[start + 1]
 	const hasDelimiter = isTableStart(firstLine.text, secondLine?.text)
-	const rawHeader = splitTableSources(firstLine).map(trimSource)
-	const secondCells = !hasDelimiter && secondLine !== undefined ? splitTableSources(secondLine) : []
-	const prependEmptyHeader =
-		!hasDelimiter &&
-		secondLine !== undefined &&
-		firstLine.text.trimStart().startsWith('|') &&
-		!firstLine.text.trimEnd().endsWith('|') &&
-		!secondLine.text.trimStart().startsWith('|') &&
-		rawHeader.length + 1 === secondCells.length
-	const header = prependEmptyHeader ? [{ text: '', segments: [] }, ...rawHeader] : rawHeader
+	const splitRow =
+		hasDelimiter ||
+		(matchesOuterPipeRow(firstLine) && secondLine !== undefined && matchesOuterPipeRow(secondLine))
+			? splitTableSources
+			: splitBarePipeSources
+	const header = splitRow(firstLine).map(trimSource)
 	const columns = header.length
 	const alignList = hasDelimiter ? delimiterToAlignments(secondLine?.text ?? '') : []
 	const align = Array.from({ length: columns }, (_, column) => alignList[column] ?? null)
@@ -5471,7 +5530,7 @@ export function collectLayoutPipeTable(
 		) {
 			break
 		}
-		const cells = splitTableSources(lines[index] ?? { text: '', segments: [] })
+		const cells = splitRow(lines[index] ?? { text: '', segments: [] })
 		if (
 			!hasDelimiter &&
 			(cells.length !== columns || cells.some((c) => c.text.trim().length > 120))
