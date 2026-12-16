@@ -4274,6 +4274,8 @@ export function isLayoutLabel(line: string): boolean {
 	if (/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)) return false
 	if (
 		trimmed.includes(': ') ||
+		trimmed.includes(' :: ') ||
+		trimmed.includes(' => ') ||
 		trimmed.includes(' -- ') ||
 		trimmed.includes(' = ') ||
 		trimmed.includes(' - ') ||
@@ -4536,8 +4538,9 @@ export function extractSectionHeader(
 }
 
 /**
- * Extracts an explicit inline key-value `LayoutPair` (`label: value` forward or `value -- label`
- * rotated) while preserving exact UTF-16 `MarkdownSegment` provenance on both `label` and `value`.
+ * Extracts an explicit inline key-value `LayoutPair` (`label: value`, `label :: value`, or
+ * `[label] => value` forward; `value -- label` rotated) while preserving exact UTF-16
+ * `MarkdownSegment` provenance on both `label` and `value`.
  *
  * @param source - Single line source to inspect
  * @returns Extracted `LayoutPair`, or `undefined` when the line is not an explicit pair
@@ -4559,8 +4562,49 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 			return { structure: 'pair', direction: 'rotated', label: right, value: left }
 		}
 	}
+	if (!raw.includes('|') && !raw.includes(';')) {
+		const arrowIndex = raw.indexOf(' => ')
+		const dcIndex = arrowIndex > 0 ? -1 : raw.indexOf(' :: ')
+		const sepIndex = arrowIndex > 0 ? arrowIndex : dcIndex
+		if (sepIndex > 0 && raw.indexOf(arrowIndex > 0 ? ' => ' : ' :: ', sepIndex + 4) === -1) {
+			const leftRaw = trimSource(sliceSource(source, 0, sepIndex))
+			const right = trimSource(sliceSource(source, sepIndex + 4, raw.length))
+			const innerBracket =
+				arrowIndex > 0 &&
+				leftRaw.text.startsWith('[') &&
+				leftRaw.text.endsWith(']') &&
+				!leftRaw.text.slice(1, -1).includes('[') &&
+				!leftRaw.text.slice(1, -1).includes(']')
+			const left = innerBracket
+				? trimSource(sliceSource(leftRaw, 1, leftRaw.text.length - 1))
+				: leftRaw
+			const firstChar = left.text[0] ?? ''
+			if (
+				right.text.length > 0 &&
+				!right.text.endsWith(':') &&
+				!(
+					/[.?!]\s+\S/u.test(right.text) &&
+					(right.text.includes(':') || !/[.?!;]$/.test(right.text))
+				) &&
+				left.text.length > 0 &&
+				left.text.length <= 64 &&
+				/^[A-Za-z]/u.test(left.text) &&
+				!/[.?!;]\s+\S/u.test(left.text) &&
+				!left.text.includes('://') &&
+				!left.text.includes(' - ') &&
+				!left.text.includes(' -- ') &&
+				!left.text.includes(' = ') &&
+				!left.text.includes(' -> ') &&
+				!['[', '>', '`', '#', '*'].includes(firstChar) &&
+				!/[?!.,;]$/.test(left.text) &&
+				left.text.split(/\s+/).length <= 7
+			) {
+				return { structure: 'pair', direction: 'forward', label: left, value: right }
+			}
+		}
+	}
 	const colonIndex = raw.indexOf(': ')
-	if (colonIndex > 0) {
+	if (colonIndex > 0 && raw[colonIndex - 1] !== ':') {
 		const schemePrefix = raw.slice(0, colonIndex + 3)
 		if (schemePrefix.includes('://')) return undefined
 		const left = trimSource(sliceSource(source, 0, colonIndex))
@@ -4581,7 +4625,7 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 			!left.text.includes(' = ') &&
 			!left.text.includes(' -> ') &&
 			!['[', '>', '`', '#', '*'].includes(firstChar) &&
-			!/[?!.,;]$/.test(left.text) &&
+			!/[:?!.,;]$/.test(left.text) &&
 			left.text.split(/\s+/).length <= 7
 		) {
 			return { structure: 'pair', direction: 'forward', label: left, value: right }
@@ -5218,8 +5262,160 @@ export function collectLayoutStacked(
 }
 
 /**
- * Collects a contiguous pipe-delimited table as a `LayoutTable` (`format: 'pipe'`) with exact
- * unwrapped cell `MarkdownSource` provenance.
+ * Checks whether `lines` at `start` and `start + 1` open a delimiter-less pipe table (two
+ * consecutive pipe-separated rows with matching `>= 2` column counts and no GFM delimiter row or
+ * inline ledger separators).
+ *
+ * @param lines - Document line sources
+ * @param start - Candidate header row index
+ * @returns True if a delimiter-less pipe table starts at `start`; false otherwise
+ *
+ * @example
+ * ```ts
+ * isBarePipeTableStart(splitLines('Metric | Value\nLoad | 12'), 0) // true
+ * ```
+ */
+export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: number): boolean {
+	const first = lines[start]
+	const second = lines[start + 1]
+	if (first === undefined || second === undefined) return false
+	if (isBlankLine(first.text) || isBlankLine(second.text)) return false
+	if (countIndent(first.text) >= 4 || countIndent(second.text) >= 4) return false
+	if (
+		extractHeading(first.text) !== undefined ||
+		extractHeading(second.text) !== undefined ||
+		extractFence(first.text) !== undefined ||
+		extractFence(second.text) !== undefined ||
+		isThematicBreak(first.text) ||
+		isThematicBreak(second.text) ||
+		isQuote(first.text) ||
+		isQuote(second.text) ||
+		(extractListItem(first.text) !== undefined && (extractListItem(first.text)?.indent ?? 0) < 4) ||
+		(extractListItem(second.text) !== undefined && (extractListItem(second.text)?.indent ?? 0) < 4)
+	) {
+		return false
+	}
+	if (!first.text.includes('|') || !second.text.includes('|')) return false
+	if (
+		first.text.includes(' :: ') ||
+		second.text.includes(' :: ') ||
+		first.text.includes(' => ') ||
+		second.text.includes(' => ')
+	) {
+		return false
+	}
+	if (isTableStart(first.text, second.text)) return false
+	const firstCells = splitTableSources(first).map(trimSource)
+	const secondCells = splitTableSources(second).map(trimSource)
+	if (firstCells.length < 2 || secondCells.length !== firstCells.length) return false
+	if (firstCells.some((cell) => cell.text.length > 120)) return false
+	if (secondCells.some((cell) => cell.text.length > 120)) return false
+	if (secondCells.every((cell) => cell.text.length === 0)) return false
+	const nonEmpty = [...firstCells, ...secondCells].filter((cell) => cell.text.length > 0)
+	if (nonEmpty.length === 0 || nonEmpty.every((cell) => /[.?!]$/.test(cell.text))) return false
+	return true
+}
+
+/**
+ * Collects a contiguous comma-separated multi-column table starting at `start`, returning the
+ * `LayoutTable` (`format: 'comma'`) and next unconsumed line index when at least three rectangular
+ * rows carry a clean column header and at least one numeric body cell.
+ *
+ * @param lines - Document line sources
+ * @param start - Candidate header row index
+ * @returns Parsed comma table and next index, or `undefined`
+ *
+ * @example
+ * ```ts
+ * collectLayoutCommaTable(splitLines('metric,value\nload,10\nflow,20'), 0)?.table.rows.length // 2
+ * ```
+ */
+export function collectLayoutCommaTable(
+	lines: readonly MarkdownSource[],
+	start: number,
+): { readonly table: LayoutTable; readonly next: number } | undefined {
+	const rawRows: Array<readonly MarkdownSource[]> = []
+	const colState = { expected: 0 }
+	for (let index = start; index < lines.length; index += 1) {
+		const line = lines[index]
+		if (line === undefined || isBlankLine(line.text)) break
+		const trimmed = line.text.trim()
+		if (
+			countIndent(line.text) >= 4 ||
+			extractHeading(line.text) !== undefined ||
+			extractFence(line.text) !== undefined ||
+			isThematicBreak(line.text) ||
+			isQuote(line.text) ||
+			(extractListItem(line.text) !== undefined && (extractListItem(line.text)?.indent ?? 0) < 4) ||
+			line.text.includes('|') ||
+			line.text.includes(' :: ') ||
+			line.text.includes(' => ') ||
+			line.text.includes(';') ||
+			!line.text.includes(',') ||
+			extractLayoutPair(line) !== undefined ||
+			/[.?!]$/.test(trimmed)
+		) {
+			break
+		}
+		const cells: MarkdownSource[] = []
+		const scan = { cellStart: 0, inQuotes: false }
+		for (let chIdx = 0; chIdx < line.text.length; chIdx += 1) {
+			const code = line.text.charCodeAt(chIdx)
+			if (code === 34) {
+				scan.inQuotes = !scan.inQuotes
+				continue
+			}
+			if (code === 44 && !scan.inQuotes) {
+				cells.push(trimSource(sliceSource(line, scan.cellStart, chIdx)))
+				scan.cellStart = chIdx + 1
+			}
+		}
+		cells.push(trimSource(sliceSource(line, scan.cellStart, line.text.length)))
+		if (scan.inQuotes || cells.length < 2 || cells.length > 16) break
+		if (cells.some((cell) => cell.text.length > 80)) break
+		if (colState.expected === 0) {
+			colState.expected = cells.length
+		} else if (cells.length !== colState.expected) {
+			break
+		}
+		rawRows.push(cells)
+	}
+	if (rawRows.length < 3 || colState.expected < 2) return undefined
+	const header = rawRows[0]
+	if (
+		header === undefined ||
+		header.some(
+			(cell) =>
+				cell.text.length === 0 ||
+				cell.text.length > 48 ||
+				cell.text.split(/\s+/).length > 5 ||
+				!/^[A-Za-z]/u.test(cell.text) ||
+				cell.text.includes(': ') ||
+				cell.text.endsWith(':'),
+		)
+	) {
+		return undefined
+	}
+	const bodyRows = rawRows.slice(1)
+	const hasNumericValue = bodyRows.some((row) =>
+		row.slice(1).some((cell) => /^[+-]?[$€£¥]?\d/u.test(cell.text)),
+	)
+	if (!hasNumericValue) return undefined
+	return {
+		table: {
+			structure: 'table',
+			format: 'comma',
+			header,
+			rows: bodyRows,
+			align: Array.from({ length: colState.expected }, () => null),
+		},
+		next: start + rawRows.length,
+	}
+}
+
+/**
+ * Collects a contiguous pipe-delimited table (GFM delimited or bare multi-row pipe columns) as a
+ * `LayoutTable` (`format: 'pipe'`) with exact unwrapped cell `MarkdownSource` provenance.
  *
  * @param lines - Document line sources
  * @param start - Index of the header row
@@ -5234,17 +5430,22 @@ export function collectLayoutPipeTable(
 	lines: readonly MarkdownSource[],
 	start: number,
 ): { readonly table: LayoutTable; readonly next: number } {
-	const header = splitTableSources(lines[start] ?? { text: '', segments: [] }).map(trimSource)
+	const firstLine = lines[start] ?? { text: '', segments: [] }
+	const secondLine = lines[start + 1]
+	const hasDelimiter = isTableStart(firstLine.text, secondLine?.text)
+	const header = splitTableSources(firstLine).map(trimSource)
 	const columns = header.length
-	const alignList = delimiterToAlignments(lines[start + 1]?.text ?? '')
+	const alignList = hasDelimiter ? delimiterToAlignments(secondLine?.text ?? '') : []
 	const align = Array.from({ length: columns }, (_, column) => alignList[column] ?? null)
 	const rows: Array<readonly MarkdownSource[]> = []
-	const state = { next: start + 2 }
-	for (let index = start + 2; index < lines.length; index += 1) {
+	const bodyStart = hasDelimiter ? start + 2 : start + 1
+	const state = { next: bodyStart }
+	for (let index = bodyStart; index < lines.length; index += 1) {
 		const rawLine = lines[index]?.text ?? ''
 		if (
 			isBlankLine(rawLine) ||
 			!rawLine.includes('|') ||
+			(!hasDelimiter && (rawLine.includes(' :: ') || rawLine.includes(' => '))) ||
 			extractHeading(rawLine) !== undefined ||
 			extractFence(rawLine) !== undefined ||
 			isThematicBreak(rawLine) ||
@@ -5254,6 +5455,12 @@ export function collectLayoutPipeTable(
 			break
 		}
 		const cells = splitTableSources(lines[index] ?? { text: '', segments: [] })
+		if (
+			!hasDelimiter &&
+			(cells.length !== columns || cells.some((c) => c.text.trim().length > 120))
+		) {
+			break
+		}
 		rows.push(
 			Array.from({ length: columns }, (_, column) =>
 				trimSource(cells[column] ?? { text: '', segments: [] }),

@@ -753,9 +753,10 @@ export interface OutlineMarker {
 }
 
 /**
- * Names how a `LayoutTable` was delimited in source text (`pipe` or `whitespace`-aligned columns).
+ * Names how a `LayoutTable` was delimited in source text (`pipe`, `whitespace`-aligned, or
+ * `comma`-separated columns).
  */
-export type LayoutTableFormat = 'pipe' | 'whitespace'
+export type LayoutTableFormat = 'pipe' | 'whitespace' | 'comma'
 
 /**
  * Names whether a `LayoutPair` placed its label before its separator (`forward`) or its value
@@ -815,11 +816,12 @@ export interface LayoutOutline {
 }
 
 /**
- * Represents a pipe-delimited or space-aligned multi-column table in a plain-text or PDF layout.
+ * Represents a pipe-delimited, space-aligned, or comma-separated multi-column table in a
+ * plain-text or PDF layout.
  */
 export interface LayoutTable {
 	readonly structure: 'table'
-	/** Holds whether columns came from `pipe` markers or aligned `whitespace` gutters. */
+	/** Holds whether columns came from `pipe` markers, aligned `whitespace` gutters, or `comma` separators. */
 	readonly format: LayoutTableFormat
 	/** Holds each column's unwrapped header cell source. */
 	readonly header: readonly MarkdownSource[]
@@ -841,7 +843,7 @@ export interface LayoutCard {
 }
 
 /**
- * Represents an explicit inline key-value line (`label: value` or `value -- label`).
+ * Represents an explicit inline key-value line (`label: value`, `label :: value`, `[label] => value`, or `value -- label`).
  */
 export interface LayoutPair {
 	readonly structure: 'pair'

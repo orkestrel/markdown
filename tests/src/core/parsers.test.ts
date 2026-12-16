@@ -1330,6 +1330,54 @@ describe('parseLayout and parseLayoutProvenance', () => {
 			'pair',
 		])
 		verifyLayoutSpans(introPairsDoc, introPairsSpans, introColonPairsText.length)
+
+		const barePipeAfterProse = [
+			'Observed measurements across the interval:',
+			'in units | col_alpha | col_beta',
+			'2013 | 1338 | 221',
+			'2014 | 2048 | 475',
+			'( a ) note outside table rows.',
+		].join('\n')
+		const [bareDoc, bareSpans] = parseLayoutProvenance(barePipeAfterProse)
+		expect(bareDoc.children.map((node) => node.structure)).toEqual([
+			'paragraph',
+			'table',
+			'paragraph',
+		])
+		expect(bareDoc.children[1]).toMatchObject({ structure: 'table', format: 'pipe' })
+		verifyLayoutSpans(bareDoc, bareSpans, barePipeAfterProse.length)
+
+		const commaAfterHeaderText = [
+			'Input block:',
+			'field,measured',
+			'metric_load,691.7',
+			'metric_flow,222.1',
+			'End marker:',
+		].join('\n')
+		const [commaDoc, commaSpans] = parseLayoutProvenance(commaAfterHeaderText)
+		expect(commaDoc.children.map((node) => node.structure)).toEqual([
+			'paragraph',
+			'table',
+			'paragraph',
+		])
+		expect(commaDoc.children[1]).toMatchObject({ structure: 'table', format: 'comma' })
+		verifyLayoutSpans(commaDoc, commaSpans, commaAfterHeaderText.length)
+
+		const arrowSpecAndLedger = [
+			'metric_temp :: 307.4 | metric_load :: 637',
+			'',
+			'[metric_load] => 356.9',
+			'[metric_flow] => 335.1',
+			'metric_temp :: 307.4',
+		].join('\n')
+		const [specDoc, specSpans] = parseLayoutProvenance(arrowSpecAndLedger)
+		expect(specDoc.children.map((node) => node.structure)).toEqual([
+			'paragraph',
+			'pair',
+			'pair',
+			'pair',
+		])
+		verifyLayoutSpans(specDoc, specSpans, arrowSpecAndLedger.length)
 	})
 
 	it('unescapes \\| inside backticked table cells without splitting columns and keeps UTF-16 spans exact', () => {

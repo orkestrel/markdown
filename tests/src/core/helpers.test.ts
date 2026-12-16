@@ -44,6 +44,7 @@ import {
 	trimTrailing,
 	collectList,
 	collectLayoutCard,
+	collectLayoutCommaTable,
 	collectLayoutOutline,
 	collectLayoutPipeTable,
 	collectLayoutStacked,
@@ -64,6 +65,7 @@ import {
 	foldMarkdownTree,
 	htmlToMarkdown,
 	countIndent,
+	isBarePipeTableStart,
 	isBlankLine,
 	stripColumnIndent,
 	unwrapLayoutSources,
@@ -3501,5 +3503,64 @@ describe('layout helpers', () => {
 		walkLayoutNodes(sample, (node) => seen.push(node.structure))
 		expect(seen).toEqual(['section', 'paragraph'])
 		expect(flattenLayoutText(sample)).toBe('Top\nBody')
+	})
+
+	it('extracts double-colon and bracket-arrow pairs, bare pipe tables, and comma tables', () => {
+		const bracketArrow = splitLines('[metric_load] => 356.9')[0]
+		const plainArrow = splitLines('metric_rate => 173.4')[0]
+		const doubleColon = splitLines('metric_temp :: 307.4')[0]
+		const multiLedger = splitLines('metric_temp :: 307.4 | metric_load :: 637')[0]
+		const numberedBracket = splitLines('[1] => heading')[0]
+		if (!bracketArrow || !plainArrow || !doubleColon || !multiLedger || !numberedBracket) {
+			throw new Error('expected test lines')
+		}
+		expect(extractLayoutPair(bracketArrow)).toMatchObject({
+			structure: 'pair',
+			direction: 'forward',
+			label: { text: 'metric_load' },
+			value: { text: '356.9' },
+		})
+		expect(extractLayoutPair(plainArrow)).toMatchObject({
+			structure: 'pair',
+			direction: 'forward',
+			label: { text: 'metric_rate' },
+			value: { text: '173.4' },
+		})
+		expect(extractLayoutPair(doubleColon)).toMatchObject({
+			structure: 'pair',
+			direction: 'forward',
+			label: { text: 'metric_temp' },
+			value: { text: '307.4' },
+		})
+		expect(extractLayoutPair(multiLedger)).toBeUndefined()
+		expect(extractLayoutPair(numberedBracket)).toBeUndefined()
+		expect(isLayoutLabel('metric_temp :: 307.4')).toBe(false)
+		expect(isLayoutLabel('[metric_load] => 356.9')).toBe(false)
+
+		const barePipeLines = splitLines('Period | Group A | Group B\n2013 | 120 | 45\n2014 | 150 | 60')
+		expect(isBarePipeTableStart(barePipeLines, 0)).toBe(true)
+		const barePipeTable = collectLayoutPipeTable(barePipeLines, 0)
+		expect(barePipeTable.table.format).toBe('pipe')
+		expect(barePipeTable.table.header.map((c) => c.text)).toEqual(['Period', 'Group A', 'Group B'])
+		expect(barePipeTable.table.rows).toHaveLength(2)
+		expect(barePipeTable.next).toBe(3)
+
+		expect(isBarePipeTableStart(splitLines('a :: 1 | b :: 2\nc :: 3 | d :: 4'), 0)).toBe(false)
+		expect(isBarePipeTableStart(splitLines('Item 10 | Note 20'), 0)).toBe(false)
+
+		const commaLines = splitLines(
+			'field,measured,unit\nmetric_load,"1,250",kg\nmetric_flow,222.1,L',
+		)
+		const commaTable = collectLayoutCommaTable(commaLines, 0)
+		expect(commaTable?.table.format).toBe('comma')
+		expect(commaTable?.table.header.map((c) => c.text)).toEqual(['field', 'measured', 'unit'])
+		expect(commaTable?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['metric_load', '"1,250"', 'kg'],
+			['metric_flow', '222.1', 'L'],
+		])
+		expect(commaTable?.next).toBe(3)
+
+		expect(collectLayoutCommaTable(splitLines('a,b\nalpha,beta\ngamma,delta'), 0)).toBeUndefined()
+		expect(collectLayoutCommaTable(splitLines('k: 1, m: 2\na,10\nb,20'), 0)).toBeUndefined()
 	})
 })

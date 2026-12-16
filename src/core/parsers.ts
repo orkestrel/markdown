@@ -21,6 +21,7 @@ import type {
 import {
 	coalesceText,
 	collectLayoutCard,
+	collectLayoutCommaTable,
 	collectLayoutOutline,
 	collectLayoutPipeTable,
 	collectLayoutStacked,
@@ -34,6 +35,7 @@ import {
 	extractOutlineMarker,
 	extractSectionHeader,
 	extractSetextLevel,
+	isBarePipeTableStart,
 	isBlankLine,
 	isFenceClose,
 	isQuote,
@@ -528,7 +530,10 @@ export function parseLayoutBlocks(
 			cursor.index += sectionHeader.consumed
 			continue
 		}
-		if (isTableStart(line.text, lines[cursor.index + 1]?.text)) {
+		if (
+			isTableStart(line.text, lines[cursor.index + 1]?.text) ||
+			isBarePipeTableStart(lines, cursor.index)
+		) {
 			const start = cursor.index
 			const pipeTable = collectLayoutPipeTable(lines, start)
 			if (spans !== undefined) {
@@ -562,6 +567,24 @@ export function parseLayoutBlocks(
 				rootChildren.push(wsTable.table)
 			}
 			cursor.index = wsTable.next
+			continue
+		}
+		const commaTable = collectLayoutCommaTable(lines, cursor.index)
+		if (commaTable !== undefined) {
+			const start = cursor.index
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(start, commaTable.next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(commaTable.table, span)
+			}
+			const activeSection = sectionStack[sectionStack.length - 1]
+			if (activeSection !== undefined) {
+				activeSection.children.push(commaTable.table)
+				for (const s of sectionStack) s.endBox.value = commaTable.next
+			} else {
+				rootChildren.push(commaTable.table)
+			}
+			cursor.index = commaTable.next
 			continue
 		}
 		if (extractOutlineMarker(line, tab) !== undefined) {
@@ -642,6 +665,8 @@ export function parseLayoutBlocks(
 				isQuote(candidate.text) ||
 				extractSectionHeader(candidate, lines[cursor.index + 1], tab) !== undefined ||
 				isTableStart(candidate.text, lines[cursor.index + 1]?.text) ||
+				isBarePipeTableStart(lines, cursor.index) ||
+				collectLayoutCommaTable(lines, cursor.index) !== undefined ||
 				extractOutlineMarker(candidate, tab) !== undefined ||
 				(nextPair !== undefined &&
 					(nextPair.direction === 'rotated' ||

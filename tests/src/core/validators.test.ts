@@ -113,6 +113,12 @@ describe('layout AST validators', () => {
 			isLayoutTable({ structure: 'table', format: 'pipe', header: [], rows: [], align: [] }),
 		).toBe(true)
 		expect(
+			isLayoutTable({ structure: 'table', format: 'comma', header: [], rows: [], align: [] }),
+		).toBe(true)
+		expect(
+			isLayoutTable({ structure: 'table', format: 'tab', header: [], rows: [], align: [] }),
+		).toBe(false)
+		expect(
 			isLayoutOutline({ structure: 'outline', format: 'bullet', delimiter: '-', entries: [] }),
 		).toBe(true)
 		expect(
