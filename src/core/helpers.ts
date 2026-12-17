@@ -803,7 +803,15 @@ export function isThematicBreak(line: string): boolean {
  * ```
  */
 export function isTableStart(header: string, delimiter: string | undefined): boolean {
-	if (delimiter === undefined || !header.includes('|') || countIndent(delimiter) >= 4) return false
+	if (
+		delimiter === undefined ||
+		!header.includes('|') ||
+		!delimiter.includes('-') ||
+		/[^|\-:\s]/.test(delimiter) ||
+		countIndent(delimiter) >= 4
+	) {
+		return false
+	}
 	const cells = splitTableRow(delimiter)
 	if (cells.length === 0 || splitTableRow(header).length !== cells.length) return false
 	for (const cell of cells) {
@@ -1795,6 +1803,9 @@ export function collectLinkDefinitions(
 	readonly links: ReadonlyMap<string, string>
 	readonly consumed: ReadonlySet<number>
 } {
+	if (!lines.some((line) => line.text.includes(']:'))) {
+		return { links: new Map<string, string>(), consumed: new Set<number>() }
+	}
 	const links = new Map<string, string>()
 	const consumed = new Set<number>()
 	const scanState = { index: 0, fenceMarker: '', inParagraph: false, inTable: false }
@@ -5048,7 +5059,8 @@ export function unwrapLayoutSources(sources: readonly MarkdownSource[]): Markdow
 export function isLayoutLabel(line: string): boolean {
 	const trimmed = line.trim()
 	if (trimmed.length === 0 || trimmed.length > 48) return false
-	if (/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)) return false
+	const lastChar = trimmed[trimmed.length - 1] ?? ''
+	if ('.?!;,:'.includes(lastChar)) return false
 	if (
 		trimmed.includes(': ') ||
 		trimmed.includes(' :: ') ||
@@ -5060,11 +5072,9 @@ export function isLayoutLabel(line: string): boolean {
 	) {
 		return false
 	}
+	if (/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)) return false
 	if (/\d/.test(trimmed) && /\s\/\s/.test(trimmed)) return false
-	const lastChar = trimmed[trimmed.length - 1] ?? ''
-	if ('.?!;,:'.includes(lastChar)) return false
-	const words = trimmed.split(/\s+/)
-	return words.length <= 5
+	return trimmed.split(/\s+/).length <= 5
 }
 
 /**
@@ -5235,17 +5245,18 @@ export function extractSectionHeader(
 	  }
 	| undefined {
 	if (computeColumnIndent(source.text, tab) >= 4) return undefined
-	const atx = extractHeading(source.text)
+	const atx = source.text.includes('#') ? extractHeading(source.text) : undefined
 	if (atx !== undefined) {
 		const trimmedStart = source.text.length - source.text.trimStart().length
 		const marker = sliceSource(source, trimmedStart, trimmedStart + atx.level)
 		const title = trimSource(sliceSource(source, atx.offset, atx.offset + atx.text.length))
 		return { level: atx.level, marker, title, consumed: 1 }
 	}
-	const divisionMatch =
-		/^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/.exec(
-			source.text,
-		)
+	const divisionMatch = /^[ \t]*(?:Part|Chapter|Section|Appendix)[ \t]/i.test(source.text)
+		? /^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/.exec(
+				source.text,
+			)
+		: null
 	if (divisionMatch !== null && divisionMatch[1] !== undefined) {
 		const rawMarker = divisionMatch[1]
 		const lead = source.text.length - source.text.trimStart().length
@@ -5259,7 +5270,9 @@ export function extractSectionHeader(
 				: marker
 		return { level, marker, title, consumed: 1 }
 	}
-	const dottedMatch = /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/.exec(source.text)
+	const dottedMatch = /\d\./.test(source.text)
+		? /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/.exec(source.text)
+		: null
 	if (dottedMatch !== null && dottedMatch[1] !== undefined && dottedMatch[2] !== undefined) {
 		const rawMarker = dottedMatch[1]
 		const body = dottedMatch[2].trim()
@@ -5298,16 +5311,16 @@ export function extractSectionHeader(
 			}
 		}
 	}
-	if (
-		next !== undefined &&
-		!isBlankLine(source.text) &&
-		extractFence(source.text) === undefined &&
-		!isQuote(source.text) &&
-		!isThematicBreak(source.text) &&
-		extractOutlineMarker(source, tab) === undefined
-	) {
+	if (next !== undefined) {
 		const setext = extractSetextLevel(next.text)
-		if (setext !== undefined) {
+		if (
+			setext !== undefined &&
+			!isBlankLine(source.text) &&
+			extractFence(source.text) === undefined &&
+			!isQuote(source.text) &&
+			!isThematicBreak(source.text) &&
+			extractOutlineMarker(source, tab) === undefined
+		) {
 			return { level: setext, title: trimSource(source), consumed: 2 }
 		}
 	}
@@ -5329,83 +5342,101 @@ export function extractSectionHeader(
  */
 export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefined {
 	const raw = source.text
-	const trimmed = trimSource(source)
-	if (trimmed.text.length === 0) return undefined
 	const rotIndex = raw.indexOf(' -- ')
+	const hasArrow = raw.includes(' => ')
+	const hasDoubleColon = !hasArrow && raw.includes(' :: ')
+	const colonIndex = raw.indexOf(': ')
+	if (rotIndex <= 0 && !hasArrow && !hasDoubleColon && colonIndex <= 0) {
+		return undefined
+	}
+	if (raw.trim().length === 0) return undefined
 	if (rotIndex > 0 && raw.indexOf(' -- ', rotIndex + 4) === -1) {
-		const left = trimSource(sliceSource(source, 0, rotIndex))
-		const right = trimSource(sliceSource(source, rotIndex + 4, raw.length))
-		if (left.text.length > 0 && left.text.length <= 80 && isLayoutLabel(right.text)) {
-			return { structure: 'pair', direction: 'rotated', label: right, value: left }
+		const leftStr = raw.slice(0, rotIndex).trim()
+		const rightStr = raw.slice(rotIndex + 4).trim()
+		if (leftStr.length > 0 && leftStr.length <= 80 && isLayoutLabel(rightStr)) {
+			return {
+				structure: 'pair',
+				direction: 'rotated',
+				label: trimSource(sliceSource(source, rotIndex + 4, raw.length)),
+				value: trimSource(sliceSource(source, 0, rotIndex)),
+			}
 		}
 	}
-	if (!raw.includes('|') && !raw.includes(';')) {
-		const arrowIndex = raw.indexOf(' => ')
+	if ((hasArrow || hasDoubleColon) && !raw.includes('|') && !raw.includes(';')) {
+		const arrowIndex = hasArrow ? raw.indexOf(' => ') : -1
 		const dcIndex = arrowIndex > 0 ? -1 : raw.indexOf(' :: ')
 		const sepIndex = arrowIndex > 0 ? arrowIndex : dcIndex
 		if (sepIndex > 0 && raw.indexOf(arrowIndex > 0 ? ' => ' : ' :: ', sepIndex + 4) === -1) {
-			const leftRaw = trimSource(sliceSource(source, 0, sepIndex))
-			const right = trimSource(sliceSource(source, sepIndex + 4, raw.length))
+			const leftRawText = raw.slice(0, sepIndex).trim()
+			const rightText = raw.slice(sepIndex + 4).trim()
 			const innerBracket =
 				arrowIndex > 0 &&
-				leftRaw.text.startsWith('[') &&
-				leftRaw.text.endsWith(']') &&
-				!leftRaw.text.slice(1, -1).includes('[') &&
-				!leftRaw.text.slice(1, -1).includes(']')
-			const left = innerBracket
-				? trimSource(sliceSource(leftRaw, 1, leftRaw.text.length - 1))
-				: leftRaw
-			const firstChar = left.text[0] ?? ''
+				leftRawText.startsWith('[') &&
+				leftRawText.endsWith(']') &&
+				!leftRawText.slice(1, -1).includes('[') &&
+				!leftRawText.slice(1, -1).includes(']')
+			const leftText = innerBracket ? leftRawText.slice(1, -1).trim() : leftRawText
+			const firstChar = leftText[0] ?? ''
 			if (
-				right.text.length > 0 &&
-				!right.text.endsWith(':') &&
+				rightText.length > 0 &&
+				!rightText.endsWith(':') &&
 				!(
-					/[.?!]\s+\S/u.test(right.text) &&
-					(right.text.includes(':') || !/[.?!;]$/.test(right.text))
+					/[.?!]\s+\S/u.test(rightText) &&
+					(rightText.includes(':') || !/[.?!;]$/.test(rightText))
 				) &&
-				left.text.length > 0 &&
-				left.text.length <= 64 &&
-				/^[A-Za-z]/u.test(left.text) &&
-				!/[.?!;]\s+\S/u.test(left.text) &&
-				!left.text.includes('://') &&
-				!left.text.includes(' - ') &&
-				!left.text.includes(' -- ') &&
-				!left.text.includes(' = ') &&
-				!left.text.includes(' -> ') &&
+				leftText.length > 0 &&
+				leftText.length <= 64 &&
+				/^[A-Za-z]/u.test(leftText) &&
+				!/[.?!;]\s+\S/u.test(leftText) &&
+				!leftText.includes('://') &&
+				!leftText.includes(' - ') &&
+				!leftText.includes(' -- ') &&
+				!leftText.includes(' = ') &&
+				!leftText.includes(' -> ') &&
 				!['[', '>', '`', '#', '*'].includes(firstChar) &&
-				!/[?!.,;]$/.test(left.text) &&
-				left.text.split(/\s+/).length <= 7
+				!/[?!.,;]$/.test(leftText) &&
+				leftText.split(/\s+/).length <= 7
 			) {
+				const leftRaw = trimSource(sliceSource(source, 0, sepIndex))
+				const right = trimSource(sliceSource(source, sepIndex + 4, raw.length))
+				const left = innerBracket
+					? trimSource(sliceSource(leftRaw, 1, leftRaw.text.length - 1))
+					: leftRaw
 				return { structure: 'pair', direction: 'forward', label: left, value: right }
 			}
 		}
 	}
-	const colonIndex = raw.indexOf(': ')
 	if (colonIndex > 0 && raw[colonIndex - 1] !== ':') {
 		const schemePrefix = raw.slice(0, colonIndex + 3)
 		if (schemePrefix.includes('://')) return undefined
-		const left = trimSource(sliceSource(source, 0, colonIndex))
-		const right = trimSource(sliceSource(source, colonIndex + 2, raw.length))
-		const firstChar = left.text[0] ?? ''
+		const leftText = raw.slice(0, colonIndex).trim()
+		const firstChar = leftText[0] ?? ''
 		if (
-			right.text.length > 0 &&
-			!right.text.endsWith(':') &&
-			!(
-				/[.?!]\s+\S/u.test(right.text) &&
-				(right.text.includes(':') || !/[.?!;]$/.test(right.text))
-			) &&
-			left.text.length > 0 &&
-			left.text.length <= 64 &&
-			!/[.?!;]\s+\S/u.test(left.text) &&
-			!left.text.includes(' - ') &&
-			!left.text.includes(' -- ') &&
-			!left.text.includes(' = ') &&
-			!left.text.includes(' -> ') &&
-			!['[', '>', '`', '#', '*'].includes(firstChar) &&
-			!/[:?!.,;]$/.test(left.text) &&
-			left.text.split(/\s+/).length <= 7
+			leftText.length === 0 ||
+			leftText.length > 64 ||
+			['[', '>', '`', '#', '*'].includes(firstChar) ||
+			/[:?!.,;]$/.test(leftText) ||
+			leftText.includes(' - ') ||
+			leftText.includes(' -- ') ||
+			leftText.includes(' = ') ||
+			leftText.includes(' -> ') ||
+			/[.?!;]\s+\S/u.test(leftText) ||
+			leftText.split(/\s+/).length > 7
 		) {
-			return { structure: 'pair', direction: 'forward', label: left, value: right }
+			return undefined
+		}
+		const rightText = raw.slice(colonIndex + 2).trim()
+		if (
+			rightText.length > 0 &&
+			!rightText.endsWith(':') &&
+			!(/[.?!]\s+\S/u.test(rightText) && (rightText.includes(':') || !/[.?!;]$/.test(rightText)))
+		) {
+			return {
+				structure: 'pair',
+				direction: 'forward',
+				label: trimSource(sliceSource(source, 0, colonIndex)),
+				value: trimSource(sliceSource(source, colonIndex + 2, raw.length)),
+			}
 		}
 	}
 	return undefined
@@ -5430,6 +5461,8 @@ export function collectLayoutWhitespaceTable(
 	start: number,
 	tab = DEFAULT_LAYOUT_TAB,
 ): { readonly table: LayoutTable; readonly next: number } | undefined {
+	const firstLine = lines[start]
+	if (firstLine === undefined || !/\S[ \t]{2,}\S/.test(firstLine.text)) return undefined
 	const rawLines: MarkdownSource[] = []
 	const scanState = { cursor: start }
 	for (; scanState.cursor < lines.length; scanState.cursor += 1) {
@@ -5622,14 +5655,14 @@ export function collectLayoutStacked(
 		const line = lines[cursor.index]
 		if (line === undefined || isBlankLine(line.text)) break
 		if (
+			!isLayoutLabel(line.text) ||
+			/\s(?:=|--|[-–—]|->)\s/.test(line.text.trim()) ||
 			extractSectionHeader(line, lines[cursor.index + 1]) !== undefined ||
 			extractOutlineMarker(line) !== undefined ||
 			extractLayoutPair(line) !== undefined ||
-			/\s(?:=|--|[-–—]|->)\s/.test(line.text.trim()) ||
 			extractFence(line.text) !== undefined ||
 			isQuote(line.text) ||
-			isThematicBreak(line.text) ||
-			!isLayoutLabel(line.text)
+			isThematicBreak(line.text)
 		) {
 			break
 		}
@@ -6139,6 +6172,15 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 	const first = lines[start]
 	const second = lines[start + 1]
 	if (first === undefined || second === undefined) return false
+	if (!first.text.includes('|') || !second.text.includes('|')) return false
+	if (
+		first.text.includes(' :: ') ||
+		second.text.includes(' :: ') ||
+		first.text.includes(' => ') ||
+		second.text.includes(' => ')
+	) {
+		return false
+	}
 	if (isBlankLine(first.text) || isBlankLine(second.text)) return false
 	if (countIndent(first.text) >= 4 || countIndent(second.text) >= 4) return false
 	const firstList = extractListItem(first.text)
@@ -6156,15 +6198,6 @@ export function isBarePipeTableStart(lines: readonly MarkdownSource[], start: nu
 		isQuote(second.text) ||
 		(firstList !== undefined && firstList.indent < 4 && !allowNumberedHeaderRow) ||
 		(secondList !== undefined && secondList.indent < 4)
-	) {
-		return false
-	}
-	if (!first.text.includes('|') || !second.text.includes('|')) return false
-	if (
-		first.text.includes(' :: ') ||
-		second.text.includes(' :: ') ||
-		first.text.includes(' => ') ||
-		second.text.includes(' => ')
 	) {
 		return false
 	}
@@ -6328,26 +6361,32 @@ export function collectLayoutCommaTable(
 	start: number,
 ): { readonly table: LayoutTable; readonly next: number } | undefined {
 	const firstLine = lines[start]
-	if (firstLine === undefined || isBlankLine(firstLine.text)) return undefined
-	const firstTrimmed = firstLine.text.trim()
+	if (firstLine === undefined) return undefined
+	const rawFirst = firstLine.text
+	const hasTab = rawFirst.includes('\t')
+	const hasComma = rawFirst.includes(',')
+	if (!hasTab && !hasComma && !rawFirst.includes('"')) return undefined
+	if (isBlankLine(rawFirst)) return undefined
+	const firstTrimmed = rawFirst.trim()
+	const startsQuote = firstTrimmed.startsWith('"')
+	if (!hasTab && !hasComma && !startsQuote) return undefined
 	if (
-		countIndent(firstLine.text) >= 4 ||
-		extractHeading(firstLine.text) !== undefined ||
-		extractFence(firstLine.text) !== undefined ||
-		isThematicBreak(firstLine.text) ||
-		isQuote(firstLine.text) ||
-		(extractListItem(firstLine.text) !== undefined &&
-			(extractListItem(firstLine.text)?.indent ?? 0) < 4) ||
-		firstLine.text.includes('|') ||
-		firstLine.text.includes(' :: ') ||
-		firstLine.text.includes(' => ') ||
+		rawFirst.includes('|') ||
+		rawFirst.includes(' :: ') ||
+		rawFirst.includes(' => ') ||
+		countIndent(rawFirst) >= 4 ||
+		extractHeading(rawFirst) !== undefined ||
+		extractFence(rawFirst) !== undefined ||
+		isThematicBreak(rawFirst) ||
+		isQuote(rawFirst) ||
+		(extractListItem(rawFirst)?.indent ?? 4) < 4 ||
 		extractLayoutPair(firstLine) !== undefined
 	) {
 		return undefined
 	}
 	const delimiters: Array<',' | '\t'> = []
 	if (firstTrimmed.includes('\t')) delimiters.push('\t')
-	if (firstTrimmed.includes(',') || firstTrimmed.startsWith('"')) delimiters.push(',')
+	if (firstTrimmed.includes(',') || startsQuote) delimiters.push(',')
 	if (delimiters.length === 0) return undefined
 
 	const probeRegion = joinSources(lines.slice(start, Math.min(lines.length, start + 8)), '\n')

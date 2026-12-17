@@ -689,8 +689,6 @@ export function parseLayoutBlocks(
 			if (consumed.has(cursor.index)) break
 			const candidate = lines[cursor.index]
 			if (candidate === undefined || isBlankLine(candidate.text)) break
-			const prevTrimmed = (paraLines[paraLines.length - 1]?.text ?? '').trim()
-			const nextPair = extractLayoutPair(candidate)
 			if (
 				extractFence(candidate.text) !== undefined ||
 				isThematicBreak(candidate.text) ||
@@ -699,16 +697,23 @@ export function parseLayoutBlocks(
 				isTableStart(candidate.text, lines[cursor.index + 1]?.text) ||
 				isBarePipeTableStart(lines, cursor.index) ||
 				collectLayoutCommaTable(lines, cursor.index) !== undefined ||
-				extractOutlineMarker(candidate, tab) !== undefined ||
-				(nextPair !== undefined &&
-					(nextPair.direction === 'rotated' ||
-						prevTrimmed.length === 0 ||
-						/[.?!;]$/.test(prevTrimmed) ||
-						(prevTrimmed.endsWith(':') || prevTrimmed.endsWith('=')
-							? !/^[a-z0-9(+-]/u.test(candidate.text.trim())
-							: !/^[a-z]/u.test(candidate.text.trim()))))
+				extractOutlineMarker(candidate, tab) !== undefined
 			) {
 				break
+			}
+			const nextPair = extractLayoutPair(candidate)
+			if (nextPair !== undefined) {
+				const prevTrimmed = (paraLines[paraLines.length - 1]?.text ?? '').trim()
+				if (
+					nextPair.direction === 'rotated' ||
+					prevTrimmed.length === 0 ||
+					/[.?!;]$/.test(prevTrimmed) ||
+					(prevTrimmed.endsWith(':') || prevTrimmed.endsWith('=')
+						? !/^[a-z0-9(+-]/u.test(candidate.text.trim())
+						: !/^[a-z]/u.test(candidate.text.trim()))
+				) {
+					break
+				}
 			}
 			paraLines.push(candidate)
 			cursor.index += 1

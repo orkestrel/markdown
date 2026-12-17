@@ -1560,4 +1560,37 @@ describe('parseLayout and parseLayoutProvenance', () => {
 		expect(flattenLayoutText(layoutDoc)).not.toContain('https://x.dev')
 		expect(flattenLayoutText(layoutDoc)).toContain('[Amount]: 42')
 	})
+
+	it('preserves fast-reject boundaries for tables, layout pairs, sections, and stacked labels', () => {
+		const indentedTable = parseMarkdown(
+			'    | Col A | Col B |\n    | ----- | ----- |\n    | 1 | 2 |',
+		).children
+		expect(indentedTable.map((block) => block.element)).toEqual(['paragraph'])
+
+		const barePipe = parseLayout('Name | Score\n--- | ---\nAlice | 10')
+		expect(barePipe.children.map((node) => node.structure)).toEqual(['table'])
+
+		const layoutWithPairsAndCode = [
+			'Section 1: Summary',
+			'',
+			'Mode :: fast',
+			'Route => direct',
+			'Status: ok',
+			'',
+			'Col A | Col B',
+			'foo :: bar',
+			'',
+			'First paragraph line',
+			'continues cleanly here.',
+		].join('\n')
+		const [provenanceDoc] = parseLayoutProvenance(layoutWithPairsAndCode)
+		const section = provenanceDoc.children[0]
+		if (section?.structure !== 'section') throw new Error('expected section')
+		expect(section.children.map((node) => node.structure)).toContain('pair')
+		expect(section.children.map((node) => node.structure)).toContain('paragraph')
+		expect(flattenLayoutText(provenanceDoc)).toContain('foo :: bar')
+
+		const stackedOrPunctuated = parseLayout('Note.\nDetails follow.\n\nWeight\n42 lb')
+		expect(stackedOrPunctuated.children.some((node) => node.structure === 'paragraph')).toBe(true)
+	})
 })
