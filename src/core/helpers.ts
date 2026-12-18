@@ -63,6 +63,7 @@ import {
 	pickDefined,
 } from '@orkestrel/contract'
 import {
+	DEFAULT_PARSE_OPTIONS,
 	advancePosition,
 	matchesBlankCSVRecord,
 	resolveParseOptions,
@@ -5245,6 +5246,14 @@ export function extractSectionHeader(
 	  }
 	| undefined {
 	if (computeColumnIndent(source.text, tab) >= 4) return undefined
+	const leadState = { pos: 0 }
+	while (
+		leadState.pos < source.text.length &&
+		(source.text.charCodeAt(leadState.pos) === 32 || source.text.charCodeAt(leadState.pos) === 9)
+	) {
+		leadState.pos += 1
+	}
+	const firstCode = source.text.charCodeAt(leadState.pos)
 	const atx = source.text.includes('#') ? extractHeading(source.text) : undefined
 	if (atx !== undefined) {
 		const trimmedStart = source.text.length - source.text.trimStart().length
@@ -5252,11 +5261,21 @@ export function extractSectionHeader(
 		const title = trimSource(sliceSource(source, atx.offset, atx.offset + atx.text.length))
 		return { level: atx.level, marker, title, consumed: 1 }
 	}
-	const divisionMatch = /^[ \t]*(?:Part|Chapter|Section|Appendix)[ \t]/i.test(source.text)
-		? /^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/.exec(
-				source.text,
-			)
-		: null
+	const mayBeDivision =
+		firstCode === 80 ||
+		firstCode === 112 ||
+		firstCode === 67 ||
+		firstCode === 99 ||
+		firstCode === 83 ||
+		firstCode === 115 ||
+		firstCode === 65 ||
+		firstCode === 97
+	const divisionMatch =
+		mayBeDivision && /^[ \t]*(?:Part|Chapter|Section|Appendix)[ \t]/i.test(source.text)
+			? /^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/.exec(
+					source.text,
+				)
+			: null
 	if (divisionMatch !== null && divisionMatch[1] !== undefined) {
 		const rawMarker = divisionMatch[1]
 		const lead = source.text.length - source.text.trimStart().length
@@ -5270,9 +5289,10 @@ export function extractSectionHeader(
 				: marker
 		return { level, marker, title, consumed: 1 }
 	}
-	const dottedMatch = /\d\./.test(source.text)
-		? /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/.exec(source.text)
-		: null
+	const dottedMatch =
+		firstCode >= 48 && firstCode <= 57 && /\d\./.test(source.text)
+			? /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/.exec(source.text)
+			: null
 	if (dottedMatch !== null && dottedMatch[1] !== undefined && dottedMatch[2] !== undefined) {
 		const rawMarker = dottedMatch[1]
 		const body = dottedMatch[2].trim()
@@ -6247,16 +6267,27 @@ export function scanDelimitedRecord(
 			readonly errors: number
 	  }
 	| undefined {
-	const resolved: ResolvedParseOptions = resolveParseOptions(
-		options === undefined
-			? undefined
-			: pickDefined({
-					delimiter: options.delimiter,
-					quote: options.quote,
-					escape: options.escape,
-					trim: options.trim,
-				}),
-	)
+	const fastDelimiter =
+		options !== undefined &&
+		options.quote === undefined &&
+		options.escape === undefined &&
+		options.trim === true &&
+		(options.delimiter === ',' || options.delimiter === '\t')
+			? options.delimiter
+			: undefined
+	const resolved: ResolvedParseOptions =
+		fastDelimiter !== undefined
+			? { ...DEFAULT_PARSE_OPTIONS, delimiter: fastDelimiter, trim: true }
+			: resolveParseOptions(
+					options === undefined
+						? undefined
+						: pickDefined({
+								delimiter: options.delimiter,
+								quote: options.quote,
+								escape: options.escape,
+								trim: options.trim,
+							}),
+				)
 	const text = source.text
 	if (offset >= text.length) return undefined
 	const quoteChar = resolved.quote
@@ -6365,11 +6396,57 @@ export function collectLayoutCommaTable(
 	const rawFirst = firstLine.text
 	const hasTab = rawFirst.includes('\t')
 	const hasComma = rawFirst.includes(',')
-	if (!hasTab && !hasComma && !rawFirst.includes('"')) return undefined
+	const hasQuote = rawFirst.includes('"')
+	if (!hasTab && !hasComma && !hasQuote) return undefined
+	if (rawFirst.length > 1024) return undefined
+	const secondLine = lines[start + 1]
+	const thirdLine = lines[start + 2]
+	if (
+		secondLine === undefined ||
+		thirdLine === undefined ||
+		isBlankLine(secondLine.text) ||
+		isBlankLine(thirdLine.text) ||
+		secondLine.text.includes('|') ||
+		secondLine.text.includes(' :: ') ||
+		secondLine.text.includes(' => ') ||
+		thirdLine.text.includes('|') ||
+		thirdLine.text.includes(' :: ') ||
+		thirdLine.text.includes(' => ')
+	) {
+		return undefined
+	}
 	if (isBlankLine(rawFirst)) return undefined
 	const firstTrimmed = rawFirst.trim()
 	const startsQuote = firstTrimmed.startsWith('"')
 	if (!hasTab && !hasComma && !startsQuote) return undefined
+	if (!hasQuote && /[.?!]$/.test(firstTrimmed)) return undefined
+	const candidateDelimiters: Array<',' | '\t'> = []
+	if (firstTrimmed.includes('\t')) candidateDelimiters.push('\t')
+	if (firstTrimmed.includes(',') || startsQuote) candidateDelimiters.push(',')
+	const delimiters: Array<',' | '\t'> = hasQuote
+		? candidateDelimiters
+		: candidateDelimiters.filter((delim) => {
+				if (delim === ',' && rawFirst.includes(';')) return false
+				const rawCells = rawFirst.split(delim)
+				if (rawCells.length < 2 || rawCells.length > 16) return false
+				const state = { hasAlpha: false }
+				for (const rawCell of rawCells) {
+					const trimmedCell = rawCell.trim()
+					if (
+						trimmedCell.length === 0 ||
+						trimmedCell.length > 64 ||
+						trimmedCell.split(/\s+/).length > 8 ||
+						trimmedCell.includes(': ') ||
+						trimmedCell.endsWith(':') ||
+						!/^[A-Za-z0-9$€£¥%#(]/u.test(trimmedCell)
+					) {
+						return false
+					}
+					if (!state.hasAlpha && /^\p{L}/u.test(trimmedCell)) state.hasAlpha = true
+				}
+				return state.hasAlpha
+			})
+	if (delimiters.length === 0) return undefined
 	if (
 		rawFirst.includes('|') ||
 		rawFirst.includes(' :: ') ||
@@ -6384,10 +6461,6 @@ export function collectLayoutCommaTable(
 	) {
 		return undefined
 	}
-	const delimiters: Array<',' | '\t'> = []
-	if (firstTrimmed.includes('\t')) delimiters.push('\t')
-	if (firstTrimmed.includes(',') || startsQuote) delimiters.push(',')
-	if (delimiters.length === 0) return undefined
 
 	const probeRegion = joinSources(lines.slice(start, Math.min(lines.length, start + 8)), '\n')
 	for (const delimiter of delimiters) {
