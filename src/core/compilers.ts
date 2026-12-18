@@ -30,7 +30,11 @@ import { markdownToHTML } from './helpers.js'
  * ```
  */
 export function renderMarkdownHTML(node: MarkdownNode): string {
-	return renderHTMLDocument(
-		new HTML(markdownToHTML(node)).sanitize({ attributes: [...SAFE_ATTRIBUTES, 'src'] }).document,
-	)
+	const slot = Symbol.for('@orkestrel/markdown:safeHTMLAttributes')
+	if (!Array.isArray(Reflect.get(renderMarkdownHTML, slot))) {
+		Reflect.set(renderMarkdownHTML, slot, Object.freeze([...SAFE_ATTRIBUTES, 'src']))
+	}
+	const cached: unknown = Reflect.get(renderMarkdownHTML, slot)
+	const attributes = Array.isArray(cached) ? cached : [...SAFE_ATTRIBUTES, 'src']
+	return renderHTMLDocument(new HTML(markdownToHTML(node)).sanitize({ attributes }).document)
 }
