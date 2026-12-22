@@ -51,7 +51,25 @@ import type {
 	TableCollection,
 	TableNode,
 } from './types.js'
-import { DEFAULT_LAYOUT_TAB, EMPTY_PROJECTION, MARKDOWN_MAX_DEPTH } from './constants.js'
+import {
+	DEFAULT_LAYOUT_TAB,
+	DIVISION_HEADER_PATTERN,
+	DOTTED_HEADER_PATTERN,
+	EMPTY_PROJECTION,
+	LAYOUT_CELL_PATTERN,
+	LAYOUT_CLAUSE_PATTERN,
+	LAYOUT_GUTTER_PATTERN,
+	LAYOUT_LETTER_PATTERN,
+	LAYOUT_NUMERAL_PATTERN,
+	LAYOUT_OPERATOR_PATTERN,
+	LAYOUT_QUANTITY_PATTERN,
+	LAYOUT_RATIO_PATTERN,
+	LAYOUT_SENTENCE_PATTERN,
+	MARKDOWN_MAX_DEPTH,
+	OUTLINE_BULLET_PATTERN,
+	OUTLINE_SUFFIXED_PATTERN,
+	OUTLINE_WRAPPED_PATTERN,
+} from './constants.js'
 import { isBlockNode, isInlineNode } from './validators.js'
 import { parseBlocks } from './parsers.js'
 import {
@@ -170,6 +188,7 @@ export function sliceSource(source: MarkdownSource, from: number, to: number): M
 	const length = source.text.length
 	const start = Math.max(0, Math.min(from, length))
 	const end = Math.max(start, Math.min(to, length))
+	if (length > 0 && start === 0 && end === length) return source
 	const sourceSegments = source.segments
 	if (sourceSegments.length === 0) return { text: source.text.slice(start, end), segments: [] }
 	if (sourceSegments.length === 1) {
@@ -408,9 +427,11 @@ export function trimSource(source: MarkdownSource): MarkdownSource {
 	if (length === 0) return source
 	const firstCode = raw.charCodeAt(0)
 	const lastCode = raw.charCodeAt(length - 1)
-	if (firstCode > 32 && firstCode < 128 && lastCode > 32 && lastCode < 128) return source
-	const start = length - raw.trimStart().length
-	const end = raw.trimEnd().length
+	const opensVisible = firstCode > 32 && firstCode < 128
+	const closesVisible = lastCode > 32 && lastCode < 128
+	if (opensVisible && closesVisible) return source
+	const start = opensVisible ? 0 : length - raw.trimStart().length
+	const end = closesVisible ? length : raw.trimEnd().length
 	return sliceSource(source, start, Math.max(start, end))
 }
 
@@ -5045,6 +5066,64 @@ export function unwrapLayoutSources(sources: readonly MarkdownSource[]): Markdow
 }
 
 /**
+ * Counts the parts `text` splits into on whitespace runs, including the empty part before a
+ * leading run and after a trailing run.
+ *
+ * @param text - The text to measure
+ * @returns The part count, which is `1` for text without whitespace
+ *
+ * @example
+ * ```ts
+ * countWhitespaceParts('peak  flow rate') // 3
+ * ```
+ */
+export function countWhitespaceParts(text: string): number {
+	const state = { count: 1, spaced: false }
+	for (let index = 0; index < text.length; index += 1) {
+		const code = text.charCodeAt(index)
+		if (code >= 128) return text.split(/\s+/).length
+		const spaced = code === 32 || (code >= 9 && code <= 13)
+		if (spaced && !state.spaced) state.count += 1
+		state.spaced = spaced
+	}
+	return state.count
+}
+
+/**
+ * Checks whether the last character of `text` is one of `characters`.
+ *
+ * @param text - The text whose last character to test
+ * @param characters - The accepted characters
+ * @returns True if `text` ends with an accepted character; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesFinalCharacter('Ready.', '.?!') // true
+ * matchesFinalCharacter('', '.?!') // false
+ * ```
+ */
+export function matchesFinalCharacter(text: string, characters: string): boolean {
+	return text.length > 0 && characters.includes(text.charAt(text.length - 1))
+}
+
+/**
+ * Checks whether `line` holds a column gutter of at least two spaces or tabs between visible
+ * characters.
+ *
+ * @param line - The candidate line
+ * @returns True if the line holds an inner gutter; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesLayoutGutter('Name    Value') // true
+ * matchesLayoutGutter('Name Value') // false
+ * ```
+ */
+export function matchesLayoutGutter(line: string): boolean {
+	return (line.includes('  ') || line.includes('\t')) && LAYOUT_GUTTER_PATTERN.test(line)
+}
+
+/**
  * Checks whether `line` is a concise non-sentence layout label candidate (no URLs, no colon/dash
  * pair separators, and no sentence-ending punctuation).
  *
@@ -5060,22 +5139,19 @@ export function unwrapLayoutSources(sources: readonly MarkdownSource[]): Markdow
 export function isLayoutLabel(line: string): boolean {
 	const trimmed = line.trim()
 	if (trimmed.length === 0 || trimmed.length > 48) return false
-	const lastChar = trimmed[trimmed.length - 1] ?? ''
-	if ('.?!;,:'.includes(lastChar)) return false
+	if (matchesFinalCharacter(trimmed, '.?!;,:') || trimmed.includes(': ')) return false
+	if (trimmed.includes('=') && (trimmed.includes(' => ') || trimmed.includes(' = '))) return false
 	if (
-		trimmed.includes(': ') ||
-		trimmed.includes(' :: ') ||
-		trimmed.includes(' => ') ||
-		trimmed.includes(' -- ') ||
-		trimmed.includes(' = ') ||
-		trimmed.includes(' - ') ||
-		trimmed.includes(' -> ')
+		trimmed.includes('-') &&
+		(trimmed.includes(' -- ') || trimmed.includes(' - ') || trimmed.includes(' -> '))
 	) {
 		return false
 	}
-	if (/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)) return false
-	if (/\d/.test(trimmed) && /\s\/\s/.test(trimmed)) return false
-	return trimmed.split(/\s+/).length <= 5
+	const firstCode = trimmed.charCodeAt(0)
+	const opensLetter = (firstCode >= 65 && firstCode <= 90) || (firstCode >= 97 && firstCode <= 122)
+	if (!opensLetter && LAYOUT_QUANTITY_PATTERN.test(trimmed)) return false
+	if (trimmed.includes('/') && LAYOUT_RATIO_PATTERN.test(trimmed)) return false
+	return countWhitespaceParts(trimmed) <= 5
 }
 
 /**
@@ -5097,22 +5173,29 @@ export function extractOutlineMarker(
 	tab = DEFAULT_LAYOUT_TAB,
 ): { readonly marker: OutlineMarker; readonly content: MarkdownSource } | undefined {
 	const line = source.text
-	const indent = computeColumnIndent(line, tab)
-	const lead = { offset: 0 }
-	while (lead.offset < line.length && (line[lead.offset] === ' ' || line[lead.offset] === '\t')) {
-		lead.offset += 1
+	const lead = { offset: countIndent(line) }
+	if (lead.offset >= line.length) return undefined
+	const firstCode = line.charCodeAt(lead.offset)
+	const opensBullet = firstCode === 45 || firstCode === 42 || firstCode === 43 || firstCode === 8226
+	const opensWrapped = firstCode === 40 || firstCode === 91
+	if (opensBullet) {
+		const nextCode = line.charCodeAt(lead.offset + 1)
+		if (lead.offset + 1 < line.length && nextCode !== 32 && nextCode !== 9) return undefined
+	} else if (!opensWrapped) {
+		const opensToken =
+			(firstCode >= 48 && firstCode <= 57) ||
+			(firstCode >= 65 && firstCode <= 90) ||
+			(firstCode >= 97 && firstCode <= 122)
+		if (!opensToken) return undefined
+		// A token holds at most nine characters, so its closing delimiter sits inside this prefix.
+		const prefix = line.slice(lead.offset + 1, lead.offset + 10)
+		if (!prefix.includes('.') && !prefix.includes(')')) return undefined
 	}
+	const indent = computeColumnIndent(line, tab)
 	const rest = line.slice(lead.offset)
-	if (rest.length === 0) return undefined
-	const bulletMatch = /^([-*+•])(?:[ \t]+(.*)|$)/.exec(rest)
+	const bulletMatch = opensBullet ? OUTLINE_BULLET_PATTERN.exec(rest) : null
 	if (bulletMatch !== null && bulletMatch[1] !== undefined) {
 		const rawSymbol = bulletMatch[1]
-		if (
-			(rawSymbol === '-' || rawSymbol === '*') &&
-			(rest.startsWith('---') || rest.startsWith('***') || rest.startsWith('--'))
-		) {
-			return undefined
-		}
 		const delimiter: OutlineDelimiter =
 			rawSymbol === '*' ? '*' : rawSymbol === '+' ? '+' : rawSymbol === '•' ? '•' : '-'
 		const markerEnd = lead.offset + 1
@@ -5133,10 +5216,7 @@ export function extractOutlineMarker(
 			content: sliceSource(source, contentOffset, line.length),
 		}
 	}
-	const wrappedMatch =
-		/^(?:\(([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\)|\[([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\])(?:[ \t]+(.*)|$)/.exec(
-			rest,
-		)
+	const wrappedMatch = opensWrapped ? OUTLINE_WRAPPED_PATTERN.exec(rest) : null
 	if (wrappedMatch !== null) {
 		const parenToken = wrappedMatch[1]
 		const bracketToken = wrappedMatch[2]
@@ -5152,7 +5232,7 @@ export function extractOutlineMarker(
 			end: markerEnd,
 		}
 		const content = sliceSource(source, contentOffset, line.length)
-		if (/^[0-9]{1,9}$/.test(token)) {
+		if (token.charCodeAt(0) <= 57) {
 			const ordinal = parseInteger(token)
 			if (ordinal === undefined || ordinal <= 0) return undefined
 			return {
@@ -5178,7 +5258,7 @@ export function extractOutlineMarker(
 		}
 		return undefined
 	}
-	const suffixedMatch = /^([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})([.)])(?:[ \t]+(.*)|$)/.exec(rest)
+	const suffixedMatch = OUTLINE_SUFFIXED_PATTERN.exec(rest)
 	if (suffixedMatch !== null && suffixedMatch[1] !== undefined && suffixedMatch[2] !== undefined) {
 		const token = suffixedMatch[1]
 		const delimiter: OutlineDelimiter = suffixedMatch[2] === ')' ? ')' : '.'
@@ -5191,7 +5271,7 @@ export function extractOutlineMarker(
 			end: markerEnd,
 		}
 		const content = sliceSource(source, contentOffset, line.length)
-		if (/^[0-9]{1,9}$/.test(token)) {
+		if (token.charCodeAt(0) <= 57) {
 			const ordinal = parseInteger(token)
 			if (ordinal === undefined || ordinal <= 0) return undefined
 			return {
@@ -5254,28 +5334,15 @@ export function extractSectionHeader(
 		leadState.pos += 1
 	}
 	const firstCode = source.text.charCodeAt(leadState.pos)
-	const atx = source.text.includes('#') ? extractHeading(source.text) : undefined
+	const atx = firstCode === 35 ? extractHeading(source.text) : undefined
 	if (atx !== undefined) {
 		const trimmedStart = source.text.length - source.text.trimStart().length
 		const marker = sliceSource(source, trimmedStart, trimmedStart + atx.level)
 		const title = trimSource(sliceSource(source, atx.offset, atx.offset + atx.text.length))
 		return { level: atx.level, marker, title, consumed: 1 }
 	}
-	const mayBeDivision =
-		firstCode === 80 ||
-		firstCode === 112 ||
-		firstCode === 67 ||
-		firstCode === 99 ||
-		firstCode === 83 ||
-		firstCode === 115 ||
-		firstCode === 65 ||
-		firstCode === 97
-	const divisionMatch =
-		mayBeDivision && /^[ \t]*(?:Part|Chapter|Section|Appendix)[ \t]/i.test(source.text)
-			? /^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/.exec(
-					source.text,
-				)
-			: null
+	const opensDivision = firstCode === 80 || firstCode === 67 || firstCode === 83 || firstCode === 65
+	const divisionMatch = opensDivision ? DIVISION_HEADER_PATTERN.exec(source.text) : null
 	if (divisionMatch !== null && divisionMatch[1] !== undefined) {
 		const rawMarker = divisionMatch[1]
 		const lead = source.text.length - source.text.trimStart().length
@@ -5290,8 +5357,8 @@ export function extractSectionHeader(
 		return { level, marker, title, consumed: 1 }
 	}
 	const dottedMatch =
-		firstCode >= 48 && firstCode <= 57 && /\d\./.test(source.text)
-			? /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/.exec(source.text)
+		firstCode >= 48 && firstCode <= 57 && source.text.includes('.')
+			? DOTTED_HEADER_PATTERN.exec(source.text)
 			: null
 	if (dottedMatch !== null && dottedMatch[1] !== undefined && dottedMatch[2] !== undefined) {
 		const rawMarker = dottedMatch[1]
@@ -5313,11 +5380,11 @@ export function extractSectionHeader(
 		if (
 			body.length > 0 &&
 			body.length <= 100 &&
-			!/[.?!;]$/.test(body) &&
+			!matchesFinalCharacter(body, '.?!;') &&
 			!body.includes(' -- ') &&
-			extractLayoutPair(source) === undefined &&
 			!invalidIndex &&
-			validBareTwoPart
+			validBareTwoPart &&
+			extractLayoutPair(source) === undefined
 		) {
 			const lead = source.text.length - source.text.trimStart().length
 			const level = Math.min(6, Math.max(1, parts.length))
@@ -5362,14 +5429,15 @@ export function extractSectionHeader(
  */
 export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefined {
 	const raw = source.text
+	const hasColon = raw.includes(':')
 	const rotIndex = raw.indexOf(' -- ')
 	const hasArrow = raw.includes(' => ')
-	const hasDoubleColon = !hasArrow && raw.includes(' :: ')
-	const colonIndex = raw.indexOf(': ')
+	if (!hasColon && rotIndex <= 0 && !hasArrow) return undefined
+	const hasDoubleColon = hasColon && !hasArrow && raw.includes(' :: ')
+	const colonIndex = hasColon ? raw.indexOf(': ') : -1
 	if (rotIndex <= 0 && !hasArrow && !hasDoubleColon && colonIndex <= 0) {
 		return undefined
 	}
-	if (raw.trim().length === 0) return undefined
 	if (rotIndex > 0 && raw.indexOf(' -- ', rotIndex + 4) === -1) {
 		const leftStr = raw.slice(0, rotIndex).trim()
 		const rightStr = raw.slice(rotIndex + 4).trim()
@@ -5396,26 +5464,24 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 				!leftRawText.slice(1, -1).includes('[') &&
 				!leftRawText.slice(1, -1).includes(']')
 			const leftText = innerBracket ? leftRawText.slice(1, -1).trim() : leftRawText
-			const firstChar = leftText[0] ?? ''
+			const leftCode = leftText.charCodeAt(0)
 			if (
 				rightText.length > 0 &&
 				!rightText.endsWith(':') &&
-				!(
-					/[.?!]\s+\S/u.test(rightText) &&
-					(rightText.includes(':') || !/[.?!;]$/.test(rightText))
-				) &&
-				leftText.length > 0 &&
 				leftText.length <= 64 &&
-				/^[A-Za-z]/u.test(leftText) &&
-				!/[.?!;]\s+\S/u.test(leftText) &&
+				((leftCode >= 65 && leftCode <= 90) || (leftCode >= 97 && leftCode <= 122)) &&
+				!matchesFinalCharacter(leftText, '?!.,;') &&
 				!leftText.includes('://') &&
 				!leftText.includes(' - ') &&
 				!leftText.includes(' -- ') &&
 				!leftText.includes(' = ') &&
 				!leftText.includes(' -> ') &&
-				!['[', '>', '`', '#', '*'].includes(firstChar) &&
-				!/[?!.,;]$/.test(leftText) &&
-				leftText.split(/\s+/).length <= 7
+				countWhitespaceParts(leftText) <= 7 &&
+				!LAYOUT_CLAUSE_PATTERN.test(leftText) &&
+				!(
+					LAYOUT_SENTENCE_PATTERN.test(rightText) &&
+					(rightText.includes(':') || !matchesFinalCharacter(rightText, '.?!;'))
+				)
 			) {
 				const leftRaw = trimSource(sliceSource(source, 0, sepIndex))
 				const right = trimSource(sliceSource(source, sepIndex + 4, raw.length))
@@ -5430,18 +5496,17 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 		const schemePrefix = raw.slice(0, colonIndex + 3)
 		if (schemePrefix.includes('://')) return undefined
 		const leftText = raw.slice(0, colonIndex).trim()
-		const firstChar = leftText[0] ?? ''
 		if (
 			leftText.length === 0 ||
 			leftText.length > 64 ||
-			['[', '>', '`', '#', '*'].includes(firstChar) ||
-			/[:?!.,;]$/.test(leftText) ||
+			'[>`#*'.includes(leftText.charAt(0)) ||
+			matchesFinalCharacter(leftText, ':?!.,;') ||
 			leftText.includes(' - ') ||
 			leftText.includes(' -- ') ||
 			leftText.includes(' = ') ||
 			leftText.includes(' -> ') ||
-			/[.?!;]\s+\S/u.test(leftText) ||
-			leftText.split(/\s+/).length > 7
+			countWhitespaceParts(leftText) > 7 ||
+			LAYOUT_CLAUSE_PATTERN.test(leftText)
 		) {
 			return undefined
 		}
@@ -5449,7 +5514,10 @@ export function extractLayoutPair(source: MarkdownSource): LayoutPair | undefine
 		if (
 			rightText.length > 0 &&
 			!rightText.endsWith(':') &&
-			!(/[.?!]\s+\S/u.test(rightText) && (rightText.includes(':') || !/[.?!;]$/.test(rightText)))
+			!(
+				LAYOUT_SENTENCE_PATTERN.test(rightText) &&
+				(rightText.includes(':') || !matchesFinalCharacter(rightText, '.?!;'))
+			)
 		) {
 			return {
 				structure: 'pair',
@@ -5482,7 +5550,7 @@ export function collectLayoutWhitespaceTable(
 	tab = DEFAULT_LAYOUT_TAB,
 ): { readonly table: LayoutTable; readonly next: number } | undefined {
 	const firstLine = lines[start]
-	if (firstLine === undefined || !/\S[ \t]{2,}\S/.test(firstLine.text)) return undefined
+	if (firstLine === undefined || !matchesLayoutGutter(firstLine.text)) return undefined
 	const rawLines: MarkdownSource[] = []
 	const scanState = { cursor: start }
 	for (; scanState.cursor < lines.length; scanState.cursor += 1) {
@@ -5497,7 +5565,7 @@ export function collectLayoutWhitespaceTable(
 		) {
 			break
 		}
-		if (!/\S[ \t]{2,}\S/.test(line.text)) {
+		if (!matchesLayoutGutter(line.text)) {
 			const nextLine = lines[scanState.cursor + 1]
 			const trimmedLead = line.text.trim()
 			if (
@@ -5509,7 +5577,7 @@ export function collectLayoutWhitespaceTable(
 				trimmedLead.length <= 40 &&
 				trimmedLead.split(/\s+/u).length <= 4 &&
 				!/[.?!;:]$/u.test(trimmedLead) &&
-				/\S[ \t]{2,}\S/.test(nextLine.text) &&
+				matchesLayoutGutter(nextLine.text) &&
 				/^[ \t]*\p{Ll}/u.test(nextLine.text) &&
 				extractFence(nextLine.text) === undefined &&
 				!isQuote(nextLine.text) &&
@@ -5539,7 +5607,7 @@ export function collectLayoutWhitespaceTable(
 				isThematicBreak(candidate.text) ||
 				extractOutlineMarker(candidate, tab)?.marker.format === 'bullet' ||
 				extractLayoutPair(candidate) !== undefined ||
-				!/\S[ \t]{2,}\S/.test(candidate.text)
+				!matchesLayoutGutter(candidate.text)
 			) {
 				break
 			}
@@ -5668,7 +5736,31 @@ export function collectLayoutStacked(
 	lines: readonly MarkdownSource[],
 	start: number,
 ): { readonly stacked: LayoutStacked; readonly next: number } | undefined {
+	const first = lines[start]
+	if (first === undefined || !isLayoutLabel(first.text)) return undefined
 	if (collectLayoutWhitespaceTable(lines, start) !== undefined) return undefined
+	return scanLayoutStacked(lines, start)
+}
+
+/**
+ * Scans a vertical stacked header/value block at `start`, a line already known to open no
+ * whitespace table.
+ *
+ * @param lines - Document line sources
+ * @param start - Candidate start line index
+ * @returns Parsed `LayoutStacked` and next unconsumed index, or `undefined`
+ *
+ * @example
+ * ```ts
+ * scanLayoutStacked(splitLines('Alpha\nBeta\n\n10\n20'), 0)?.stacked.entries.length // 2
+ * ```
+ */
+export function scanLayoutStacked(
+	lines: readonly MarkdownSource[],
+	start: number,
+): { readonly stacked: LayoutStacked; readonly next: number } | undefined {
+	const first = lines[start]
+	if (first === undefined || !isLayoutLabel(first.text)) return undefined
 	const labels: MarkdownSource[] = []
 	const cursor = { index: start }
 	while (cursor.index < lines.length && labels.length < 16) {
@@ -5676,7 +5768,7 @@ export function collectLayoutStacked(
 		if (line === undefined || isBlankLine(line.text)) break
 		if (
 			!isLayoutLabel(line.text) ||
-			/\s(?:=|--|[-–—]|->)\s/.test(line.text.trim()) ||
+			LAYOUT_OPERATOR_PATTERN.test(line.text.trim()) ||
 			extractSectionHeader(line, lines[cursor.index + 1]) !== undefined ||
 			extractOutlineMarker(line) !== undefined ||
 			extractLayoutPair(line) !== undefined ||
@@ -5713,11 +5805,11 @@ export function collectLayoutStacked(
 					trimmedVal.length > 64 ||
 					extractOutlineMarker(v) !== undefined ||
 					extractLayoutPair(v) !== undefined ||
-					/\s(?:=|--|[-–—]|->)\s/.test(trimmedVal) ||
+					LAYOUT_OPERATOR_PATTERN.test(trimmedVal) ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||
-					/\S[ \t]{2,}\S/.test(v.text) ||
+					matchesLayoutGutter(v.text) ||
 					(!hasBlankBetween && (isLayoutLabel(v.text) || /[.?!;]$/.test(trimmedVal)))
 				) {
 					cleanValid.ok = false
@@ -5750,12 +5842,12 @@ export function collectLayoutStacked(
 				extractSectionHeader(line, lines[noteScan.index + 1]) === undefined &&
 				extractOutlineMarker(line) === undefined &&
 				extractLayoutPair(line) === undefined &&
-				!/\s(?:=|--|[-–—]|->)\s/.test(trimmed) &&
+				!LAYOUT_OPERATOR_PATTERN.test(trimmed) &&
 				extractFence(line.text) === undefined &&
 				!isQuote(line.text) &&
 				!isThematicBreak(line.text) &&
-				!/\S[ \t]{2,}\S/.test(line.text) &&
-				!/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed) &&
+				!matchesLayoutGutter(line.text) &&
+				!LAYOUT_QUANTITY_PATTERN.test(trimmed) &&
 				(trimmed.length > 48 || /[.?!;]$/.test(trimmed) || trimmed.split(/\s+/).length > 5)
 			) {
 				noteScan.sawProse = true
@@ -5784,11 +5876,11 @@ export function collectLayoutStacked(
 					trimmedVal.length > 64 ||
 					extractOutlineMarker(v) !== undefined ||
 					extractLayoutPair(v) !== undefined ||
-					/\s(?:=|--|[-–—]|->)\s/.test(trimmedVal) ||
+					LAYOUT_OPERATOR_PATTERN.test(trimmedVal) ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||
-					/\S[ \t]{2,}\S/.test(v.text)
+					matchesLayoutGutter(v.text)
 				) {
 					intValid.ok = false
 					break
@@ -5828,11 +5920,11 @@ export function collectLayoutStacked(
 				extractSectionHeader(cellLine, lines[cellScan.index + 1]) !== undefined ||
 				extractOutlineMarker(cellLine) !== undefined ||
 				extractLayoutPair(cellLine) !== undefined ||
-				/\s(?:=|--|[-–—]|->)\s/.test(trimmedCell) ||
+				LAYOUT_OPERATOR_PATTERN.test(trimmedCell) ||
 				extractFence(cellLine.text) !== undefined ||
 				isQuote(cellLine.text) ||
 				isThematicBreak(cellLine.text) ||
-				/\S[ \t]{2,}\S/.test(cellLine.text)
+				matchesLayoutGutter(cellLine.text)
 			) {
 				break
 			}
@@ -5840,7 +5932,7 @@ export function collectLayoutStacked(
 			cellScan.blankRun = 0
 			cellScan.index += 1
 		}
-		const firstNum = cells.findIndex((cell) => /^[(\s]*[+-]?[$€£¥]?\d/u.test(cell.line.text.trim()))
+		const firstNum = cells.findIndex((cell) => LAYOUT_QUANTITY_PATTERN.test(cell.line.text.trim()))
 		const labelsBeforeFirstNum =
 			firstNum >= 2 && cells.slice(0, firstNum).every((cell) => isLayoutLabel(cell.line.text))
 		if (labelsBeforeFirstNum) {
@@ -5868,7 +5960,7 @@ export function collectLayoutStacked(
 					const numericState = { count: 0 }
 					for (let r = 0; r < rowCount; r += 1) {
 						const vCell = cells[valHeaderIdx + 1 + r]
-						if (vCell !== undefined && /^[(\s]*[+-]?[$€£¥]?\d/u.test(vCell.line.text.trim())) {
+						if (vCell !== undefined && LAYOUT_QUANTITY_PATTERN.test(vCell.line.text.trim())) {
 							numericState.count += 1
 						}
 					}
@@ -5970,7 +6062,7 @@ export function collectLayoutStacked(
 					lastCell !== undefined &&
 					hasBlankInside &&
 					(afterBlock === undefined ||
-						!/^[(\s]*[+-]?[$€£¥]?\d/u.test(afterBlock.line.text.trim())) &&
+						!LAYOUT_QUANTITY_PATTERN.test(afterBlock.line.text.trim())) &&
 					(afterLine === undefined || isBlankLine(afterLine.text))
 				) {
 					const entries: LayoutStackedEntry[] = []
@@ -6017,12 +6109,12 @@ export function collectLayoutStacked(
 			extractSectionHeader(line, lines[splitScan.index + 1]) !== undefined ||
 			(outline !== undefined && !indexedLabel) ||
 			extractLayoutPair(line) !== undefined ||
-			/\s(?:=|--|[-–—]|->)\s/.test(trimmed) ||
+			LAYOUT_OPERATOR_PATTERN.test(trimmed) ||
 			extractFence(line.text) !== undefined ||
 			isQuote(line.text) ||
 			isThematicBreak(line.text) ||
-			/\S[ \t]{2,}\S/.test(line.text) ||
-			/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmed)
+			matchesLayoutGutter(line.text) ||
+			LAYOUT_QUANTITY_PATTERN.test(trimmed)
 		) {
 			break
 		}
@@ -6109,11 +6201,11 @@ export function collectLayoutStacked(
 					trimmedVal.length > 64 ||
 					extractOutlineMarker(v) !== undefined ||
 					extractLayoutPair(v) !== undefined ||
-					/\s(?:=|--|[-–—]|->)\s/.test(trimmedVal) ||
+					LAYOUT_OPERATOR_PATTERN.test(trimmedVal) ||
 					extractFence(v.text) !== undefined ||
 					isQuote(v.text) ||
 					isThematicBreak(v.text) ||
-					/\S[ \t]{2,}\S/.test(v.text) ||
+					matchesLayoutGutter(v.text) ||
 					((!hadBlankBeforeVal || valCursor.sawBlankInValues) && /[.?!;]$/.test(trimmedVal)) ||
 					(!hadBlankBeforeVal && splitValues.length === 0 && isLayoutLabel(v.text))
 				) {
@@ -6126,7 +6218,7 @@ export function collectLayoutStacked(
 			}
 			const firstSplitValOk =
 				(!valCursor.sawBlankInValues && hadBlankBeforeVal) ||
-				/^[(\s]*[+-]?[$€£¥]?\d/u.test((splitValues[0]?.text ?? '').trim())
+				LAYOUT_QUANTITY_PATTERN.test((splitValues[0]?.text ?? '').trim())
 			const nextIdx = valCursor.lastLineIndex + 1
 			const afterSplit = lines[nextIdx]
 			if (
@@ -6373,6 +6465,49 @@ export function scanDelimitedRecord(
 }
 
 /**
+ * Counts the fields `line` holds when every `delimiter` occurrence separates two fields.
+ *
+ * @param line - The line to measure
+ * @param delimiter - The single-character field delimiter
+ * @returns The field count, which is `1` for a line without the delimiter
+ *
+ * @example
+ * ```ts
+ * countDelimitedFields('metric,value,unit', ',') // 3
+ * ```
+ */
+export function countDelimitedFields(line: string, delimiter: string): number {
+	const code = delimiter.charCodeAt(0)
+	const state = { count: 1 }
+	for (let index = 0; index < line.length; index += 1) {
+		if (line.charCodeAt(index) === code) state.count += 1
+	}
+	return state.count
+}
+
+/**
+ * Checks whether `line` can open a delimited table row of `columns` fields, admitting every line
+ * that holds a quote or a carriage return for the tokenizer to decide.
+ *
+ * @param line - The candidate row line
+ * @param delimiter - The single-character field delimiter
+ * @param columns - The field count the header fixed
+ * @returns True if the tokenizer can still accept the line; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesDelimitedRow('load,10', ',', 2) // true
+ * matchesDelimitedRow('It rained, then it stopped.', ',', 2) // false
+ * ```
+ */
+export function matchesDelimitedRow(line: string, delimiter: string, columns: number): boolean {
+	if (line.includes('"') || line.includes('\r')) return true
+	if (line.length > 1024 || (delimiter === ',' && line.includes(';'))) return false
+	if (countDelimitedFields(line, delimiter) !== columns) return false
+	return !matchesFinalCharacter(line.trimEnd(), '.?!')
+}
+
+/**
  * Collects a contiguous comma- or tab-delimited multi-column table starting at `start` using
  * `@orkestrel/csv`'s tokenizer (`scanDelimitedRecord`), returning the `LayoutTable` (`format: 'comma'`
  * or `'tab'`) and next unconsumed line index when at least three rectangular rows carry a clean
@@ -6419,7 +6554,7 @@ export function collectLayoutCommaTable(
 	const firstTrimmed = rawFirst.trim()
 	const startsQuote = firstTrimmed.startsWith('"')
 	if (!hasTab && !hasComma && !startsQuote) return undefined
-	if (!hasQuote && /[.?!]$/.test(firstTrimmed)) return undefined
+	if (!hasQuote && matchesFinalCharacter(firstTrimmed, '.?!')) return undefined
 	const candidateDelimiters: Array<',' | '\t'> = []
 	if (firstTrimmed.includes('\t')) candidateDelimiters.push('\t')
 	if (firstTrimmed.includes(',') || startsQuote) candidateDelimiters.push(',')
@@ -6427,22 +6562,34 @@ export function collectLayoutCommaTable(
 		? candidateDelimiters
 		: candidateDelimiters.filter((delim) => {
 				if (delim === ',' && rawFirst.includes(';')) return false
-				const rawCells = rawFirst.split(delim)
-				if (rawCells.length < 2 || rawCells.length > 16) return false
+				const columns = countDelimitedFields(rawFirst, delim)
+				if (columns < 2 || columns > 16) return false
+				// An unquoted header and an unquoted second row each end with their own line, so the
+				// next line opens the next record and its field count settles the table.
+				if (!rawFirst.includes('\r')) {
+					if (!matchesDelimitedRow(secondLine.text, delim, columns)) return false
+					if (
+						!secondLine.text.includes('"') &&
+						!secondLine.text.includes('\r') &&
+						!matchesDelimitedRow(thirdLine.text, delim, columns)
+					) {
+						return false
+					}
+				}
 				const state = { hasAlpha: false }
-				for (const rawCell of rawCells) {
+				for (const rawCell of rawFirst.split(delim)) {
 					const trimmedCell = rawCell.trim()
 					if (
 						trimmedCell.length === 0 ||
 						trimmedCell.length > 64 ||
-						trimmedCell.split(/\s+/).length > 8 ||
 						trimmedCell.includes(': ') ||
 						trimmedCell.endsWith(':') ||
-						!/^[A-Za-z0-9$€£¥%#(]/u.test(trimmedCell)
+						!LAYOUT_CELL_PATTERN.test(trimmedCell) ||
+						countWhitespaceParts(trimmedCell) > 8
 					) {
 						return false
 					}
-					if (!state.hasAlpha && /^\p{L}/u.test(trimmedCell)) state.hasAlpha = true
+					if (!state.hasAlpha && LAYOUT_LETTER_PATTERN.test(trimmedCell)) state.hasAlpha = true
 				}
 				return state.hasAlpha
 			})
@@ -6462,12 +6609,14 @@ export function collectLayoutCommaTable(
 		return undefined
 	}
 
-	const probeRegion = joinSources(lines.slice(start, Math.min(lines.length, start + 8)), '\n')
+	const probeRegion = hasQuote
+		? joinSources(lines.slice(start, Math.min(lines.length, start + 8)), '\n')
+		: firstLine
 	for (const delimiter of delimiters) {
 		const headerProbe = scanDelimitedRecord(probeRegion, 0, { delimiter, trim: true })
 		if (headerProbe === undefined || headerProbe.errors > 0 || headerProbe.blank) continue
 		if (headerProbe.raw.length > 1024) continue
-		if (!headerProbe.lastQuoted && /[.?!]$/.test(headerProbe.raw.trim())) continue
+		if (!headerProbe.lastQuoted && matchesFinalCharacter(headerProbe.raw.trim(), '.?!')) continue
 		if (delimiter === ',' && headerProbe.raw.includes(';')) {
 			const hq = { inQuote: false, skipNext: false, found: false }
 			for (let hIdx = 0; hIdx < headerProbe.raw.length; hIdx += 1) {
@@ -6494,12 +6643,12 @@ export function collectLayoutCommaTable(
 				(cell) =>
 					cell.text.length === 0 ||
 					cell.text.length > 64 ||
-					cell.text.split(/\s+/).length > 8 ||
 					cell.text.includes(': ') ||
 					cell.text.endsWith(':') ||
-					!/^[A-Za-z0-9$€£¥%#(]/u.test(cell.text),
+					!LAYOUT_CELL_PATTERN.test(cell.text) ||
+					countWhitespaceParts(cell.text) > 8,
 			) ||
-			!headerProbe.cells.some((c) => /^\p{L}/u.test(c.text))
+			!headerProbe.cells.some((cell) => LAYOUT_LETTER_PATTERN.test(cell.text))
 		) {
 			continue
 		}
@@ -6539,8 +6688,7 @@ export function collectLayoutCommaTable(
 				extractFence(currentLine.text) !== undefined ||
 				isThematicBreak(currentLine.text) ||
 				isQuote(currentLine.text) ||
-				(extractListItem(currentLine.text) !== undefined &&
-					(extractListItem(currentLine.text)?.indent ?? 0) < 4) ||
+				(extractListItem(currentLine.text)?.indent ?? 4) < 4 ||
 				extractLayoutPair(currentLine) !== undefined
 			) {
 				break
@@ -6548,7 +6696,7 @@ export function collectLayoutCommaTable(
 			const scanned = scanDelimitedRecord(region, parseState.offset, { delimiter, trim: true })
 			if (scanned === undefined || scanned.errors > 0 || scanned.blank) break
 			if (scanned.raw.length > 1024) break
-			if (!scanned.lastQuoted && /[.?!]$/.test(scanned.raw.trim())) break
+			if (!scanned.lastQuoted && matchesFinalCharacter(scanned.raw.trim(), '.?!')) break
 			if (delimiter === ',' && scanned.raw.includes(';')) {
 				const q = { inQuote: false, skipNext: false, found: false }
 				for (let rIdx = 0; rIdx < scanned.raw.length; rIdx += 1) {
@@ -6610,7 +6758,7 @@ export function collectLayoutCommaTable(
 		if (header === undefined) continue
 		const bodyRows = rawRows.slice(1)
 		const hasNumericValue = bodyRows.some((row) =>
-			row.slice(1).some((cell) => /^[+-]?[$€£¥]?\d/u.test(cell.text)),
+			row.slice(1).some((cell) => LAYOUT_NUMERAL_PATTERN.test(cell.text)),
 		)
 		if (!hasNumericValue) continue
 		return {
@@ -6683,8 +6831,8 @@ export function collectLayoutPipeTable(
 				/^[a-z]/u.test(trimmedCont) &&
 				trimmedCont.length <= 32 &&
 				trimmedCont.split(/\s+/u).length <= 3 &&
-				!/[.?!]\s+\S/u.test(trimmedCont) &&
-				!/\S[ \t]{2,}\S/.test(rawLine) &&
+				!LAYOUT_SENTENCE_PATTERN.test(trimmedCont) &&
+				!matchesLayoutGutter(rawLine) &&
 				lastCell.text.length + 1 + trimmedCont.length <= 120
 			) {
 				rows[rows.length - 1] = [
@@ -7039,9 +7187,9 @@ export function collectLayoutCard(
 	}
 	if (
 		hasBlankGap &&
-		(!/^[(\s]*[+-]?[$€£¥]?\d/u.test(trimmedValue) ||
+		(!LAYOUT_QUANTITY_PATTERN.test(trimmedValue) ||
 			trimmedValue.split(/\s+/).length > 4 ||
-			/[.?!]\s+\S/u.test(trimmedValue))
+			LAYOUT_SENTENCE_PATTERN.test(trimmedValue))
 	) {
 		return undefined
 	}

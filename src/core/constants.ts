@@ -37,3 +37,146 @@ export const MARKDOWN_MAX_DEPTH = 64
  * ```
  */
 export const DEFAULT_LAYOUT_TAB = 4
+
+/**
+ * Matches an inner run of at least two spaces or tabs between visible characters.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_GUTTER_PATTERN.test('Name    Value') // true
+ * ```
+ */
+export const LAYOUT_GUTTER_PATTERN: RegExp = /\S[ \t]{2,}\S/
+
+/**
+ * Matches a whitespace-delimited equals sign, dash, or arrow.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_OPERATOR_PATTERN.test('source -> target') // true
+ * ```
+ */
+export const LAYOUT_OPERATOR_PATTERN: RegExp = /\s(?:=|--|[-–—]|->)\s/
+
+/**
+ * Matches text that opens with a number after optional parentheses, a sign, and a currency symbol.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_QUANTITY_PATTERN.test('($12.50)') // true
+ * ```
+ */
+export const LAYOUT_QUANTITY_PATTERN: RegExp = /^[(\s]*[+-]?[$€£¥]?\d/u
+
+/**
+ * Matches text that opens with a number after an optional sign and currency symbol.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_NUMERAL_PATTERN.test('-$12') // true
+ * ```
+ */
+export const LAYOUT_NUMERAL_PATTERN: RegExp = /^[+-]?[$€£¥]?\d/u
+
+/**
+ * Matches a sentence end that more text follows.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_SENTENCE_PATTERN.test('First. Second') // true
+ * ```
+ */
+export const LAYOUT_SENTENCE_PATTERN: RegExp = /[.?!]\s+\S/u
+
+/**
+ * Matches a sentence end or semicolon that more text follows.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_CLAUSE_PATTERN.test('First; second') // true
+ * ```
+ */
+export const LAYOUT_CLAUSE_PATTERN: RegExp = /[.?!;]\s+\S/u
+
+/**
+ * Matches text that holds both a digit and a whitespace-delimited slash.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_RATIO_PATTERN.test('8 / 12 units') // true
+ * ```
+ */
+export const LAYOUT_RATIO_PATTERN: RegExp = /\d.*\s\/\s|\s\/\s.*\d/su
+
+/**
+ * Matches the opening character a delimited header cell can carry.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_CELL_PATTERN.test('% change') // true
+ * ```
+ */
+export const LAYOUT_CELL_PATTERN: RegExp = /^[A-Za-z0-9$€£¥%#(]/u
+
+/**
+ * Matches text that opens with a Unicode letter.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_LETTER_PATTERN.test('Metric') // true
+ * ```
+ */
+export const LAYOUT_LETTER_PATTERN: RegExp = /^\p{L}/u
+
+/**
+ * Matches a bullet outline marker and captures its symbol and content.
+ *
+ * @example
+ * ```ts
+ * OUTLINE_BULLET_PATTERN.exec('- item')?.[2] // 'item'
+ * ```
+ */
+export const OUTLINE_BULLET_PATTERN: RegExp = /^([-*+•])(?:[ \t]+(.*)|$)/
+
+/**
+ * Matches a parenthesized or bracketed outline marker and captures its token and content.
+ *
+ * @example
+ * ```ts
+ * OUTLINE_WRAPPED_PATTERN.exec('(2) Details')?.[1] // '2'
+ * ```
+ */
+export const OUTLINE_WRAPPED_PATTERN: RegExp =
+	/^(?:\(([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\)|\[([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\])(?:[ \t]+(.*)|$)/
+
+/**
+ * Matches an outline marker closed by a period or parenthesis and captures its parts.
+ *
+ * @example
+ * ```ts
+ * OUTLINE_SUFFIXED_PATTERN.exec('iv. Notes')?.[1] // 'iv'
+ * ```
+ */
+export const OUTLINE_SUFFIXED_PATTERN: RegExp =
+	/^([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})([.)])(?:[ \t]+(.*)|$)/
+
+/**
+ * Matches a numbered part, chapter, section, or appendix line and captures its marker and title.
+ *
+ * @example
+ * ```ts
+ * DIVISION_HEADER_PATTERN.exec('Part II Design')?.[2] // 'Design'
+ * ```
+ */
+export const DIVISION_HEADER_PATTERN: RegExp =
+	/^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/
+
+/**
+ * Matches a dotted-number header line and captures its marker and title.
+ *
+ * @example
+ * ```ts
+ * DOTTED_HEADER_PATTERN.exec('2.1 Overview')?.[1] // '2.1'
+ * ```
+ */
+export const DOTTED_HEADER_PATTERN: RegExp = /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/

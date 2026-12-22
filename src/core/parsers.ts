@@ -54,6 +54,7 @@ import {
 	scanDelimitedRecord,
 	scanInline,
 	scanInlineSource,
+	scanLayoutStacked,
 	sliceSource,
 	splitLines,
 	startsBlock,
@@ -441,13 +442,28 @@ export function parseLayoutBlocks(
 		readonly endBox: { value: number }
 	}> = []
 	const cursor = { index: 0 }
+	// The line that ends a paragraph keeps the readings its lookahead made, so the block dispatch
+	// for that line reuses them. A recorded line is never a fence, a thematic break, or a quote.
+	const ahead: {
+		entry:
+			| {
+					readonly index: number
+					readonly header: ReturnType<typeof extractSectionHeader>
+					readonly piped: boolean
+					readonly comma: ReturnType<typeof collectLayoutCommaTable>
+					readonly outlined: boolean
+					readonly pair: ReturnType<typeof extractLayoutPair>
+			  }
+			| undefined
+	} = { entry: undefined }
 	while (cursor.index < lines.length) {
 		const line = lines[cursor.index]
 		if (line === undefined || isBlankLine(line.text) || consumed.has(cursor.index)) {
 			cursor.index += 1
 			continue
 		}
-		const fence = extractFence(line.text)
+		const known = ahead.entry?.index === cursor.index ? ahead.entry : undefined
+		const fence = known === undefined ? extractFence(line.text) : undefined
 		if (fence !== undefined) {
 			const body: MarkdownSource[] = []
 			const scan = { endLine: cursor.index + 1 }
@@ -481,7 +497,7 @@ export function parseLayoutBlocks(
 			cursor.index = scan.endLine
 			continue
 		}
-		if (isThematicBreak(line.text)) {
+		if (known === undefined && isThematicBreak(line.text)) {
 			const ruleNode: LayoutRule = { structure: 'rule' }
 			if (spans !== undefined) {
 				const span = projectMarkdownSpan(line, 0, line.text.length)
@@ -497,7 +513,7 @@ export function parseLayoutBlocks(
 			cursor.index += 1
 			continue
 		}
-		if (isQuote(line.text)) {
+		if (known === undefined && isQuote(line.text)) {
 			const start = cursor.index
 			const quoted: MarkdownSource[] = []
 			while (cursor.index < lines.length) {
@@ -524,7 +540,8 @@ export function parseLayoutBlocks(
 			}
 			continue
 		}
-		const sectionHeader = extractSectionHeader(line, lines[cursor.index + 1], tab)
+		const sectionHeader =
+			known === undefined ? extractSectionHeader(line, lines[cursor.index + 1], tab) : known.header
 		if (sectionHeader !== undefined) {
 			while (sectionStack.length > 0) {
 				const top = sectionStack[sectionStack.length - 1]
@@ -561,10 +578,11 @@ export function parseLayoutBlocks(
 			cursor.index += sectionHeader.consumed
 			continue
 		}
-		if (
-			isTableStart(line.text, lines[cursor.index + 1]?.text) ||
-			isBarePipeTableStart(lines, cursor.index)
-		) {
+		const piped =
+			known?.piped ??
+			(isTableStart(line.text, lines[cursor.index + 1]?.text) ||
+				isBarePipeTableStart(lines, cursor.index))
+		if (piped) {
 			const start = cursor.index
 			const pipeTable = collectLayoutPipeTable(lines, start)
 			if (spans !== undefined) {
@@ -600,7 +618,8 @@ export function parseLayoutBlocks(
 			cursor.index = wsTable.next
 			continue
 		}
-		const commaTable = collectLayoutCommaTable(lines, cursor.index)
+		const commaTable =
+			known === undefined ? collectLayoutCommaTable(lines, cursor.index) : known.comma
 		if (commaTable !== undefined) {
 			const start = cursor.index
 			if (spans !== undefined) {
@@ -618,7 +637,9 @@ export function parseLayoutBlocks(
 			cursor.index = commaTable.next
 			continue
 		}
-		if (extractOutlineMarker(line, tab) !== undefined) {
+		const outlined =
+			known === undefined ? extractOutlineMarker(line, tab) !== undefined : known.outlined
+		if (outlined) {
 			const collected = collectLayoutOutline(lines, cursor.index, tab, spans)
 			const activeSection = sectionStack[sectionStack.length - 1]
 			if (activeSection !== undefined) {
@@ -630,7 +651,12 @@ export function parseLayoutBlocks(
 			cursor.index = collected.next
 			continue
 		}
-		const stacked = collectLayoutStacked(lines, cursor.index)
+		// The whitespace probe above already failed here; it settles the stacked guard only at the
+		// default tab stop, which is the one that guard measures with.
+		const stacked =
+			tab === DEFAULT_LAYOUT_TAB
+				? scanLayoutStacked(lines, cursor.index)
+				: collectLayoutStacked(lines, cursor.index)
 		if (stacked !== undefined) {
 			const start = cursor.index
 			if (spans !== undefined) {
@@ -666,7 +692,7 @@ export function parseLayoutBlocks(
 			cursor.index = card.next
 			continue
 		}
-		const pair = extractLayoutPair(line)
+		const pair = known === undefined ? extractLayoutPair(line) : known.pair
 		if (pair !== undefined) {
 			if (spans !== undefined) {
 				const span = projectMarkdownSpan(line, 0, line.text.length)
@@ -692,28 +718,46 @@ export function parseLayoutBlocks(
 			if (
 				extractFence(candidate.text) !== undefined ||
 				isThematicBreak(candidate.text) ||
-				isQuote(candidate.text) ||
-				extractSectionHeader(candidate, lines[cursor.index + 1], tab) !== undefined ||
-				isTableStart(candidate.text, lines[cursor.index + 1]?.text) ||
-				isBarePipeTableStart(lines, cursor.index) ||
-				collectLayoutCommaTable(lines, cursor.index) !== undefined ||
-				extractOutlineMarker(candidate, tab) !== undefined
+				isQuote(candidate.text)
 			) {
 				break
 			}
-			const nextPair = extractLayoutPair(candidate)
-			if (nextPair !== undefined) {
-				const prevTrimmed = (paraLines[paraLines.length - 1]?.text ?? '').trim()
-				if (
-					nextPair.direction === 'rotated' ||
+			const nextHeader = extractSectionHeader(candidate, lines[cursor.index + 1], tab)
+			const nextPiped =
+				nextHeader === undefined &&
+				(isTableStart(candidate.text, lines[cursor.index + 1]?.text) ||
+					isBarePipeTableStart(lines, cursor.index))
+			const nextComma =
+				nextHeader === undefined && !nextPiped
+					? collectLayoutCommaTable(lines, cursor.index)
+					: undefined
+			const nextOutlined =
+				nextHeader === undefined &&
+				!nextPiped &&
+				nextComma === undefined &&
+				extractOutlineMarker(candidate, tab) !== undefined
+			const settled =
+				nextHeader !== undefined || nextPiped || nextComma !== undefined || nextOutlined
+			const nextPair = settled ? undefined : extractLayoutPair(candidate)
+			const prevTrimmed = (paraLines[paraLines.length - 1]?.text ?? '').trim()
+			const interrupting =
+				nextPair !== undefined &&
+				(nextPair.direction === 'rotated' ||
 					prevTrimmed.length === 0 ||
 					/[.?!;]$/.test(prevTrimmed) ||
 					(prevTrimmed.endsWith(':') || prevTrimmed.endsWith('=')
 						? !/^[a-z0-9(+-]/u.test(candidate.text.trim())
-						: !/^[a-z]/u.test(candidate.text.trim()))
-				) {
-					break
+						: !/^[a-z]/u.test(candidate.text.trim())))
+			if (settled || interrupting) {
+				ahead.entry = {
+					index: cursor.index,
+					header: nextHeader,
+					piped: nextPiped,
+					comma: nextComma,
+					outlined: nextOutlined,
+					pair: nextPair,
 				}
+				break
 			}
 			paraLines.push(candidate)
 			cursor.index += 1

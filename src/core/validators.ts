@@ -38,12 +38,15 @@ import {
 	arrayOf,
 	isBoolean,
 	isNumber,
+	isObject,
+	isRecord,
 	isString,
 	literalOf,
 	lazyOf,
 	nullableOf,
 	recordOf,
 	unionOf,
+	whereOf,
 } from '@orkestrel/contract'
 
 // Guards are total. This file owns the type narrowers alone: node guards that
@@ -676,7 +679,8 @@ export const isLayoutRule: Guard<LayoutRule> = recordOf({
  * Determines whether an arbitrary value is a valid {@link LayoutNode} across every union member.
  *
  * @remarks
- * Total: never throws on cyclic or hostile input.
+ * Total: never throws on cyclic or hostile input. `whereOf` contains a throw from the
+ * `structure` read that selects the one member guard the value must satisfy.
  *
  * @param value - The value to test
  * @returns True if `value` is a well-formed {@link LayoutNode}; false otherwise
@@ -686,17 +690,35 @@ export const isLayoutRule: Guard<LayoutRule> = recordOf({
  * isLayoutNode({ structure: 'rule' }) // true
  * ```
  */
-export const isLayoutNode: Guard<LayoutNode> = unionOf(
-	isLayoutSection,
-	isLayoutOutline,
-	isLayoutTable,
-	isLayoutCard,
-	isLayoutPair,
-	isLayoutStacked,
-	isLayoutParagraph,
-	isLayoutCode,
-	isLayoutQuote,
-	isLayoutRule,
+export const isLayoutNode: Guard<LayoutNode> = whereOf(
+	isObject,
+	(value: object): value is LayoutNode => {
+		if (!isRecord(value)) return false
+		switch (value.structure) {
+			case 'paragraph':
+				return isLayoutParagraph(value)
+			case 'table':
+				return isLayoutTable(value)
+			case 'section':
+				return isLayoutSection(value)
+			case 'outline':
+				return isLayoutOutline(value)
+			case 'card':
+				return isLayoutCard(value)
+			case 'pair':
+				return isLayoutPair(value)
+			case 'stacked':
+				return isLayoutStacked(value)
+			case 'code':
+				return isLayoutCode(value)
+			case 'quote':
+				return isLayoutQuote(value)
+			case 'rule':
+				return isLayoutRule(value)
+			default:
+				return false
+		}
+	},
 )
 
 /**
