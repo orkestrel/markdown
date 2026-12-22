@@ -188,8 +188,23 @@ export function sliceSource(source: MarkdownSource, from: number, to: number): M
 	const length = source.text.length
 	const start = Math.max(0, Math.min(from, length))
 	const end = Math.max(start, Math.min(to, length))
-	if (length > 0 && start === 0 && end === length) return source
 	const sourceSegments = source.segments
+	// The full range reproduces a segment only if offset >= 0, limit <= length, and offset < limit or a zero-width run sits at limit.
+	if (
+		length > 0 &&
+		start === 0 &&
+		end === length &&
+		sourceSegments.findIndex((segment, index) => {
+			if (segment === undefined || !(segment.offset >= 0)) return true
+			const width = segment.end - segment.start
+			const limit = Math.min(segment.offset + width, sourceSegments[index + 1]?.offset ?? length)
+			return !(
+				limit <= length &&
+				(segment.offset < limit || (width === 0 && segment.offset === limit))
+			)
+		}) === -1
+	)
+		return source
 	if (sourceSegments.length === 0) return { text: source.text.slice(start, end), segments: [] }
 	if (sourceSegments.length === 1) {
 		const segment = sourceSegments[0]
@@ -6487,7 +6502,7 @@ export function countDelimitedFields(line: string, delimiter: string): number {
 
 /**
  * Checks whether `line` can open a delimited table row of `columns` fields, admitting every line
- * that holds a quote or a carriage return for the tokenizer to decide.
+ * that holds a quote, a carriage return, or a line feed for the tokenizer to decide.
  *
  * @param line - The candidate row line
  * @param delimiter - The single-character field delimiter
@@ -6501,7 +6516,7 @@ export function countDelimitedFields(line: string, delimiter: string): number {
  * ```
  */
 export function matchesDelimitedRow(line: string, delimiter: string, columns: number): boolean {
-	if (line.includes('"') || line.includes('\r')) return true
+	if (line.includes('"') || line.includes('\r') || line.includes('\n')) return true
 	if (line.length > 1024 || (delimiter === ',' && line.includes(';'))) return false
 	if (countDelimitedFields(line, delimiter) !== columns) return false
 	return !matchesFinalCharacter(line.trimEnd(), '.?!')
@@ -6566,11 +6581,12 @@ export function collectLayoutCommaTable(
 				if (columns < 2 || columns > 16) return false
 				// An unquoted header and an unquoted second row each end with their own line, so the
 				// next line opens the next record and its field count settles the table.
-				if (!rawFirst.includes('\r')) {
+				if (!rawFirst.includes('\r') && !rawFirst.includes('\n')) {
 					if (!matchesDelimitedRow(secondLine.text, delim, columns)) return false
 					if (
 						!secondLine.text.includes('"') &&
 						!secondLine.text.includes('\r') &&
+						!secondLine.text.includes('\n') &&
 						!matchesDelimitedRow(thirdLine.text, delim, columns)
 					) {
 						return false

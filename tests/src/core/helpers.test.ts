@@ -92,6 +92,7 @@ import {
 	mergeProjections,
 	normalizeInlines,
 	normalizeParagraphLine,
+	parseLayoutBlocks,
 	parseMarkdown,
 	projectHTMLLeaf,
 	projectHTMLNode,
@@ -224,6 +225,82 @@ describe('sliceSource', () => {
 
 	it('keeps a fabricated blank source without inventing a segment', () => {
 		expect(sliceSource({ text: '', segments: [] }, 0, 0)).toEqual({ text: '', segments: [] })
+	})
+
+	it('collapses a segment at the text length over the full range', () => {
+		const source: MarkdownSource = {
+			text: 'ab',
+			segments: [
+				{ offset: 0, start: 0, end: 2 },
+				{ offset: 2, start: 2, end: 4 },
+			],
+		}
+		expect(sliceSource(source, 0, 2)).toEqual({
+			text: 'ab',
+			segments: [
+				{ offset: 0, start: 0, end: 2 },
+				{ offset: 2, start: 4, end: 4 },
+			],
+		})
+	})
+
+	it('drops a segment past the text length over the full range', () => {
+		const source: MarkdownSource = {
+			text: 'a',
+			segments: [
+				{ offset: 0, start: 0, end: 1 },
+				{ offset: 5, start: 5, end: 6 },
+			],
+		}
+		expect(sliceSource(source, 0, 1)).toEqual({
+			text: 'a',
+			segments: [{ offset: 0, start: 0, end: 1 }],
+		})
+	})
+
+	it('narrows every hand-built source the same way over the full range', () => {
+		const cases: ReadonlyArray<readonly [MarkdownSource, MarkdownSource['segments']]> = [
+			[{ text: 'ab', segments: [] }, []],
+			[
+				{ text: 'ab', segments: [{ offset: 0, start: 4, end: 6 }] },
+				[{ offset: 0, start: 4, end: 6 }],
+			],
+			[
+				{ text: 'ab', segments: [{ offset: 2, start: 7, end: 7 }] },
+				[{ offset: 2, start: 7, end: 7 }],
+			],
+			[
+				{ text: 'ab', segments: [{ offset: 2, start: 2, end: 4 }] },
+				[{ offset: 2, start: 4, end: 4 }],
+			],
+			[{ text: 'ab', segments: [{ offset: 5, start: 5, end: 5 }] }, []],
+			[
+				{
+					text: 'abcd',
+					segments: [
+						{ offset: 0, start: 0, end: 2 },
+						{ offset: 2, start: 3, end: 5 },
+					],
+				},
+				[
+					{ offset: 0, start: 0, end: 2 },
+					{ offset: 2, start: 3, end: 5 },
+				],
+			],
+			[
+				{
+					text: 'ab',
+					segments: [
+						{ offset: 0, start: 0, end: 9 },
+						{ offset: 4, start: 4, end: 5 },
+					],
+				},
+				[{ offset: 0, start: 0, end: 2 }],
+			],
+		]
+		for (const [source, segments] of cases) {
+			expect(sliceSource(source, 0, source.text.length)).toEqual({ text: source.text, segments })
+		}
 	})
 })
 
@@ -3663,6 +3740,59 @@ describe('layout helpers', () => {
 
 		expect(collectLayoutCommaTable(splitLines('a,b\nalpha,beta\ngamma,delta'), 0)).toBeUndefined()
 		expect(collectLayoutCommaTable(splitLines('k: 1, m: 2\na,10\nb,20'), 0)).toBeUndefined()
+	})
+
+	it('leaves a header line that holds an LF to the tokenizer', () => {
+		const lines: readonly MarkdownSource[] = [
+			joinSources(splitLines('a,b\nload,1'), '\n'),
+			{ text: 'x,2', segments: [] },
+			{ text: 'y,3', segments: [] },
+		]
+		const result = collectLayoutCommaTable(lines, 0)
+		expect(result?.table.format).toBe('comma')
+		expect(result?.table.header.map((c) => c.text)).toEqual(['a', 'b'])
+		expect(result?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['load', '1'],
+			['x', '2'],
+		])
+		expect(result?.next).toBe(3)
+	})
+
+	it('leaves a second line that holds an LF to the tokenizer', () => {
+		const lines: readonly MarkdownSource[] = [
+			{ text: 'a,b', segments: [] },
+			{ text: 'load,1\nx,2', segments: [] },
+			{ text: 'y,3', segments: [] },
+		]
+		const result = collectLayoutCommaTable(lines, 0)
+		expect(result?.table.header.map((c) => c.text)).toEqual(['a', 'b'])
+		expect(result?.table.rows.map((r) => r.map((c) => c.text))).toEqual([
+			['load', '1'],
+			['x', '2'],
+		])
+		expect(result?.next).toBe(3)
+	})
+
+	it('parses a comma table from supplied lines that hold an LF', () => {
+		const blocks = parseLayoutBlocks(
+			[
+				joinSources(splitLines('a,b\nload,1'), '\n'),
+				{ text: 'x,2', segments: [] },
+				{ text: 'y,3', segments: [] },
+			],
+			0,
+		)
+		expect(blocks).toMatchObject([
+			{
+				structure: 'table',
+				format: 'comma',
+				header: [{ text: 'a' }, { text: 'b' }],
+				rows: [
+					[{ text: 'load' }, { text: '1' }],
+					[{ text: 'x' }, { text: '2' }],
+				],
+			},
+		])
 	})
 
 	it('admits bare pipe tables with leading-pipe empty-first-cell headers and single-blank-line numeric cards', () => {
