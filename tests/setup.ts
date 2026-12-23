@@ -1169,6 +1169,74 @@ export const MARKER_LOADS: readonly CostLoad[] = buildCostLoads([
 	['tildes', '~'],
 ])
 
+/** Builds a load that repeats `unit` between `before` and `after`. */
+export function buildRepeatedLoad(name: string, unit: string, before = '', after = ''): CostLoad {
+	return {
+		name,
+		build: (length) => before + unit.repeat(Math.ceil(length / unit.length)) + after,
+	}
+}
+
+/** Lists the whole documents that the inline reader meets, one per load class. */
+export const INLINE_LOADS: readonly CostLoad[] = [
+	buildRepeatedLoad('a space run before a word', ' ', 'a', 'b'),
+	buildRepeatedLoad('a space run that a tab ends before a line ending', ' ', 'a', '\t\nb'),
+	buildRepeatedLoad('a tab run before a line ending', '\t', 'a', '\nb'),
+	buildRepeatedLoad('hard breaks', 'a  \n', '', 'b'),
+	{
+		name: 'backtick runs of rising length',
+		build: (length) =>
+			Array.from(
+				{ length: Math.ceil(Math.sqrt(2 * length)) },
+				(_, index) => `${'`'.repeat(index + 1)}a`,
+			).join(''),
+	},
+	{
+		name: 'a code span that holds shorter backtick runs',
+		build: (length) => {
+			const run = '`'.repeat(Math.ceil(Math.sqrt(length)))
+			return `${run}${`a${run.slice(1)}`.repeat(run.length)}a${run}`
+		},
+	},
+	buildRepeatedLoad('one backtick run', '`', 'a'),
+	buildRepeatedLoad('escaped backtick runs', '\\``'),
+	buildRepeatedLoad('a table row of escaped backtick runs', '\\``', '| a |\n| - |\n| ', ' |'),
+	buildRepeatedLoad('a table row of comment openers', '<!-- |', '| a |\n| - |\n| '),
+	buildRepeatedLoad('a run of angle brackets', '<', 'a'),
+	buildRepeatedLoad('comment openers', '<!-- ', 'a'),
+	buildRepeatedLoad('tags with an open attribute value', '<a b="', 'a'),
+	buildRepeatedLoad('openers with no closer', '[', 'a'),
+	buildRepeatedLoad('closers with no opener', ']', 'a'),
+	buildRepeatedLoad('image openers', '![', 'a'),
+	buildRepeatedLoad('labels before an open destination', '[a](', 'a'),
+	buildRepeatedLoad('labels before an open angle destination', '[a](<b', 'a'),
+	buildRepeatedLoad('labels before a closed angle destination', '[a](<b>', 'a'),
+	buildRepeatedLoad('labels before an open title', '[a](b "', 'a'),
+	buildRepeatedLoad(
+		'nested brackets beside a definition',
+		`${'['.repeat(64)}a${']'.repeat(64)} `,
+		'[b]: /c\n\n',
+	),
+	buildRepeatedLoad('nested images', `${'!['.repeat(64)}a${'](b)'.repeat(64)} `),
+	buildRepeatedLoad('full references', '[a][b] ', '[b]: /c\n\n'),
+	buildRepeatedLoad('definitions', '[a]: /b "c"\n'),
+	buildRepeatedLoad('asterisks with no partner', '*a ', 'a '),
+	buildRepeatedLoad('underscores with no partner', '_a ', 'a '),
+	buildRepeatedLoad('closing asterisks with no partner', 'a* '),
+	buildRepeatedLoad('strong openers before single closers', '**a* '),
+	buildRepeatedLoad('asterisks between open underscores', '*a _b '),
+	buildRepeatedLoad('one asterisk run', '*', 'a'),
+	{
+		name: 'nested emphasis',
+		build: (length) => {
+			const run = '*'.repeat(Math.ceil(length / 2))
+			return `${run}a${run}`
+		},
+	},
+	buildRepeatedLoad('ampersands', '&', 'a'),
+	buildRepeatedLoad('backslashes', '\\', 'a'),
+]
+
 /** Measures the shortest of five timed reads of `text` in milliseconds, never under {@link COST_FLOOR}. */
 export function measureCost(text: string, read: (text: string) => unknown): number {
 	const costs = Array.from({ length: 5 }, () => {

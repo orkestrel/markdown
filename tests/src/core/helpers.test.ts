@@ -1194,6 +1194,11 @@ describe('scanCode', () => {
 		expect(scanCode('``a`b``', 0, 7)).toEqual({ value: 'a`b', end: 7 })
 	})
 
+	it('closes at no run that the window or the opener cuts', () => {
+		expect(scanCode('`a``', 0, 3)).toBeUndefined()
+		expect(scanCode('``a`', 0, 1)).toBeUndefined()
+	})
+
 	it('returns undefined for an unterminated span', () => {
 		expect(scanCode('`open', 0, 5)).toBeUndefined()
 	})
@@ -1648,7 +1653,7 @@ describe('collectInlineBounds', () => {
 })
 
 describe('collectInlineBounds — cost', () => {
-	it.each(['[', '[a](', '[a](<', '[a](b "', '<!-- ', '<a b="', '[[a](b)', '`a ``b ', '[a][b'])(
+	it.each(['[', '[a](', '[a](<', '[a](b "', '<!-- ', '<a b="', '[[a](b)', '\\``', '[a][b'])(
 		'reads repeated %j at a cost that grows with the length',
 		(part) => {
 			const definitions = new Map([['a', { href: '/a' }]])
@@ -4232,6 +4237,36 @@ describe('markdown node and scan operations', () => {
 		for (const [text, rendered] of cases) {
 			expect(renderMarkdownNode(heading, [text], '', 0)).toBe(rendered)
 		}
+	})
+
+	it('renders a code span that only starts with a space at a cost that grows with its length', () => {
+		expect(
+			measureCostRatio(
+				(length) => ` ${'a'.repeat(length)}`,
+				(value) => renderMarkdownNode({ element: 'code', value }, [], '', 0),
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
+	it('pads a code span only where the reader strips a space or joins a backtick', () => {
+		for (const [value, rendered] of [
+			[' a ', '`  a  `'],
+			[' a', '` a`'],
+			['a ', '`a `'],
+			['  ', '`  `'],
+			['`a', '`` `a ``'],
+			['a`', '`` a` ``'],
+		] as const)
+			expect(renderMarkdownNode({ element: 'code', value }, [], '', 0)).toBe(rendered)
+	})
+
+	it('renders a level 2 heading that holds code spans with pipes at a cost that grows with its length', () => {
+		expect(
+			measureCostRatio(
+				(length) => `x\n${'`|` '.repeat(length / 4)}\\|-`,
+				(text) => renderMarkdownNode({ element: 'heading', level: 2, children: [] }, [text], '', 0),
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
 	})
 
 	it('renders a heading that holds a marker run at a cost that grows with its length', () => {

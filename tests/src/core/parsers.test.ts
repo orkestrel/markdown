@@ -24,7 +24,10 @@ import {
 	firstBlock,
 	inlineText,
 	listUnmappedElements,
+	COST_RATIO_LIMIT,
+	INLINE_LOADS,
 	LINK_CASES,
+	measureCostRatio,
 	PLAIN_CASES,
 	TAB_BLOCKS,
 	countHandlers,
@@ -521,6 +524,7 @@ describe('parseMarkdown — raw HTML blocks', () => {
 		['- - ```\na', ['list', 'paragraph']],
 		['- - ```\n  b\na', ['list']],
 		['- - # b\n  <i>\na', ['list', 'paragraph']],
+		['- - # b\n  <i>\n  c\na', ['list', 'paragraph']],
 		['- <!-- b -->\n  c\na', ['list']],
 		['- b\nc\n  <i>\na', ['list']],
 		['- > <div>\n  b\na', ['list']],
@@ -577,8 +581,34 @@ describe('parseMarkdown — raw HTML blocks', () => {
 			{ element: 'text', value: '\na' },
 		],
 	}
+	const definition: BlockNode = { element: 'definition', label: 'x', href: '/b' }
 
 	it.each<readonly [string, readonly BlockNode[]]>([
+		...['===', '--'].map((line): readonly [string, readonly BlockNode[]] => [
+			`- [x]: /b\n  ${line}\n<b>\nc`,
+			[
+				buildItemList(definition, {
+					element: 'paragraph',
+					children: [
+						{ element: 'text', value: `${line}\n` },
+						{ element: 'tag', value: '<b>' },
+						{ element: 'text', value: '\nc' },
+					],
+				}),
+			],
+		]),
+		[
+			'- | a |\n  | - |\n      - b | c\n<b>\n*a*',
+			[
+				buildItemList({ ...table, rows: [[[{ element: 'text', value: '- b' }]]] }),
+				{ element: 'html', value: '<b>\n*a*' },
+			],
+		],
+		['- <div>\n  \u00a0', [buildItemList({ element: 'html', value: '<div>\n\u00a0' })]],
+		[
+			'- <div>\n  \u00a0\na',
+			[buildItemList({ element: 'html', value: '<div>\n\u00a0' }), buildParagraph('a')],
+		],
 		['- <div>\n  \u00a0\n  *a*', [buildItemList({ element: 'html', value: '<div>\n\u00a0\n*a*' })]],
 		[
 			'- <pre>\n      \n  a\n  </pre>',
@@ -743,6 +773,26 @@ describe('raw HTML — projections', () => {
 		'*<b>*[<b>](/c)![<b>](/d)',
 		'\\<<b>',
 		'<b>\\-|-',
+		'| a | b |\n| - | - |\n| [m](/n "\\<!--") `-->` | `c` |',
+		'| a | b |\n| - | - |\n| [m](/n\\<!--) `-->` | `c` |',
+		'| a |\n| - |\n| b&#10;\\|- |',
+		'| a&#10;\\|- |\n| - |',
+		'-\n  <div>|\n  -',
+		'-\n  ```|\n  -\n  ```',
+		'-\n  |x <!--\n  -|-\n  -->',
+		'&#32;&#32;- b',
+		'a&#10;&#10;b',
+		'x *&#32;a* y',
+		'x *a&#32;* y',
+		'*&#32;a*',
+		'&nbsp;',
+		'| a |\n| - |\n| &nbsp; |',
+		'a&#13;b',
+		'# a&#13;b',
+		'a&#32;  \n&#9;b',
+		'a&#32;\nb',
+		'`a`&#10;&#10;`b`',
+		'[ a ](b)',
 	])('reads %j back to the same tree', (input) => {
 		const document = parseMarkdown(input)
 		const rendered = renderMarkdown(document)
@@ -754,9 +804,8 @@ describe('raw HTML — projections', () => {
 		['*a*_b_', '*a**b*'],
 		['*a **b**c*', '*a __b__c*'],
 		['***a***b', '*__a__*b'],
-		['&#32;&#32;- b', '  - b'],
-		['a&#10;&#10;b', 'a\n\nb'],
 		['x\n`a|b`|-\n---', 'x\n`a|b`&#124;-\n---'],
+		['x\n<b c="\\|">|-\n---', 'x\n<b c="\\|">&#124;-\n---'],
 	])('writes %j as a known limit of the round trip', (input, rendered) => {
 		const document = parseMarkdown(input)
 		expect(renderMarkdown(document)).toBe(rendered)
@@ -790,6 +839,12 @@ describe('raw HTML — projections', () => {
 					: node,
 		)
 		expect(refused).toEqual(document)
+	})
+})
+
+describe('parseMarkdown — cost', () => {
+	it.each(INLINE_LOADS)('parses $name at a cost that grows with its length', ({ build }) => {
+		expect(measureCostRatio(build, parseMarkdown)).toBeLessThan(COST_RATIO_LIMIT)
 	})
 })
 

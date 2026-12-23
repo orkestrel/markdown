@@ -22,6 +22,7 @@ import {
 	measureIndent,
 	drawStream,
 	buildCostLoads,
+	buildRepeatedLoad,
 	collectNodes,
 	listUnmappedElements,
 	measureCost,
@@ -31,6 +32,7 @@ import {
 	COST_LENGTHS,
 	COST_RATIO_LIMIT,
 	INLINE_CASES,
+	INLINE_LOADS,
 	MARKER_LOADS,
 	SPACE_LOADS,
 	TAB_BLOCKS,
@@ -431,8 +433,25 @@ describe('buildCostLoads', () => {
 	})
 
 	it('names every shared load one time', () => {
-		const names = [...SPACE_LOADS, ...MARKER_LOADS].map((load) => load.name)
+		const names = [...SPACE_LOADS, ...MARKER_LOADS, ...INLINE_LOADS].map((load) => load.name)
 		expect(new Set(names).size).toBe(names.length)
+	})
+})
+
+describe('buildRepeatedLoad', () => {
+	it('repeats whole units between the opening and the closing text', () => {
+		expect(buildRepeatedLoad('pairs', 'ab', '>', '<').build(3)).toBe('>abab<')
+		expect(buildRepeatedLoad('pairs', 'ab').build(4)).toBe('abab')
+	})
+})
+
+describe('INLINE_LOADS', () => {
+	it('builds documents that grow with the requested length', () => {
+		for (const { build } of INLINE_LOADS) {
+			const ratio = build(65_536).length / build(16_384).length
+			expect(ratio).toBeGreaterThan(3.8)
+			expect(ratio).toBeLessThan(4.2)
+		}
 	})
 })
 

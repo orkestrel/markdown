@@ -1,6 +1,7 @@
 # Markdown
 
-> A types-first markdown layer over `@orkestrel/html`: a linear-time scanner that parses
+> A types-first markdown layer over `@orkestrel/html`: a scanner, linear-time apart from the
+> empty cells that pad a short table row, that parses
 > GitHub-Flavored Markdown into a typed AST, a stateful `Markdown` workspace that queries,
 > rewrites, folds, and streams that AST, and standalone projections that carry it out to
 > sanitized HTML or canonical markdown source and carry an HTML AST back in.
@@ -649,7 +650,7 @@ const html = renderMarkdownHTML(parseMarkdown(source))
 
 ## `renderMarkdown` round-trip
 
-`renderMarkdown` is the inverse of `parseMarkdown`: for any `MarkdownDocument` produced by `parseMarkdown`, `parseMarkdown(renderMarkdown(doc))` deep-equals `doc`, and `renderMarkdown` is idempotent — `renderMarkdown(parseMarkdown(renderMarkdown(doc))) === renderMarkdown(doc)` — except for emphasis beside other emphasis, emphasis nested beside a letter, white space that a character reference puts at the edge of a line or a table cell, and a level 2 heading whose last line holds a pipe inside a code span or a raw tag and reads as a one-column table header. It writes every node to one canonical markdown form, never the source's original (possibly variant) spelling:
+`renderMarkdown` is the inverse of `parseMarkdown`: for any `MarkdownDocument` produced by `parseMarkdown`, `parseMarkdown(renderMarkdown(doc))` deep-equals `doc`, and `renderMarkdown` is idempotent — `renderMarkdown(parseMarkdown(renderMarkdown(doc))) === renderMarkdown(doc)` — except for emphasis beside other emphasis, emphasis nested beside a letter, and a level 2 heading whose last line holds a pipe inside a code span or a raw tag and reads as a one-column table header. It writes every node to one canonical markdown form, never the source's original (possibly variant) spelling:
 
 | Construct          | Canonical form                                                                                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
