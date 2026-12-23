@@ -1287,11 +1287,11 @@ export function buildShortRows(columns: number, rows: number): string {
 	return `${'|a'.repeat(columns)}|\n${'|-'.repeat(columns)}|\n${'|a|\n'.repeat(rows)}`
 }
 
-/** Measures the shortest of five timed reads of `text` in milliseconds, never under {@link COST_FLOOR}. */
-export function measureCost(text: string, read: (text: string) => unknown): number {
+/** Measures the shortest of five timed reads of `load` in milliseconds, never under {@link COST_FLOOR}. */
+export function measureCost<Load>(load: Load, read: (load: Load) => unknown): number {
 	const costs = Array.from({ length: 5 }, () => {
 		const start = performance.now()
-		read(text)
+		read(load)
 		return performance.now() - start
 	})
 	return Math.max(COST_FLOOR, Math.min(...costs))
@@ -1300,15 +1300,15 @@ export function measureCost(text: string, read: (text: string) => unknown): numb
 /**
  * Measures how many times more a read costs after its load doubles two times.
  *
- * The shorter load is the first length whose read takes 1 ms, or the longest length. The
+ * The shorter load is the first length whose read takes 4 ms, or the longest length. The
  * short and the long reads alternate, so a slow moment of the host reaches both.
  */
-export function measureCostRatio(
-	build: (length: number) => string,
-	read: (text: string) => unknown,
+export function measureCostRatio<Load>(
+	build: (length: number) => Load,
+	read: (load: Load) => unknown,
 ): number {
 	const length =
-		COST_LENGTHS.find((candidate) => measureCost(build(candidate), read) >= 1) ??
+		COST_LENGTHS.find((candidate) => measureCost(build(candidate), read) >= 4) ??
 		Math.max(...COST_LENGTHS)
 	const short = build(length)
 	const long = build(length * 4)

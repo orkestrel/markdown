@@ -2042,8 +2042,9 @@ export function collectEmphasisBounds(
 		const run = countMarkdownRun(source, cursor.index, to)
 		const runStart = cursor.index
 		const runEnd = runStart + run
-		const before = runStart > 0 ? source[runStart - 1] : undefined
-		const after = runEnd < to ? source[runEnd] : undefined
+		// A character outside the Basic Multilingual Plane takes two units.
+		const before = Array.from(source.slice(Math.max(0, runStart - 2), runStart)).at(-1)
+		const after = Array.from(source.slice(runEnd, Math.min(to, runEnd + 2))).at(0)
 		const beforeWs = isCommonMarkWhitespace(before)
 		const afterWs = isCommonMarkWhitespace(after)
 		const beforePunct = isCommonMarkPunctuation(before)
@@ -2510,7 +2511,8 @@ export function drainInlines(
 
 /**
  * Collects a GFM table starting at a header row, parsing the header, the
- * alignment row, and every contiguous body row that follows.
+ * alignment row, and each contiguous body row that follows, up to the row
+ * `TABLE_PAD_LIMIT` refuses.
  *
  * @param lines - The markdown lines to scan.
  * @param start - The index of the header row.
@@ -3403,7 +3405,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 				]
 			> = []
 			const alternates: boolean[] = []
-			// The white space the reader strips at each end of this node's text.
+			// The white space the reader strips, or refuses beside an emphasis marker, at each end.
 			const bound =
 				current.element === 'link' || current.element === 'image'
 					? undefined
@@ -3606,13 +3608,13 @@ export function renderMarkdownNode(
 			if (current.element === 'paragraph' || (current.level < 3 && text.includes('\n'))) {
 				const tagged = text.includes('<')
 				// The reader takes such a line for a blank line, a quote, or a table delimiter.
-				const lines = text
-					.split('\n')
-					.map((line, index, rows) =>
+				const lines: string[] = []
+				for (const line of text.split('\n'))
+					lines.push(
 						/^[^\S \t]/.test(line) &&
-						(isBlankLine(line) ||
-							((index === 0 || !tagged) &&
-								(isQuote(line) || isTableStart(rows[index - 1] ?? '', line))))
+							(isBlankLine(line) ||
+								((lines.length === 0 || !tagged) &&
+									(isQuote(line) || isTableStart(lines.at(-1) ?? '', line))))
 							? `&#${line.charCodeAt(0)};${line.slice(1)}`
 							: line,
 					)

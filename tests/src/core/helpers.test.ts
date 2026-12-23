@@ -4278,6 +4278,19 @@ describe('markdown node and scan operations', () => {
 		).toBeLessThan(COST_RATIO_LIMIT)
 	})
 
+	it.each([
+		['pipes at the line starts of a cell', '&#10;\\|-', '| a |\n| - |\n| ', ' |'],
+		['a run of white-space references', '&#32;', '', 'a'],
+		['form feeds at line starts under pipe lines', 'a|b\n&#12;-|-\n', '', ''],
+	])('renders %s at a cost that grows with their length', (_, unit, before, after) => {
+		expect(
+			measureCostRatio(
+				(length) => parseMarkdown(before + unit.repeat(Math.ceil(length / unit.length)) + after),
+				renderMarkdown,
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
 	it('retains unchanged nodes and rejects a replacement outside its slot', () => {
 		const original: ParagraphNode = { element: 'paragraph', children: [] }
 		const text: InlineNode = { element: 'text', value: 'hi' }

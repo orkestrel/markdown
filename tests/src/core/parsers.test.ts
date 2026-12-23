@@ -52,7 +52,6 @@ import {
 	renderMarkdownHTML,
 	rewriteMarkdownDocument,
 	splitLines,
-	TABLE_PAD_LIMIT,
 	walkMarkdownNodes,
 } from '@src/core'
 import * as core from '@src/core'
@@ -138,6 +137,15 @@ describe('parseInline — emphasis', () => {
 		for (const marker of ['**', '__']) {
 			expect(assertEmphasisNode(parseInline(`a ${marker}bold${marker} word`)[1]).strong).toBe(true)
 		}
+	})
+
+	it.each([
+		['\u{1f600}_b_', ['text', 'emphasis']],
+		['_b_\u{1f600}', ['emphasis', 'text']],
+		['\u{1d400}_b_', ['text']],
+		['_b_\u{1d400}', ['text']],
+	])('reads the whole character beside a marker in %j', (input, elements) => {
+		expect(parseInline(input).map((node) => node.element)).toEqual(elements)
 	})
 
 	it('nests emphasis (a strong wrapping an em)', () => {
@@ -814,6 +822,12 @@ describe('raw HTML — projections', () => {
 		'||\n&#xfeff;-',
 		'a <b c="\n    \v>">',
 		'a < b\n&#11;> c',
+		'a|\n&nbsp;|-\n&nbsp;-|-',
+		'a|\n&#xfeff;|-\n&#xfeff;-|-',
+		'*&nbsp;a*',
+		'a\n&#32;b',
+		'&#12;> a < b',
+		'**a \u{1f600}*b* c**',
 	])('reads %j back to the same tree', (input) => {
 		const document = parseMarkdown(input)
 		const rendered = renderMarkdown(document)
@@ -831,6 +845,7 @@ describe('raw HTML — projections', () => {
 	it.each([
 		['caf&#233;*(b)*', 'caf\u00e9*(b)*'],
 		['&#xfeff;*(b)*', '\ufeff*(b)*'],
+		['&shy;*(b)*', '\u00ad*(b)*'],
 		['*a*_b_', '*a**b*'],
 		['*a **b**c*', '*a __b__c*'],
 		['***a***b', '*__a__*b'],
@@ -1120,13 +1135,17 @@ describe('parseMarkdown — GFM tables', () => {
 	const source = '| Name | Age |\n| :--- | ---: |\n| Ada | 36 |\n| Grace | 45 |'
 
 	it('ends a table at the first row past the pad limit', () => {
-		const added = 1_024
-		const rows = TABLE_PAD_LIMIT / added + 1
-		const { children } = parseMarkdown(buildShortRows(added + 1, rows + 2))
-		expect(assertTableNode(children[0]).rows).toHaveLength(rows)
+		const { children } = parseMarkdown(buildShortRows(1_025, 515))
+		expect(assertTableNode(children[0]).rows).toHaveLength(513)
 		expect(children.slice(1)).toEqual([
 			{ element: 'paragraph', children: [{ element: 'text', value: '|a|\n|a|' }] },
 		])
+	})
+
+	it('counts no added cell for a row wider than the header', () => {
+		const wide = `${'|a'.repeat(2_049)}|\n`
+		const { children } = parseMarkdown(`${buildShortRows(1_025, 0)}${wide}${'|a|\n'.repeat(516)}`)
+		expect(assertTableNode(children[0]).rows).toHaveLength(514)
 	})
 
 	it('parses a header + delimiter + rows into a table node', () => {
