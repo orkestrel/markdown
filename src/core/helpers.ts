@@ -75,6 +75,7 @@ import {
 	LAYOUT_RATIO_PATTERN,
 	LAYOUT_SENTENCE_PATTERN,
 	LINK_LABEL_LIMIT,
+	TABLE_PAD_LIMIT,
 	LINK_PARENTHESES_LIMIT,
 	MARKDOWN_ENTITY_PATTERN,
 	MARKDOWN_ESCAPE_PATTERN,
@@ -2537,10 +2538,11 @@ export function collectTable(
 	const align = delimiterToAlignments(lines[start + 1]?.text ?? '')
 	const padded = Array.from({ length: columns }, (_, column) => align[column] ?? null)
 	const rows: Array<ReadonlyArray<readonly InlineNode[]>> = []
-	const state = { next: start + 2 }
+	const state = { next: start + 2, added: 0 }
 	for (let index = start + 2; index < lines.length; index += 1) {
 		const rawLine = lines[index]?.text ?? ''
 		if (
+			state.added > TABLE_PAD_LIMIT ||
 			isBlankLine(rawLine) ||
 			!rawLine.includes('|') ||
 			extractHTMLCondition(rawLine) !== undefined ||
@@ -2557,6 +2559,7 @@ export function collectTable(
 			deferInline(trimSource(cells[column] ?? { text: '', segments: [] }), queue),
 		)
 		rows.push(row)
+		state.added += Math.max(0, columns - cells.length)
 		state.next = index + 1
 	}
 	if (tasks === undefined) drainInlines(queue, definitions ?? new Map(), spans)
@@ -2835,7 +2838,9 @@ export function collectList(
 					const inner = extractListItem(text)
 					const condition = extractHTMLCondition(text)
 					const fence = extractFence(text)
-					const underline = trail.leaf === 'paragraph' && extractSetextLevel(text) !== undefined
+					const capped = depth + containers.length + 1 >= MARKDOWN_MAX_DEPTH
+					const underline =
+						!capped && trail.leaf === 'paragraph' && extractSetextLevel(text) !== undefined
 					// An underline continues no paragraph that holds only definitions.
 					const paragraph =
 						trail.leaf === 'paragraph' &&
@@ -2845,7 +2850,7 @@ export function collectList(
 								'definition'
 						)
 					const cells = trail.leaf === 'table' && text.includes('|')
-					if (depth + containers.length + 1 >= MARKDOWN_MAX_DEPTH) trail.leaf = 'paragraph'
+					if (capped) trail.leaf = 'paragraph'
 					else if (fence !== undefined) {
 						trail.leaf = undefined
 						trail.fence = fence.marker
@@ -3279,8 +3284,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly count: number
 		readonly escaped: string
 		readonly escapeBang: boolean
-		readonly opens: boolean
-		readonly closes: boolean
+		readonly opens: ((character: string) => boolean) | undefined
+		readonly closes: ((character: string) => boolean) | undefined
 		readonly cell: boolean
 		readonly emphasis: number
 		readonly alternateList: boolean
@@ -3292,8 +3297,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 			count: 0,
 			escaped: '',
 			escapeBang: false,
-			opens: false,
-			closes: false,
+			opens: undefined,
+			closes: undefined,
 			cell: false,
 			emphasis: 0,
 			alternateList: false,
@@ -3313,21 +3318,35 @@ export function renderMarkdown(node: MarkdownNode): string {
 					: ''
 			// The text after this node can complete a tag or an autolink.
 			const angled = literal.endsWith('<') ? `${literal.slice(0, -1)}\\<` : literal
-			// The reader strips bare white space at these places and ends a line at a carriage return.
-			const spaced =
+			// The table arm escapes every pipe of a cell itself.
+			const barred = frame.cell ? angled.replace(/(^|\n)\\\|/g, '$1|') : angled
+			// A character is a reference only where the reader does not return the bare one.
+			const escaped =
 				current.element === 'text'
-					? angled.replace(/\s+/g, (run, offset: number) =>
-							(frame.opens && offset === 0) ||
-							(frame.closes && offset + run.length === angled.length) ||
-							(run !== '\n' && run.includes('\n'))
-								? run.replace(/\s/g, (character) => `&#${character.charCodeAt(0)};`)
-								: run.replaceAll('\r', '&#13;'),
-						)
-					: angled
-			// The table arm escapes every pipe of a cell itself, and a cell holds no line feed.
-			const escaped = frame.cell
-				? spaced.replace(/(^|\n)\\\|/g, '$1|').replaceAll('\n', '&#10;')
-				: spaced
+					? barred.replace(/\s+/g, (run, offset: number) => {
+							const edge = { start: 0, end: run.length }
+							if (offset === 0)
+								while (edge.start < run.length && frame.opens?.(run.charAt(edge.start)) === true)
+									edge.start += 1
+							if (offset + run.length === barred.length)
+								while (edge.end > 0 && frame.closes?.(run.charAt(edge.end - 1)) === true)
+									edge.end -= 1
+							const last = run.lastIndexOf('\n')
+							return run.replace(/\s/g, (character, index: number) =>
+								index < edge.start ||
+								index >= edge.end ||
+								character === '\r' ||
+								(character === '\n' && (frame.cell || index !== last)) ||
+								(!frame.cell &&
+									(character === ' ' || character === '\t') &&
+									(run[index - 1] === '\n' || run[index + 1] === '\n'))
+									? `&#${character.charCodeAt(0)};`
+									: character,
+							)
+						})
+					: frame.cell
+						? barred.replaceAll('\n', '&#10;')
+						: barred
 			if (capped) {
 				const definitions = walkMarkdownNodes(current)
 					.filter(isDefinitionNode)
@@ -3377,9 +3396,22 @@ export function renderMarkdown(node: MarkdownNode): string {
 			}
 			const children: MarkdownNode[] = []
 			const escapeBangs: boolean[] = []
-			const edges: Array<readonly [opens: boolean, closes: boolean]> = []
+			const edges: Array<
+				readonly [
+					opens: ((character: string) => boolean) | undefined,
+					closes: ((character: string) => boolean) | undefined,
+				]
+			> = []
 			const alternates: boolean[] = []
-			const bounded = current.element !== 'link' && current.element !== 'image'
+			// The white space the reader strips at each end of this node's text.
+			const bound =
+				current.element === 'link' || current.element === 'image'
+					? undefined
+					: current.element === 'emphasis'
+						? isCommonMarkWhitespace
+						: current.element === 'table'
+							? isBlankLine
+							: isFlankingWhitespace
 			for (const groupIndex of groups.keys()) {
 				const group = groups[groupIndex]
 				if (group === undefined) continue
@@ -3415,8 +3447,16 @@ export function renderMarkdown(node: MarkdownNode): string {
 					escapeBangs.push(escapeBang)
 					const [before, after] = [siblings[position - 1], siblings[position + 1]]
 					edges.push([
-						before === undefined ? bounded : before.element === 'break',
-						after === undefined ? bounded : after.element === 'break',
+						before === undefined
+							? bound
+							: before.element === 'break'
+								? isFlankingWhitespace
+								: undefined,
+						after === undefined
+							? bound
+							: after.element === 'break'
+								? isFlankingWhitespace
+								: undefined,
 					])
 					alternates.push(alternate)
 				}
@@ -3433,8 +3473,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 						count: 0,
 						escaped: '',
 						escapeBang: escapeBangs[index] === true && depth < MARKDOWN_MAX_DEPTH,
-						opens: edges[index]?.[0] === true,
-						closes: edges[index]?.[1] === true,
+						opens: edges[index]?.[0],
+						closes: edges[index]?.[1],
 						cell: frame.cell || current.element === 'table',
 						emphasis,
 						alternateList: alternates[index] === true,
@@ -3564,10 +3604,21 @@ export function renderMarkdownNode(
 							})
 							.join('')
 			if (current.element === 'paragraph' || (current.level < 3 && text.includes('\n'))) {
-				const lines = text.split('\n')
+				const tagged = text.includes('<')
+				// The reader takes such a line for a blank line, a quote, or a table delimiter.
+				const lines = text
+					.split('\n')
+					.map((line, index, rows) =>
+						/^[^\S \t]/.test(line) &&
+						(isBlankLine(line) ||
+							((index === 0 || !tagged) &&
+								(isQuote(line) || isTableStart(rows[index - 1] ?? '', line))))
+							? `&#${line.charCodeAt(0)};${line.slice(1)}`
+							: line,
+					)
 				// Four spaces keep a line of a raw tag from starting a block.
-				const body = !text.includes('<')
-					? text
+				const body = !tagged
+					? lines.join('\n')
 					: lines
 							.map((line, index) =>
 								(

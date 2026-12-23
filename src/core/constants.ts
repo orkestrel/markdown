@@ -161,6 +161,16 @@ export const LINK_PARENTHESES_LIMIT = 32
 export const LINK_LABEL_LIMIT = 999
 
 /**
+ * Caps the empty cells a table adds to its short rows before a further row is refused.
+ *
+ * @example
+ * ```ts
+ * TABLE_PAD_LIMIT // 524288
+ * ```
+ */
+export const TABLE_PAD_LIMIT = 524_288
+
+/**
  * Matches a link reference definition that stands on one layout line and captures its label and address.
  *
  * @example

@@ -23,11 +23,13 @@ import {
 	drawStream,
 	buildCostLoads,
 	buildRepeatedLoad,
+	buildShortRows,
 	collectNodes,
 	listUnmappedElements,
 	measureCost,
 	measureCostRatio,
 	BLOCK_CASES,
+	BLOCK_LOADS,
 	COST_FLOOR,
 	COST_LENGTHS,
 	COST_RATIO_LIMIT,
@@ -433,7 +435,8 @@ describe('buildCostLoads', () => {
 	})
 
 	it('names every shared load one time', () => {
-		const names = [...SPACE_LOADS, ...MARKER_LOADS, ...INLINE_LOADS].map((load) => load.name)
+		const loads = [...SPACE_LOADS, ...MARKER_LOADS, ...INLINE_LOADS, ...BLOCK_LOADS]
+		const names = loads.map((load) => load.name)
 		expect(new Set(names).size).toBe(names.length)
 	})
 })
@@ -445,9 +448,15 @@ describe('buildRepeatedLoad', () => {
 	})
 })
 
-describe('INLINE_LOADS', () => {
+describe('buildShortRows', () => {
+	it('builds one-cell rows under a wide header', () => {
+		expect(buildShortRows(3, 2)).toBe('|a|a|a|\n|-|-|-|\n|a|\n|a|\n')
+	})
+})
+
+describe('INLINE_LOADS and BLOCK_LOADS', () => {
 	it('builds documents that grow with the requested length', () => {
-		for (const { build } of INLINE_LOADS) {
+		for (const { build } of [...INLINE_LOADS, ...BLOCK_LOADS]) {
 			const ratio = build(65_536).length / build(16_384).length
 			expect(ratio).toBeGreaterThan(3.8)
 			expect(ratio).toBeLessThan(4.2)

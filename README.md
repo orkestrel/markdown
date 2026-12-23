@@ -1,7 +1,6 @@
 # @orkestrel/markdown
 
-> A types-first markdown layer over `@orkestrel/html`: a scanner, linear-time apart from the
-> empty cells that pad a short table row, that parses
+> A types-first markdown layer over `@orkestrel/html`: a linear-time scanner that parses
 > GitHub-Flavored Markdown into a typed AST, a stateful `Markdown` workspace that queries,
 > rewrites, folds, and streams that AST, and standalone projections that carry it out to
 > sanitized HTML or canonical markdown source and carry an HTML AST back in.

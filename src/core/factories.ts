@@ -31,8 +31,7 @@ import {
  * {@link MarkdownDocument}, adopts it as-is without re-validation — gate an untrusted
  * value with `isMarkdownDocument` first. Pure + total parse (malformed markdown
  * degrades to text, never throws) and zero-dependency — a hand-written scanner, no
- * regex-only structural parse, linear-time (no ReDoS) apart from the empty cells that pad a
- * short table row.
+ * regex-only structural parse, linear-time (no ReDoS).
  *
  * @param input - A markdown string to parse, or an already-parsed {@link MarkdownDocument}
  * @returns A working {@link MarkdownInterface}

@@ -21,12 +21,15 @@ import {
 	buildItemList,
 	buildListChain,
 	buildParagraph,
+	buildShortRows,
 	firstBlock,
 	inlineText,
 	listUnmappedElements,
+	BLOCK_LOADS,
 	COST_RATIO_LIMIT,
 	INLINE_LOADS,
 	LINK_CASES,
+	measureCost,
 	measureCostRatio,
 	PLAIN_CASES,
 	TAB_BLOCKS,
@@ -49,6 +52,7 @@ import {
 	renderMarkdownHTML,
 	rewriteMarkdownDocument,
 	splitLines,
+	TABLE_PAD_LIMIT,
 	walkMarkdownNodes,
 } from '@src/core'
 import * as core from '@src/core'
@@ -605,6 +609,8 @@ describe('parseMarkdown — raw HTML blocks', () => {
 			],
 		],
 		['- <div>\n  \u00a0', [buildItemList({ element: 'html', value: '<div>\n\u00a0' })]],
+		['- <div>\n \u00a0', [buildItemList({ element: 'html', value: '<div>' })]],
+		['- ```\n  a\n     ', [buildItemList({ element: 'fence', code: 'a' })]],
 		[
 			'- <div>\n  \u00a0\na',
 			[buildItemList({ element: 'html', value: '<div>\n\u00a0' }), buildParagraph('a')],
@@ -793,6 +799,21 @@ describe('raw HTML — projections', () => {
 		'a&#32;\nb',
 		'`a`&#10;&#10;`b`',
 		'[ a ](b)',
+		'| a |\n| - |\n| &#10;\\|- |',
+		'| a |\n| - |\n| b&#10;&#10;\\|- |',
+		'| &#10;\\|- |\n| - |',
+		'*a _b\u00a0\n*(c)* d_ e*',
+		'*a _b&#32;\n*(c)* d_ e*',
+		'x*\ufeffa*',
+		'x*a\u2028*y',
+		'a\n&nbsp;',
+		'&nbsp;\nb',
+		'# &nbsp;',
+		'&#12;> a',
+		'a\n&#11;> b\n===',
+		'||\n&#xfeff;-',
+		'a <b c="\n    \v>">',
+		'a < b\n&#11;> c',
 	])('reads %j back to the same tree', (input) => {
 		const document = parseMarkdown(input)
 		const rendered = renderMarkdown(document)
@@ -800,7 +821,16 @@ describe('raw HTML — projections', () => {
 		expect(renderMarkdown(parseMarkdown(rendered))).toBe(rendered)
 	})
 
+	it.each(['\u3000\u3000a', 'a\u00a0\nb', '[ a ](b) ![ c ](d)'])(
+		'writes %j back unchanged',
+		(input) => {
+			expect(renderMarkdown(parseMarkdown(input))).toBe(input)
+		},
+	)
+
 	it.each([
+		['caf&#233;*(b)*', 'caf\u00e9*(b)*'],
+		['&#xfeff;*(b)*', '\ufeff*(b)*'],
 		['*a*_b_', '*a**b*'],
 		['*a **b**c*', '*a __b__c*'],
 		['***a***b', '*__a__*b'],
@@ -843,8 +873,17 @@ describe('raw HTML — projections', () => {
 })
 
 describe('parseMarkdown — cost', () => {
-	it.each(INLINE_LOADS)('parses $name at a cost that grows with its length', ({ build }) => {
-		expect(measureCostRatio(build, parseMarkdown)).toBeLessThan(COST_RATIO_LIMIT)
+	it.each([...INLINE_LOADS, ...BLOCK_LOADS])(
+		'parses $name at a cost that grows with its length',
+		({ build }) => {
+			expect(measureCostRatio(build, parseMarkdown)).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
+
+	it('parses short rows past the pad limit at a cost that grows with their length', () => {
+		const short = measureCost(buildShortRows(768, 768), parseMarkdown)
+		const long = measureCost(buildShortRows(3_072, 3_072), parseMarkdown)
+		expect(long / short).toBeLessThan(COST_RATIO_LIMIT)
 	})
 })
 
@@ -1079,6 +1118,16 @@ describe('parseMarkdown — a line of Unicode white space', () => {
 
 describe('parseMarkdown — GFM tables', () => {
 	const source = '| Name | Age |\n| :--- | ---: |\n| Ada | 36 |\n| Grace | 45 |'
+
+	it('ends a table at the first row past the pad limit', () => {
+		const added = 1_024
+		const rows = TABLE_PAD_LIMIT / added + 1
+		const { children } = parseMarkdown(buildShortRows(added + 1, rows + 2))
+		expect(assertTableNode(children[0]).rows).toHaveLength(rows)
+		expect(children.slice(1)).toEqual([
+			{ element: 'paragraph', children: [{ element: 'text', value: '|a|\n|a|' }] },
+		])
+	})
 
 	it('parses a header + delimiter + rows into a table node', () => {
 		const table = assertTableNode(firstBlock(source))

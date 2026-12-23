@@ -1235,7 +1235,57 @@ export const INLINE_LOADS: readonly CostLoad[] = [
 	},
 	buildRepeatedLoad('ampersands', '&', 'a'),
 	buildRepeatedLoad('backslashes', '\\', 'a'),
+	{
+		name: 'open underscores before asterisk closers',
+		build: (length) => {
+			const count = Math.ceil(length / 6)
+			return '_a '.repeat(count) + 'b* '.repeat(count)
+		},
+	},
 ]
+
+/** Lists the whole documents that the block reader meets, one per load class. */
+export const BLOCK_LOADS: readonly CostLoad[] = [
+	buildRepeatedLoad('paragraph lines', 'a b c\n'),
+	buildRepeatedLoad('blank lines', '\n', 'a', 'b'),
+	buildRepeatedLoad('items', '- a\n'),
+	buildRepeatedLoad('empty items', '-\n'),
+	buildRepeatedLoad('loose items', '- a\n\n'),
+	buildRepeatedLoad('blank lines in an item', '\n', '- a\n', '  b'),
+	buildRepeatedLoad('no-break space lines in an item', '  \u00a0\n', '- a\n', 'b'),
+	buildRepeatedLoad('lazy lines', 'b\n', '- a\n'),
+	buildRepeatedLoad('lazy tags', '<b>\n', '- a\n'),
+	buildRepeatedLoad('underlines after definitions', '  [x]: /b\n  ===\n', '- a\n', '<b>\na'),
+	{
+		name: 'underlines under list markers at the depth cap',
+		build: (length) =>
+			[
+				`- a\n${'  a\n'.repeat(length)}`,
+				`  ${'- '.repeat(63)}x\n${'  ===\n'.repeat(Math.ceil(length / 64))}<b>`,
+			].join(''),
+	},
+	{
+		name: 'underlines under quote markers at the depth cap',
+		build: (length) =>
+			[
+				`- a\n${'  a\n'.repeat(length)}`,
+				`${`  ${'>'.repeat(63)}===\n`.repeat(Math.ceil(length / 64))}<b>\nc`,
+			].join(''),
+	},
+	buildRepeatedLoad('quote lines', '> a\n'),
+	buildRepeatedLoad('quote markers', '>', '', 'a'),
+	buildRepeatedLoad('item markers', '- ', '', 'a'),
+	buildRepeatedLoad('an open fence', 'a\n', '```\n'),
+	buildRepeatedLoad('fence openers', '```\n'),
+	buildRepeatedLoad('an open comment', 'a\n', '<!--\n'),
+	buildRepeatedLoad('table rows', '| a | b |\n', '| a | b |\n| - | - |\n'),
+	buildRepeatedLoad('a wide table row', '| a ', '| a |\n| - |\n'),
+]
+
+/** Builds a table whose header holds `columns` cells and whose `rows` body rows hold one cell each. */
+export function buildShortRows(columns: number, rows: number): string {
+	return `${'|a'.repeat(columns)}|\n${'|-'.repeat(columns)}|\n${'|a|\n'.repeat(rows)}`
+}
 
 /** Measures the shortest of five timed reads of `text` in milliseconds, never under {@link COST_FLOOR}. */
 export function measureCost(text: string, read: (text: string) => unknown): number {

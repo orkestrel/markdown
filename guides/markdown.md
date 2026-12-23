@@ -1,7 +1,6 @@
 # Markdown
 
-> A types-first markdown layer over `@orkestrel/html`: a scanner, linear-time apart from the
-> empty cells that pad a short table row, that parses
+> A types-first markdown layer over `@orkestrel/html`: a linear-time scanner that parses
 > GitHub-Flavored Markdown into a typed AST, a stateful `Markdown` workspace that queries,
 > rewrites, folds, and streams that AST, and standalone projections that carry it out to
 > sanitized HTML or canonical markdown source and carry an HTML AST back in.
@@ -119,6 +118,7 @@ From [`constants.ts`](../src/core/constants.ts).
 | `HTML_LITERAL_NAMES`        | const | `readonly string[]`  | Lists the element names that open an HTML block of condition `literal`.                                        |
 | `LINK_PARENTHESES_LIMIT`    | const | `32`                 | Caps how deep unescaped parentheses nest in a bare link address.                                               |
 | `LINK_LABEL_LIMIT`          | const | `999`                | Caps the characters between the brackets of a link label.                                                      |
+| `TABLE_PAD_LIMIT`           | const | `524288`             | Caps the empty cells a table adds to its short rows before a further row is refused.                           |
 | `LAYOUT_DEFINITION_PATTERN` | const | `RegExp`             | Matches a link reference definition that stands on one layout line and captures its label and address.         |
 | `LAYOUT_CLAUSE_PATTERN`     | const | `RegExp`             | Matches a sentence end or semicolon that more text follows.                                                    |
 | `LAYOUT_RATIO_PATTERN`      | const | `RegExp`             | Matches text that holds both a digit and a whitespace-delimited slash.                                         |
@@ -431,7 +431,7 @@ A syntax hazard comes with each of them. An image is written `![alt](src)`, whic
 
 `new Markdown(markdown)` (or `createMarkdown(markdown)`) calls `parseMarkdownProvenance` internally and stores the resulting document as its `document`, alongside the span map `span` reads back. `markdownToHTML(node)`, `renderMarkdownHTML(node)`, and `renderMarkdown(node)` are **separate**, downstream, standalone projections out of an AST — never fused into parsing, so a caller can inspect, transform, or fold the AST (through `Markdown`'s `find` / `filter` / `map` / `reduce` / `fold`) before ever calling one, or never call one at all. `htmlToMarkdown(node)` is the standalone projection in, and produces the same `MarkdownDocument` shape `parseMarkdown` does, so everything downstream of a parse works identically on a projection.
 
-**Total / never-throw.** `parseMarkdown`, `markdownToHTML`, `renderMarkdownHTML`, `renderMarkdown`, and `htmlToMarkdown` are all total functions: malformed markdown degrades to literal text (an unterminated `**` stays literal, a broken table falls back to a paragraph) rather than throwing, and malformed, cyclic, or pathologically deep HTML degrades rather than throwing. Inline scanning is index-based, so it is linear-time — no ReDoS on untrusted input.
+**Total / never-throw.** `parseMarkdown`, `markdownToHTML`, `renderMarkdownHTML`, `renderMarkdown`, and `htmlToMarkdown` are all total functions: malformed markdown degrades to literal text (an unterminated `**` stays literal, a broken table falls back to a paragraph) rather than throwing, and malformed, cyclic, or pathologically deep HTML degrades rather than throwing. Inline scanning is index-based, so it is linear-time — no ReDoS on untrusted input. A table that has added more than `TABLE_PAD_LIMIT` empty cells to its short rows ends before its next row.
 
 ### Depth degrade semantics
 
@@ -650,7 +650,7 @@ const html = renderMarkdownHTML(parseMarkdown(source))
 
 ## `renderMarkdown` round-trip
 
-`renderMarkdown` is the inverse of `parseMarkdown`: for any `MarkdownDocument` produced by `parseMarkdown`, `parseMarkdown(renderMarkdown(doc))` deep-equals `doc`, and `renderMarkdown` is idempotent — `renderMarkdown(parseMarkdown(renderMarkdown(doc))) === renderMarkdown(doc)` — except for emphasis beside other emphasis, emphasis nested beside a letter, and a level 2 heading whose last line holds a pipe inside a code span or a raw tag and reads as a one-column table header. It writes every node to one canonical markdown form, never the source's original (possibly variant) spelling:
+`renderMarkdown` is the inverse of `parseMarkdown`: for any `MarkdownDocument` produced by `parseMarkdown`, `parseMarkdown(renderMarkdown(doc))` deep-equals `doc`, and `renderMarkdown` is idempotent — `renderMarkdown(parseMarkdown(renderMarkdown(doc))) === renderMarkdown(doc)` — except for emphasis beside other emphasis, emphasis nested beside a letter or a digit, a letter, a digit, or a U+FEFF, U+2028, or U+2029 character from a character reference beside an emphasis marker, and a level 2 heading whose last line holds a pipe inside a code span or a raw tag and reads as a one-column table header. It writes every node to one canonical markdown form, never the source's original (possibly variant) spelling:
 
 | Construct          | Canonical form                                                                                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
