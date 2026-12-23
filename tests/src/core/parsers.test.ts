@@ -442,6 +442,40 @@ describe('parseMarkdown — fenced code blocks', () => {
 		expect(assertCodeBlockNode(firstBlock('```\nplain\n```')).lang).toBeUndefined()
 	})
 
+	it('keeps the whole info string of a fence in lang and meta', () => {
+		expect(firstBlock('```ts title="Harbor"  {1,3}\nx\n```')).toEqual({
+			element: 'fence',
+			lang: 'ts',
+			meta: 'title="Harbor"  {1,3}',
+			code: 'x',
+		})
+		expect(Object.keys(firstBlock('```ts\nx\n```'))).not.toContain('meta')
+	})
+
+	it.each([
+		'```ts title="a \\\\ b" \\&amp; &lt;\n```',
+		'~~~~ts a`b ~~~\n```\n~~~\n~~~~',
+		'``` ts a&#96;b&#10;c\nx\n```',
+		'~~~ ~ `\nx\n~~~',
+		'- a\n\n  ```ts a b\n  x\n  ```',
+		'> ~~~ts `a`\n> x\n> ~~~',
+	])('reads back the info string renderMarkdown writes for %j', (source) => {
+		const document = parseMarkdown(source)
+		const fences = [...walkMarkdownNodes(document)].filter((node) => node.element === 'fence')
+		expect(fences).toHaveLength(1)
+		expect(fences[0]).toHaveProperty('meta')
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('keeps an ampersand that opens no reference before one that does', () => {
+		expect(inlineText(parseInline('a &x &amp; &#60;b'))).toBe('a &x & <b')
+	})
+
+	it('decodes a character reference in an inline address one time', () => {
+		expect(assertLinkNode(parseInline('[a](x?b&amp;c)')[0]).href).toBe('x?b&c')
+		expect(assertLinkNode(parseInline('[a](x?b\\&amp;c)')[0]).href).toBe('x?b&amp;c')
+	})
+
 	it('preserves markdown literally inside a code block', () => {
 		const block = assertCodeBlockNode(firstBlock('```\n# not a heading\n- not a list\n```'))
 		expect(block.code).toBe('# not a heading\n- not a list')
@@ -1068,7 +1102,7 @@ describe('parseMarkdownProvenance — a span for every block', () => {
 })
 
 describe('parseMarkdownProvenance — uncapped final tree', () => {
-	it('retains the deepest text span beyond the public walk depth cap', () => {
+	it('retains the deepest text span and walks to its node', () => {
 		const markdown = buildDeepQuoteInput(70, 'leaf')
 		const [document, spans] = parseMarkdownProvenance(markdown)
 		const first = document.children[0]
@@ -1076,7 +1110,7 @@ describe('parseMarkdownProvenance — uncapped final tree', () => {
 		const leaf = readQuoteLeaf(first, 100)
 		const text = assertParagraphNode(leaf).children[0]
 		if (text?.element !== 'text') throw new Error('expected the deepest text')
-		expect([...walkMarkdownNodes(document)]).not.toContain(text)
+		expect([...walkMarkdownNodes(document)].at(-1)).toBe(text)
 		expect(spans.get(text)?.end).toBe(markdown.length)
 		expect(spans.has(text)).toBe(true)
 	})

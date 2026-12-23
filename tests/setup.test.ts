@@ -6,6 +6,7 @@ import {
 	htmlToMarkdown,
 	isHeadingNode,
 	isMarkdownDocument,
+	renderMarkdown,
 } from '@src/core'
 import { parseDocument as parseHTML } from '@orkestrel/html'
 import { describe, expect, it } from 'vitest'
@@ -65,7 +66,9 @@ import {
 	countHandlers,
 	countNodes,
 	countQuoteDepth,
-	createCappedHandlers,
+	buildCyclicQuote,
+	buildListChain,
+	buildQuoteChain,
 	createOrderHandlers,
 	createTextHandlers,
 	firstBlock,
@@ -473,14 +476,19 @@ describe('rewriters and fold handler tables', () => {
 		expect(tableDoc.fold(cellHandlers)).toBe('a,b,1,2')
 	})
 
-	it('records capped, ordered, and table-text folds via handler factories', () => {
-		const seenEmpty: boolean[] = []
-		const capped = createCappedHandlers(seenEmpty)
-		expect(new Markdown('> x').fold(capped)).toBe(1)
-		expect(seenEmpty).toEqual([false])
-		expect(capped.blockquote({ element: 'blockquote', children: [] }, [])).toBe(0)
-		expect(seenEmpty).toEqual([false, true])
+	it('wraps a leaf in quotes and lists and builds a quote that contains itself', () => {
+		const leaf = firstBlock('x')
+		expect(buildQuoteChain(leaf, 2)).toEqual({
+			element: 'blockquote',
+			children: [{ element: 'blockquote', children: [leaf] }],
+		})
+		expect(renderMarkdown(buildListChain(leaf, 2))).toBe('- - x')
+		const cyclic = buildCyclicQuote('x')
+		expect(cyclic.children[0]).toEqual(leaf)
+		expect(cyclic.children[1]).toBe(cyclic)
+	})
 
+	it('records ordered and table-text folds via handler factories', () => {
 		const order: string[] = []
 		expect(new Markdown('# Hi').fold(createOrderHandlers(order))).toBe('document')
 		expect(order).toEqual(['text', 'heading', 'document'])

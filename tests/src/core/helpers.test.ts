@@ -38,6 +38,7 @@ import {
 	walkMarkdownCharacters,
 	countMarkdownRun,
 	findFollowingNode,
+	escapeFenceText,
 	escapeMarkdownText,
 	locateMarkdownDelimiter,
 	recordMarkdownText,
@@ -129,14 +130,18 @@ import {
 	unescapeText,
 	walkMarkdownNodes,
 } from '@src/core'
-import { MAX_DEPTH, parseDocument as parseHTMLDocument } from '@orkestrel/html'
+import { MAX_DEPTH, parseDocument as parseHTMLDocument, renderHTML } from '@orkestrel/html'
 import {
 	MARKDOWN_FIXPOINT_CORPUS,
 	PROJECTION_CORPUS,
 	assertEmphasisNode,
 	assertTableNode,
+	buildCyclicQuote,
 	buildDeepEmphasisInput,
+	buildDeepListInput,
 	buildProjection,
+	buildQuoteChain,
+	cellHandlers,
 	firstBlock,
 	inlineText,
 	projectHTML,
@@ -674,7 +679,7 @@ describe('extractFence', () => {
 	it('extracts a backtick fence and its language', () => {
 		expect(extractFence('```ts')).toEqual({ marker: '```', lang: 'ts' })
 		expect(extractFence('```')).toEqual({ marker: '```', lang: undefined })
-		expect(extractFence('~~~js extra')).toEqual({ marker: '~~~', lang: 'js' })
+		expect(extractFence('~~~js extra')).toEqual({ marker: '~~~', lang: 'js', meta: 'extra' })
 	})
 
 	it('accepts a tilde fence with no info string', () => {
@@ -686,12 +691,61 @@ describe('extractFence', () => {
 		expect(extractFence('~~~~~~')).toEqual({ marker: '~~~~~~', lang: undefined })
 	})
 
-	it('takes only the first word of the info string as lang', () => {
-		expect(extractFence('```ts extra stuff')).toEqual({ marker: '```', lang: 'ts' })
+	it('returns the words after the language as meta', () => {
+		expect(extractFence('```ts extra stuff')).toEqual({
+			marker: '```',
+			lang: 'ts',
+			meta: 'extra stuff',
+		})
+		expect(extractFence('```ts title="a  b"')?.meta).toBe('title="a  b"')
+	})
+
+	it('omits meta when the info string is one word', () => {
+		expect(extractFence('``` ts \t')).toStrictEqual({ marker: '```', lang: 'ts', meta: undefined })
+		expect(extractFence('``` \t')).toStrictEqual({
+			marker: '```',
+			lang: undefined,
+			meta: undefined,
+		})
+	})
+
+	it('removes only spaces and tabs from the end of the info string', () => {
+		expect(extractFence('``` \t ts \t a b \t ')).toEqual({ marker: '```', lang: 'ts', meta: 'a b' })
+		expect(extractFence('```ts a\u00a0 ')?.meta).toBe('a\u00a0')
 	})
 
 	it('rejects a backtick fence whose info string contains a backtick', () => {
 		expect(extractFence('```a`b')).toBeUndefined()
+		expect(extractFence('```ts a`b')).toBeUndefined()
+	})
+
+	it('keeps backticks and tildes in the info string of a tilde fence', () => {
+		expect(extractFence('~~~ts a`b ~~~ ``` c')).toEqual({
+			marker: '~~~',
+			lang: 'ts',
+			meta: 'a`b ~~~ ``` c',
+		})
+		expect(extractFence('~~~ ~~~')).toEqual({ marker: '~~~', lang: '~~~', meta: undefined })
+	})
+
+	it('decodes escapes and character references in the info string', () => {
+		expect(extractFence('```a\\&amp;b &lt;x\\> \\* \\q &unknown;')).toEqual({
+			marker: '```',
+			lang: 'a&amp;b',
+			meta: '<x> * \\q &unknown;',
+		})
+		expect(extractFence('```ts a&#96;b')?.meta).toBe('a`b')
+		expect(extractFence('```ts&#32;a&#32;')).toEqual({ marker: '```', lang: 'ts', meta: 'a' })
+	})
+
+	it.each([
+		{ name: 'a line separator', source: '~~~js\u2028b c', lang: 'js\u2028b' },
+		{ name: 'a paragraph separator', source: '~~~js\u2029b c', lang: 'js\u2029b' },
+		{ name: 'a no-break space', source: '```\u00a0js\u00a0b\tc', lang: '\u00a0js\u00a0b' },
+		{ name: 'a decoded no-break space', source: '```js&nbsp;b c', lang: 'js\u00a0b' },
+		{ name: 'a decoded line feed', source: '```js&#10;b c', lang: 'js\nb' },
+	])('keeps $name inside the language, which ends at a space or a tab', ({ source, lang }) => {
+		expect(extractFence(source)).toMatchObject({ lang, meta: 'c' })
 	})
 
 	it('rejects a fence under the minimum length', () => {
@@ -704,8 +758,13 @@ describe('extractFence', () => {
 	})
 
 	it('opens a fence whose info string holds a line separator', () => {
-		expect(extractFence('```js a\u2028b')).toEqual({ marker: '```', lang: 'js' })
-		expect(extractFence('~~~js\u2029b')).toEqual({ marker: '~~~', lang: 'js' })
+		expect(extractFence('```js a\u2028b')).toEqual({
+			marker: '```',
+			lang: 'js',
+			meta: 'a\u2028b',
+		})
+		expect(extractFence('```js\u2028b')).toEqual({ marker: '```', lang: 'js\u2028b' })
+		expect(extractFence('~~~js\u2029b')).toEqual({ marker: '~~~', lang: 'js\u2029b' })
 	})
 
 	it('refuses a string that holds a line end', () => {
@@ -928,6 +987,29 @@ describe('unescapeText', () => {
 
 	it('preserves a trailing lone backslash', () => {
 		expect(unescapeText('a\\')).toBe('a\\')
+	})
+
+	it('resolves escapes and character references in one pass', () => {
+		expect(unescapeText('\\&amp;')).toBe('&amp;')
+		expect(unescapeText('&amp;')).toBe('&')
+		expect(unescapeText('&amp;amp;')).toBe('&amp;')
+		expect(unescapeText('&#92;*')).toBe('\\*')
+		expect(unescapeText('&unknown; & &amp')).toBe('&unknown; & &amp')
+	})
+})
+
+describe('escapeFenceText', () => {
+	it('escapes a backslash, an ampersand, and each line ending', () => {
+		expect(escapeFenceText('a\\b & c\nd\re')).toBe('a\\\\b \\& c&#10;d&#13;e')
+	})
+
+	it('returns text that needs no escape unchanged', () => {
+		expect(escapeFenceText('title="a `b` ~c"')).toBe('title="a `b` ~c"')
+	})
+
+	it('writes text that resolves back to itself', () => {
+		const text = '\\&amp;&#10;\\\\\n&\r'
+		expect(unescapeText(escapeFenceText(text))).toBe(text)
 	})
 })
 
@@ -1315,6 +1397,27 @@ describe('markdownToHTML', () => {
 			category: 'document',
 			children: [{ category: 'text', value: 'bare' }],
 		})
+	})
+
+	it.each([
+		{ name: 'a quote past the cap', levels: 70, block: 'Harbor *lights*', text: 'Harbor lights' },
+		{ name: 'a code block at the cap', levels: 63, block: '```\na * b\n```', text: 'a * b' },
+		{
+			name: 'a table at the cap',
+			levels: 62,
+			block: '| a | b |\n| - | - |\n| 1 | 2 |',
+			text: 'ab12',
+		},
+	])('keeps the words of $name', ({ levels, block, text }) => {
+		const html = renderHTML(markdownToHTML(buildQuoteChain(firstBlock(block), levels)))
+		const depth = Math.min(levels, MAX_DEPTH - 1)
+		expect(html).toBe(`${'<blockquote>'.repeat(depth)}${text}${'</blockquote>'.repeat(depth)}`)
+	})
+
+	it('projects nothing for a wordless node at the cap', () => {
+		const html = renderHTML(markdownToHTML(buildQuoteChain({ element: 'rule' }, MAX_DEPTH)))
+		const depth = MAX_DEPTH - 1
+		expect(html).toBe('<blockquote>'.repeat(depth) + '</blockquote>'.repeat(depth))
 	})
 })
 
@@ -1828,6 +1931,74 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		expect(renderMarkdown(parseMarkdown(rendered))).toBe(rendered)
 	})
 
+	it('round-trips a link and an image address that holds a character reference as text', () => {
+		const document = parseMarkdown('[x](a?b&amp;c=\\&lt;) ![y](\\&amp;)\n\n[z]\n\n[z]: \\&amp;d')
+		expect(flattenText(document)).toBe('x yz')
+		expect(document.children).toMatchObject([
+			{ children: [{ href: 'a?b&c=&lt;' }, { value: ' ' }, { src: '&amp;' }] },
+			{ children: [{ href: '&amp;d' }] },
+		])
+		const rendered = renderMarkdown(document)
+		expect(rendered).toBe('[x](a?b&c=\\&lt;) ![y](\\&amp;)\n\n[z](\\&amp;d)')
+		expect(parseMarkdown(rendered)).toEqual(document)
+	})
+
+	it.each([
+		{ name: 'plain words', lang: 'ts', meta: 'title="a  b" {1,3}' },
+		{
+			name: 'a backtick, an ampersand, and a backslash',
+			lang: 'ts',
+			meta: 'a`b & c\\*d &amp; e\\',
+		},
+		{ name: 'line endings', lang: 'ts', meta: 'a\nb\rc\n' },
+		{ name: 'a language of tildes beside a backtick', lang: '~~~', meta: '`' },
+		{ name: 'a language that holds a character reference', lang: '&lt;\\', meta: 'x' },
+		{ name: 'white space other than a space or a tab', lang: '\u00a0a\u2028\n', meta: '\u2029b' },
+	])('round-trips a fence whose info string holds $name', ({ lang, meta }) => {
+		const fence: BlockNode = { element: 'fence', lang, meta, code: '```\n~~~~\nx' }
+		const document: MarkdownDocument = {
+			element: 'document',
+			children: [
+				fence,
+				{ element: 'blockquote', children: [fence] },
+				{
+					element: 'list',
+					ordered: false,
+					start: 1,
+					items: [{ element: 'entry', children: [fence] }],
+				},
+			],
+		}
+		const rendered = renderMarkdown(document)
+		expect(parseMarkdown(rendered)).toEqual(document)
+		expect(renderMarkdown(parseMarkdown(rendered))).toBe(rendered)
+	})
+
+	it('writes a tilde fence only for an info string that holds a backtick', () => {
+		expect(renderMarkdown({ element: 'fence', lang: 'ts', meta: 'a b', code: 'x' })).toBe(
+			'```ts a b\nx\n```',
+		)
+		expect(renderMarkdown({ element: 'fence', lang: 'ts', meta: '`', code: '~~~~' })).toBe(
+			'~~~~~ts `\n~~~~\n~~~~~',
+		)
+		expect(renderMarkdown({ element: 'fence', lang: '~', meta: '`', code: 'x' })).toBe(
+			'~~~ ~ `\nx\n~~~',
+		)
+	})
+
+	it('keeps the words of a node at the cap as escaped text', () => {
+		const leaf: ParagraphNode = {
+			element: 'paragraph',
+			children: [
+				{ element: 'text', value: '*not emphasis* ' },
+				{ element: 'emphasis', strong: false, children: [{ element: 'text', value: 'x' }] },
+			],
+		}
+		expect(renderMarkdown(buildQuoteChain(leaf, 70))).toBe(
+			`${'> '.repeat(MAX_DEPTH)}\\*not emphasis\\* x`,
+		)
+	})
+
 	it('is idempotent (rendering an already-canonical document twice yields the same source)', () => {
 		const once = renderMarkdown(parseMarkdown(composite))
 		const twice = renderMarkdown(parseMarkdown(once))
@@ -1915,6 +2086,29 @@ describe('walkMarkdownNodes', () => {
 	it('walks a depth-capped deep block chain without throwing', () => {
 		expect(() => [...walkMarkdownNodes(firstBlock(buildDeepEmphasisInput(100_000)))]).not.toThrow()
 	})
+
+	it('yields every node of a chain deeper than the parse cap', () => {
+		const chain = buildQuoteChain(firstBlock('leaf'), 10_000)
+		const elements = [...walkMarkdownNodes(chain)].map((node) => node.element)
+		expect(elements).toHaveLength(10_002)
+		expect(elements.slice(-3)).toEqual(['blockquote', 'paragraph', 'text'])
+	})
+
+	it('ends on a node that contains itself', () => {
+		const quote = buildCyclicQuote('Harbor')
+		expect([...walkMarkdownNodes(quote)].map((node) => node.element)).toEqual([
+			'blockquote',
+			'paragraph',
+			'text',
+			'blockquote',
+		])
+	})
+
+	it('yields one node at each place it stands', () => {
+		const shared = firstBlock('Harbor')
+		const quote: BlockNode = { element: 'blockquote', children: [shared, shared] }
+		expect([...walkMarkdownNodes(quote)].filter((node) => node.element === 'text')).toHaveLength(2)
+	})
 })
 
 describe('foldMarkdownTree', () => {
@@ -1935,7 +2129,7 @@ describe('foldMarkdownTree', () => {
 				},
 			],
 		}
-		expect(foldMarkdownTree(document, countHandlers, 0)).toBe(5)
+		expect(foldMarkdownTree(document, countHandlers)).toBe(5)
 	})
 
 	it('folds children-first (post-order) — a text-collecting fold sees leaves before their parent', () => {
@@ -1945,7 +2139,7 @@ describe('foldMarkdownTree', () => {
 			element: 'document',
 			children: [{ element: 'paragraph', children: [{ element: 'text', value: 'x' }] }],
 		}
-		foldMarkdownTree(document, handlers, 0)
+		foldMarkdownTree(document, handlers)
 		expect(order).toEqual(['text', 'paragraph', 'document'])
 	})
 
@@ -1958,32 +2152,33 @@ describe('foldMarkdownTree', () => {
 			align: [null, null],
 		}
 		const textHandlers = createTextHandlers(cells)
-		expect(foldMarkdownTree(table, textHandlers, 0)).toBe('h1,h2,r1c1,r1c2')
+		expect(foldMarkdownTree(table, textHandlers)).toBe('h1,h2,r1c1,r1c2')
 		expect(cells).toEqual(['h1', 'h2', 'r1c1', 'r1c2'])
 	})
 
-	it('caps at MAX_DEPTH — the node at the cap folds with an empty children list', () => {
-		const leaf: ParagraphNode = {
-			element: 'paragraph',
-			children: [{ element: 'text', value: 'leaf' }],
-		}
-		const node = Array.from({ length: 70 }).reduce<BlockquoteNode | ParagraphNode>(
-			(child) => ({ element: 'blockquote', children: [child] }),
-			leaf,
-		)
-		expect(() => foldMarkdownTree(node, countHandlers, 0)).not.toThrow()
-		// Below MAX_DEPTH the fold recurses fully; count is bounded by MAX_DEPTH, never
-		// unbounded by the full 70-level chain (proves the cap fired).
-		expect(foldMarkdownTree(node, countHandlers, 0)).toBeLessThanOrEqual(MAX_DEPTH + 1)
+	it('hands every child over past the parse cap', () => {
+		const chain = buildQuoteChain(firstBlock('leaf'), 10_000)
+		expect(foldMarkdownTree(chain, countHandlers)).toBe(10_002)
+		expect(foldMarkdownTree(chain, cellHandlers)).toBe('leaf')
+	})
+
+	it('ends on a node that contains itself, which folds there with no children', () => {
+		const quote = buildCyclicQuote('Harbor')
+		expect(foldMarkdownTree(quote, countHandlers)).toBe(4)
+		expect(foldMarkdownTree(quote, cellHandlers)).toBe('Harbor')
+	})
+
+	it('folds one node at each place it stands', () => {
+		const shared = firstBlock('Harbor')
+		const quote: BlockNode = { element: 'blockquote', children: [shared, shared] }
+		expect(foldMarkdownTree(quote, cellHandlers)).toBe('HarborHarbor')
 	})
 
 	it('matches the walkMarkdownNodes traversal length in a count-fold total', () => {
 		const document = parseMarkdown(
 			'# Title\n\nAn intro with **bold**, `code`, and ![alt](x.png).  \nNext.\n\n- one\n- two\n\n| a | b |\n| - | - |\n| 1 | 2 |',
 		)
-		expect(foldMarkdownTree(document, countHandlers, 0)).toBe(
-			[...walkMarkdownNodes(document)].length,
-		)
+		expect(foldMarkdownTree(document, countHandlers)).toBe([...walkMarkdownNodes(document)].length)
 	})
 
 	it('keeps every iterative AST engine total while an identity rewrite reuses a wide document', () => {
@@ -1994,7 +2189,7 @@ describe('foldMarkdownTree', () => {
 		expect(() => renderMarkdown(document)).not.toThrow()
 		const walked = [...walkMarkdownNodes(document)].length
 		expect(walked).toBe(blocks.length + 1)
-		expect(foldMarkdownTree(document, countHandlers, 0)).toBe(blocks.length + 1)
+		expect(foldMarkdownTree(document, countHandlers)).toBe(blocks.length + 1)
 		const [rewritten] = rewriteMarkdownDocument(document, (node) => node)
 		expect(rewritten).toBe(document)
 		expect(rewritten.children).toHaveLength(blocks.length)
@@ -2019,7 +2214,7 @@ describe('foldMarkdownTree', () => {
 			'paragraph',
 			'text',
 		])
-		expect(foldMarkdownTree(document, countHandlers, 0)).toBe(5)
+		expect(foldMarkdownTree(document, countHandlers)).toBe(5)
 		const [rewritten] = rewriteMarkdownDocument(document, (node) =>
 			node.element === 'text' ? { element: 'text', value: node.value.toUpperCase() } : node,
 		)
@@ -2301,6 +2496,22 @@ describe('flattenText', () => {
 
 	it('flattens a deeply nested parsed emphasis and link chain without throwing', () => {
 		expect(() => flattenText(firstBlock(buildDeepEmphasisInput(10_000)))).not.toThrow()
+	})
+
+	it('flattens text nested past the parse cap', () => {
+		expect(flattenText(buildQuoteChain(firstBlock('Harbor `lights`'), 10_000))).toBe(
+			'Harbor lights',
+		)
+		expect(flattenText(parseMarkdown(buildDeepListInput(60, 'leaf')))).toBe('leaf')
+	})
+
+	it('ends on a node that contains itself', () => {
+		expect(flattenText(buildCyclicQuote('Harbor'))).toBe('Harbor')
+	})
+
+	it('keeps the text of one node that stands at two places', () => {
+		const shared = firstBlock('Harbor')
+		expect(flattenText({ element: 'blockquote', children: [shared, shared] })).toBe('HarborHarbor')
 	})
 })
 

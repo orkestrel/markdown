@@ -154,7 +154,7 @@ export class Markdown implements MarkdownInterface {
 
 	/** Runs a total catamorphism over the document using a {@link MarkdownHandlerMap} table. */
 	fold<T>(handlers: MarkdownHandlerMap<T>): T {
-		return foldMarkdownTree(this.#document, handlers, 0)
+		return foldMarkdownTree(this.#document, handlers)
 	}
 
 	/**

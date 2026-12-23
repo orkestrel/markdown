@@ -65,6 +65,8 @@ export interface FenceMatch {
 	readonly marker: string
 	/** Holds the first word of the info string, or `undefined` when the fence declares none. */
 	readonly lang: string | undefined
+	/** Holds the info string after its first word, or `undefined` when no other word follows. */
+	readonly meta: string | undefined
 }
 
 /** Represents one parsed whole-input fenced code block and its optional language tag. */
@@ -196,7 +198,8 @@ export interface MarkdownSpan {
  * extent ends where the next segment's `offset` begins, so a run may cover more of the
  * original than it holds derived: the separator run `joinSources` records over a
  * normalized `\r\n` terminator is one derived code unit over a two-unit original
- * region.
+ * region. Several derived units can map to one original unit, as the spaces of a partly
+ * consumed tab do.
  *
  * `projectMarkdownSpan` resolves a derived position `p` against that shape by the following
  * rules rather than by a single affine relation:
@@ -392,13 +395,19 @@ export interface TableNode {
 /**
  * Represents a fenced code block — ```` ```lang ````. `code` is the verbatim block content (no
  * inner markdown; the closing fence and the trailing newline are stripped), `lang`
- * the info-string language tag (the first word after the opening fence), absent when
- * none was given.
+ * the info-string language tag (the first word after the opening fence), and `meta` the
+ * rest of the info string; each is absent when the info string holds none.
+ *
+ * @remarks
+ * `lang` and `meta` hold the decoded info string of CommonMark 0.31.2 section 4.5, divided at
+ * its first space or tab. `meta` mirrors the `Code.meta` field of mdast.
  */
 export interface CodeBlockNode {
 	readonly element: 'fence'
 	/** Holds the info-string language tag (first word after the opening fence), if any. */
 	readonly lang?: string
+	/** Holds the info string after its first word, if any. */
+	readonly meta?: string
 	/** Holds the verbatim code content (no inner markdown; HTML-escaped at render). */
 	readonly code: string
 }

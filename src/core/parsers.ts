@@ -134,6 +134,7 @@ export function parseBlocks(
 			const node: BlockNode = {
 				element: 'fence',
 				...(fence.lang === undefined ? {} : { lang: fence.lang }),
+				...(fence.meta === undefined ? {} : { meta: fence.meta }),
 				code: joinSources(
 					body.flatMap(([, , source]) => (source === undefined ? [] : [source])),
 					'\n',

@@ -69,7 +69,8 @@ export const lineBreakShape = objectShape({
 
 /**
  * Describes the shape of a {@link CodeBlockNode} — a fenced code block. `lang` is
- * optional (absent when the opening fence carries no info-string).
+ * optional (absent when the opening fence carries no info-string), and `meta` is optional
+ * (absent when the info string holds one word at most).
  *
  * @example
  * ```ts
@@ -84,6 +85,7 @@ export const lineBreakShape = objectShape({
 export const codeBlockShape = objectShape({
 	element: literalShape(['fence']),
 	lang: optionalShape(stringShape()),
+	meta: optionalShape(stringShape()),
 	code: stringShape(),
 })
 

@@ -317,6 +317,11 @@ describe('from-unknown AST guards: near-miss rejection', () => {
 		expect(isBlockNode({ element: 'fence', code: 'x', extra: true })).toBe(false)
 	})
 
+	it('`isBlockNode` accepts a fence with meta and rejects a meta that is no string', () => {
+		expect(isBlockNode({ element: 'fence', code: 'x', lang: 'ts', meta: 'a b' })).toBe(true)
+		expect(isBlockNode({ element: 'fence', code: 'x', meta: 5 })).toBe(false)
+	})
+
 	it('`isMarkdownDocument` rejects a document missing children', () => {
 		expect(isMarkdownDocument({ element: 'document' })).toBe(false)
 	})

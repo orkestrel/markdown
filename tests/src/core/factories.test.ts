@@ -151,6 +151,13 @@ describe('createCodeBlockContract', () => {
 		expect(createCodeBlockContract().is(node)).toBe(true)
 	})
 
+	it('accepts a real parser-produced CodeBlockNode with a whole info string', () => {
+		const node = assertCodeBlockNode(firstBlock('```ts title="Harbor"\nconst x = 1\n```'))
+
+		expect(node.meta).toBe('title="Harbor"')
+		expect(createCodeBlockContract().is(node)).toBe(true)
+	})
+
 	it('accepts a real parser-produced CodeBlockNode without a language', () => {
 		const node = assertCodeBlockNode(firstBlock('```\nconst x = 1\n```'))
 

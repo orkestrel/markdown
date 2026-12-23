@@ -355,7 +355,10 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 		rows: arrayOf(arrayOf(arrayOf(isInlineNode))),
 		align: arrayOf(nullableOf(literalOf('left', 'right', 'center'))),
 	}),
-	recordOf({ element: literalOf('fence'), lang: isString, code: isString }, ['lang']),
+	recordOf({ element: literalOf('fence'), lang: isString, meta: isString, code: isString }, [
+		'lang',
+		'meta',
+	]),
 	recordOf({ element: literalOf('blockquote'), children: arrayOf(lazyOf(() => isBlockNode)) }),
 	recordOf({ element: literalOf('rule') }),
 )

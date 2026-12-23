@@ -29,6 +29,30 @@ export const EMPTY_PROJECTION: MarkdownProjection = Object.freeze({
 export const MARKDOWN_MAX_DEPTH = 64
 
 /**
+ * Matches a decimal, hexadecimal, or named character reference anywhere in a text.
+ *
+ * @example
+ * ```ts
+ * MARKDOWN_ENTITY_PATTERN.test('a &amp; b') // true
+ * ```
+ */
+export const MARKDOWN_ENTITY_PATTERN: RegExp =
+	/&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/
+
+/**
+ * Matches every backslash pair and every character reference in a text.
+ *
+ * @example
+ * ```ts
+ * '\\* &lt; b'.match(MARKDOWN_ESCAPE_PATTERN) // ['\\*', '&lt;']
+ * ```
+ */
+export const MARKDOWN_ESCAPE_PATTERN: RegExp = new RegExp(
+	String.raw`\\[\s\S]|${MARKDOWN_ENTITY_PATTERN.source}`,
+	'g',
+)
+
+/**
  * Defines the default column tab-stop width used when expanding leading indentation.
  *
  * @example

@@ -290,6 +290,37 @@ export function buildDeepBlockNode(levels: number): unknown {
 	)
 }
 
+/** Wraps `leaf` in `levels` blockquotes, which builds a tree deeper than the parser emits. */
+export function buildQuoteChain(leaf: BlockNode, levels: number): BlockNode {
+	return Array.from({ length: Math.ceil(levels) }).reduce<BlockNode>(
+		(child) => ({ element: 'blockquote', children: [child] }),
+		leaf,
+	)
+}
+
+/** Wraps `leaf` in `levels` one-item lists, each of which takes a list and an entry level. */
+export function buildListChain(leaf: BlockNode, levels: number): BlockNode {
+	return Array.from({ length: Math.ceil(levels) }).reduce<BlockNode>(
+		(child) => ({
+			element: 'list',
+			ordered: false,
+			start: 1,
+			items: [{ element: 'entry', children: [child] }],
+		}),
+		leaf,
+	)
+}
+
+/** Builds a blockquote that holds one paragraph of `text` and then itself. */
+export function buildCyclicQuote(text: string): BlockquoteNode {
+	const children: BlockNode[] = [
+		{ element: 'paragraph', children: [{ element: 'text', value: text }] },
+	]
+	const quote: BlockquoteNode = { element: 'blockquote', children }
+	children.push(quote)
+	return quote
+}
+
 // ── Deep markdown source for parser stack-safety tests ────────────────────────
 // Plain string builders producing markdown input nested `levels` deep, for
 // asserting the parser degrades gracefully (never throws) past `MAX_DEPTH`.
@@ -377,29 +408,6 @@ export function upper(node: MarkdownNode): MarkdownNode {
 
 export function shout(node: MarkdownNode): MarkdownNode {
 	return isTextRun(node) ? { element: 'text', value: `${node.value}!` } : node
-}
-
-export function createCappedHandlers(seenEmptyChildren: boolean[]): MarkdownHandlerMap<number> {
-	return {
-		document: (_node, children) => children.length,
-		heading: (_node, children) => children.length,
-		paragraph: (_node, children) => children.length,
-		rule: () => 0,
-		blockquote: (_node, children) => {
-			seenEmptyChildren.push(children.length === 0)
-			return children.length === 0 ? 0 : Math.max(...children)
-		},
-		fence: () => 0,
-		list: (_node, children) => children.length,
-		entry: (_node, children) => children.length,
-		table: (_node, children) => children.length,
-		text: () => 0,
-		emphasis: (_node, children) => children.length,
-		code: () => 0,
-		break: () => 0,
-		link: (_node, children) => children.length,
-		image: (_node, children) => children.length,
-	}
 }
 
 export async function countNodes(source: Iterable<MarkdownNode>): Promise<number> {

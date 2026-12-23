@@ -475,7 +475,7 @@ await new GuideCommand({
 				'text',
 			])
 
-			expect(foldMarkdownTree(heading, countHandlers, 0)).toBe(2)
+			expect(foldMarkdownTree(heading, countHandlers)).toBe(2)
 
 			const [rewritten, derivations] = rewriteMarkdownDocument(markdown.document, (node) =>
 				node.element === 'text' ? { element: 'text', value: node.value.toLowerCase() } : node,
@@ -505,9 +505,7 @@ await new GuideCommand({
 			expect(guideText).toContain(
 				"const elements = [...walkMarkdownNodes(heading)].map((node) => node.element) // ['heading', 'text']",
 			)
-			expect(guideText).toContain(
-				'const nodeCount = foldMarkdownTree(heading, countHandlers, 0) // 2',
-			)
+			expect(guideText).toContain('const nodeCount = foldMarkdownTree(heading, countHandlers) // 2')
 			expect(guideText).toContain('derivations.size > 0 // true')
 			expect(guideText).toContain('unchanged === markdown.document // true')
 		})

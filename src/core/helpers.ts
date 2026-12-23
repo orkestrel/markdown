@@ -65,6 +65,8 @@ import {
 	LAYOUT_QUANTITY_PATTERN,
 	LAYOUT_RATIO_PATTERN,
 	LAYOUT_SENTENCE_PATTERN,
+	MARKDOWN_ENTITY_PATTERN,
+	MARKDOWN_ESCAPE_PATTERN,
 	MARKDOWN_MAX_DEPTH,
 	OUTLINE_BULLET_PATTERN,
 	OUTLINE_SUFFIXED_PATTERN,
@@ -949,25 +951,41 @@ export function extractHeading(line: string): HeadingMatch | undefined {
 
 /**
  * Extracts a fenced-code opening line (```` ``` ```` or `~~~` with up to three leading spaces,
- * optionally with an info string) into its `{ marker, lang }`.
+ * optionally with an info string) into its `{ marker, lang, meta }`.
+ *
+ * @remarks
+ * The info string is decoded, then divided at its first space or tab.
  *
  * @param line - The candidate line
- * @returns The fence marker run and its language tag, or `undefined`
+ * @returns The fence marker run, its language tag, and the rest of its info string, or `undefined`
  *
  * @example
  * ```ts
- * extractFence('```ts') // { marker: '```', lang: 'ts' }
+ * extractFence('```ts title="a b"') // { marker: '```', lang: 'ts', meta: 'title="a b"' }
  * ```
  */
 export function extractFence(line: string): FenceMatch | undefined {
-	const match = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))[ \t]*(?![ \t])([^\r\n]*)$/.exec(line)
-	if (!match || match[1] === undefined) return undefined
-	const info = (match[2] ?? '').trim()
+	const start = [0, 1, 2, 3].find((index) => line[index] !== ' ')
+	const marker = start === undefined ? undefined : line[start]
+	if (start === undefined || (marker !== '`' && marker !== '~')) return undefined
+	const run = countMarkdownRun(line, start, line.length)
+	const raw = line.slice(start + run)
+	if (run < 3 || raw.includes('\n') || raw.includes('\r')) return undefined
 	// A backtick in a backtick fence's info string is invalid (ambiguous with a span).
-	if (match[1].startsWith('`') && info.includes('`')) return undefined
-	const gap = info.search(/\s/)
-	const lang = isNonEmptyString(info) ? info.slice(0, gap === -1 ? info.length : gap) : undefined
-	return { marker: match[1], lang }
+	if (marker === '`' && raw.includes('`')) return undefined
+	const decoded = unescapeText(raw).replace(/^[ \t]+/, '')
+	let end = decoded.length
+	for (let index = end - 1; decoded[index] === ' ' || decoded[index] === '\t'; index -= 1) {
+		end = index
+	}
+	const info = decoded.slice(0, end)
+	const gap = info.search(/[ \t]/)
+	const lang = gap === -1 ? info : info.slice(0, gap)
+	return {
+		marker: marker.repeat(run),
+		lang: lang === '' ? undefined : lang,
+		meta: gap === -1 ? undefined : info.slice(gap).replace(/^[ \t]+/, ''),
+	}
 }
 
 /**
@@ -1259,21 +1277,23 @@ export function startsBlock(lines: readonly string[], index: number): boolean {
 //  Inline phase
 
 /**
- * Resolves backslash escapes in a raw string to their literal characters — used for a
- * link `href` (which is not otherwise inline-parsed) and any plain text run.
+ * Resolves backslash escapes and character references in a raw string to their literal
+ * characters in one pass — used for a link `href` and a fence's info string, which are
+ * not otherwise inline-parsed.
  *
- * @param text - The raw text possibly carrying `\x` escapes
- * @returns The text with escapable `\x` reduced to `x`
+ * @param text - The raw text possibly carrying `\x` escapes and `&name;` references
+ * @returns The text with each escapable `\x` reduced to `x` and each known reference decoded
  *
  * @example
  * ```ts
- * unescapeText('\\*hi\\*') // '*hi*'
+ * unescapeText('\\*hi\\* &amp; \\&amp;') // '*hi* & &amp;'
  * ```
  */
 export function unescapeText(text: string): string {
-	return text.replace(/\\([\s\S])/g, (match, character: string) =>
-		isEscapable(character) ? character : match,
-	)
+	return text.replace(MARKDOWN_ESCAPE_PATTERN, (match) => {
+		if (match.startsWith('&')) return decodeEntities(match)
+		return isEscapable(match.slice(1)) ? match.slice(1) : match
+	})
 }
 
 /**
@@ -1760,10 +1780,10 @@ export function scanInlineSource(
 			continue
 		}
 		if (code === 38) {
-			const match = /^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.exec(
+			const match = MARKDOWN_ENTITY_PATTERN.exec(
 				text.slice(state.index, Math.min(to, state.index + 36)),
 			)
-			if (match !== null && state.index + match[0].length <= to) {
+			if (match?.index === 0 && state.index + match[0].length <= to) {
 				const decoded = decodeEntities(match[0])
 				if (decoded !== match[0]) {
 					if (state.literalStart < state.index) {
@@ -1923,7 +1943,7 @@ export function collectLinkDefinitions(
 					label.length <= 999 &&
 					(!layoutSafe || looksLikeUrl)
 				) {
-					if (!links.has(label)) links.set(label, decodeEntities(unescapeText(rawDest)))
+					if (!links.has(label)) links.set(label, unescapeText(rawDest))
 					consumed.add(scanState.index)
 					scanState.index += 1
 					continue
@@ -2216,8 +2236,8 @@ export function collectList(
  * The projection is pure and iterative. Text and attribute values remain literal for
  * `@orkestrel/html` to encode, and URL values remain unsanitized so callers can choose
  * their own HTML policy. Projected HTML element depth, including generated `pre > code`
- * and table scaffolding, never exceeds {@link MARKDOWN_MAX_DEPTH}. At the cap a node carrying a
- * string `value` degrades to a text node and a structural node contributes nothing.
+ * and table scaffolding, never exceeds {@link MARKDOWN_MAX_DEPTH}. A node whose content would
+ * stand inside that last level degrades to a text node of its {@link flattenText} words.
  *
  * @param node - The markdown document or bare node to project
  * @returns An unsanitized HTML document wrapping the projected node or nodes
@@ -2241,12 +2261,21 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 		if (frame === undefined) continue
 		const current = frame.node
 		if (!frame.expanded) {
-			if (frame.depth >= MARKDOWN_MAX_DEPTH) {
-				values.push(
-					'value' in current && isString(current.value)
-						? { category: 'text', value: current.value }
-						: undefined,
-				)
+			// Counts the nested elements the node writes around content; a void element holds none.
+			const reserve =
+				current.element === 'table'
+					? 4
+					: current.element === 'fence'
+						? 2
+						: current.element === 'image' ||
+							  current.element === 'break' ||
+							  current.element === 'rule'
+							? 0
+							: 1
+			// The sanitizer of `@orkestrel/html` empties an element that stands at the last level.
+			if (frame.depth + reserve >= MARKDOWN_MAX_DEPTH) {
+				const text = flattenText(current)
+				values.push(text === '' ? undefined : { category: 'text', value: text })
 				continue
 			}
 			const children: MarkdownNode[] = []
@@ -2278,10 +2307,6 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 					for (const child of current.items) if (child !== undefined) children.push(child)
 					break
 				case 'table':
-					if (frame.depth + 4 > MARKDOWN_MAX_DEPTH) {
-						values.push(undefined)
-						continue
-					}
 					for (const cell of current.header)
 						if (cell !== undefined)
 							for (const child of cell) if (child !== undefined) children.push(child)
@@ -2291,10 +2316,6 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 								if (cell !== undefined)
 									for (const child of cell) if (child !== undefined) children.push(child)
 					break
-			}
-			if (current.element === 'fence' && frame.depth + 2 > MARKDOWN_MAX_DEPTH) {
-				values.push(undefined)
-				continue
 			}
 			stack.push({ ...frame, expanded: true, count: children.length })
 			for (let index = children.length - 1; index >= 0; index -= 1) {
@@ -2517,8 +2538,8 @@ export function projectMarkdownNode(
  * returns the node it was rendered from.
  *
  * @remarks
- * Total: never throws. At {@link MARKDOWN_MAX_DEPTH} a value-bearing node degrades to its
- * escaped `value`; any other node degrades to `''`. Blocks are joined by exactly one
+ * Total: never throws. At {@link MARKDOWN_MAX_DEPTH} a node degrades to its escaped
+ * {@link flattenText} words. Blocks are joined by exactly one
  * blank line; a document with zero blocks renders `''`.
  *
  * @param node - The AST node to render (a full document, or any sub-node)
@@ -2560,16 +2581,14 @@ export function renderMarkdown(node: MarkdownNode): string {
 		if (frame === undefined) continue
 		const current = frame.node
 		if (!frame.expanded) {
-			const escaped =
-				(frame.depth >= MARKDOWN_MAX_DEPTH || current.element === 'text') &&
-				'value' in current &&
-				isString(current.value)
-					? escapeMarkdownText(current.value, current.element === 'text' && frame.escapeBang)
-					: ''
 			if (frame.depth >= MARKDOWN_MAX_DEPTH) {
-				values.push(escaped)
+				values.push(escapeMarkdownText(flattenText(current), false))
 				continue
 			}
+			const escaped =
+				current.element === 'text' && isString(current.value)
+					? escapeMarkdownText(current.value, frame.escapeBang)
+					: ''
 			const groups: Array<readonly MarkdownNode[]> = []
 			const adjacent: boolean[] = []
 			const depth = frame.depth + (current.element === 'table' ? 2 : 1)
@@ -2704,8 +2723,19 @@ export function renderMarkdownNode(
 			)
 			const fence = '`'.repeat(Math.max(current.element === 'fence' ? 3 : 1, longest + 1))
 			if (current.element === 'fence') {
-				const lang = current.lang === undefined ? '' : current.lang
-				return `${fence}${lang}\n${current.code}\n${fence}`
+				const info = [current.lang, current.meta]
+					.filter(isNonEmptyString)
+					.map(escapeFenceText)
+					.join(' ')
+				if (!info.includes('`')) return `${fence}${info}\n${current.code}\n${fence}`
+				// An info string that holds a backtick can stand only after a tilde fence.
+				const widest = Iterator.from(current.code.matchAll(/~+/g)).reduce(
+					(maximum, match) => Math.max(maximum, match[0].length),
+					0,
+				)
+				const tildes = '~'.repeat(Math.max(3, widest + 1))
+				const gap = info.startsWith('~') ? ' ' : ''
+				return `${tildes}${gap}${info}\n${current.code}\n${tildes}`
 			}
 			const pad = current.value.startsWith('`') || current.value.endsWith('`') ? ' ' : ''
 			return `${fence}${pad}${current.value}${pad}${fence}`
@@ -2813,7 +2843,11 @@ export function renderMarkdownNode(
 		case 'link':
 		case 'image': {
 			const destination = current.element === 'link' ? current.href : current.src
-			const escaped = destination.replace(/[\\()]/g, (character) => `\\${character}`)
+			// An unescaped `&` that opens a character reference parses back as the decoded character.
+			const escaped = destination.replace(
+				/[\\()]|&(?=#?[0-9A-Za-z]+;)/g,
+				(character) => `\\${character}`,
+			)
 			const prefix = current.element === 'image' ? '!' : ''
 			return `${prefix}[${children.join('')}](${escaped})`
 		}
@@ -3917,9 +3951,8 @@ export function htmlToMarkdown(node: HTMLNode): MarkdownDocument {
  * image/link inline children, table header/row cells' inline nodes) in walk order.
  *
  * @remarks
- * Total: never throws. Descent stops at {@link MARKDOWN_MAX_DEPTH} (the node at the cap is
- * still yielded; its children are not) so pathologically deep input cannot exhaust
- * the call stack.
+ * Total: never throws, at any depth. A node that contains itself is yielded again where it
+ * recurs, without its children.
  *
  * @param node - The AST node to walk (a full document, or any sub-node)
  * @returns A generator yielding every visited node, pre-order
@@ -3931,16 +3964,26 @@ export function htmlToMarkdown(node: HTMLNode): MarkdownDocument {
  * ```
  */
 export function* walkMarkdownNodes(node: MarkdownNode): Generator<MarkdownNode> {
-	const stack: Array<{ readonly node: MarkdownNode; readonly depth: number }> = [{ node, depth: 0 }]
+	const stack: Array<{ readonly node: MarkdownNode; readonly expanded: boolean }> = [
+		{ node, expanded: false },
+	]
+	const path = new Set<MarkdownNode>()
 	while (stack.length > 0) {
 		const frame = stack.pop()
 		if (frame === undefined) continue
+		if (frame.expanded) {
+			path.delete(frame.node)
+			continue
+		}
 		yield frame.node
-		if (frame.depth >= MARKDOWN_MAX_DEPTH) continue
+		if (path.has(frame.node)) continue
 		const children = listChildren(frame.node)
+		if (children.length === 0) continue
+		path.add(frame.node)
+		stack.push({ node: frame.node, expanded: true })
 		for (let index = children.length - 1; index >= 0; index -= 1) {
 			const child = children[index]
-			if (child !== undefined) stack.push({ node: child, depth: frame.depth + 1 })
+			if (child !== undefined) stack.push({ node: child, expanded: false })
 		}
 	}
 }
@@ -3959,12 +4002,11 @@ export function* walkMarkdownNodes(node: MarkdownNode): Generator<MarkdownNode> 
  * `node.header[c].length` / `node.rows[r][c].length` off the table node itself to
  * recover cell boundaries within the flat list.
  *
- * Total: never throws. At `depth >= {@link MARKDOWN_MAX_DEPTH}` the node's handler is invoked
- * with an empty children list instead of recursing further.
+ * Total: never throws, at any depth. Where a node that contains itself recurs, its handler
+ * is invoked with an empty children list.
  *
  * @param node - The AST node to fold
  * @param handlers - The total {@link MarkdownHandlerMap} table, one handler per element
- * @param depth - The starting recursion depth (pass `0` at the entry point)
  * @returns The folded `T`
  *
  * @example
@@ -3973,67 +4015,31 @@ export function* walkMarkdownNodes(node: MarkdownNode): Generator<MarkdownNode> 
  *   document: (_, children) => children.reduce((a, b) => a + b, 1),
  *   // ...one handler per element, each summing its folded children
  * }
- * foldMarkdownTree(document, countHandlers, 0) // total node count
+ * foldMarkdownTree(document, countHandlers) // total node count
  * ```
  */
-export function foldMarkdownTree<T>(
-	node: MarkdownNode,
-	handlers: MarkdownHandlerMap<T>,
-	depth: number,
-): T {
+export function foldMarkdownTree<T>(node: MarkdownNode, handlers: MarkdownHandlerMap<T>): T {
 	const stack: Array<{
 		readonly node: MarkdownNode
-		readonly depth: number
 		readonly expanded: boolean
 		readonly count: number
-	}> = [{ node, depth, expanded: false, count: 0 }]
+	}> = [{ node, expanded: false, count: 0 }]
+	const path = new Set<MarkdownNode>()
 	const values: T[] = []
 	while (stack.length > 0) {
 		const frame = stack.pop()
 		if (frame === undefined) continue
 		if (!frame.expanded) {
-			const children: MarkdownNode[] = []
-			if (frame.depth < MARKDOWN_MAX_DEPTH) {
-				switch (frame.node.element) {
-					case 'document':
-					case 'heading':
-					case 'paragraph':
-					case 'blockquote':
-					case 'entry':
-					case 'emphasis':
-					case 'link':
-					case 'image':
-						for (const child of frame.node.children) if (child !== undefined) children.push(child)
-						break
-					case 'list':
-						for (const child of frame.node.items) if (child !== undefined) children.push(child)
-						break
-					case 'table':
-						for (const cell of frame.node.header)
-							if (cell !== undefined)
-								for (const child of cell) if (child !== undefined) children.push(child)
-						for (const row of frame.node.rows)
-							if (row !== undefined)
-								for (const cell of row)
-									if (cell !== undefined)
-										for (const child of cell) if (child !== undefined) children.push(child)
-						break
-				}
-			}
-			stack.push({ ...frame, expanded: true, count: children.length })
+			const children = path.has(frame.node) ? [] : listChildren(frame.node)
+			if (children.length > 0) path.add(frame.node)
+			stack.push({ node: frame.node, expanded: true, count: children.length })
 			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
-				if (child !== undefined) {
-					stack.push({
-						node: child,
-						depth: frame.depth + 1,
-						expanded: false,
-						count: 0,
-					})
-				}
+				if (child !== undefined) stack.push({ node: child, expanded: false, count: 0 })
 			}
 			continue
 		}
+		if (frame.count > 0) path.delete(frame.node)
 		const children =
 			frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
 		const value = foldMarkdownNode(frame.node, handlers, children)
@@ -4106,8 +4112,8 @@ export function foldMarkdownNode<T>(
  * input child is reused — `rewriteMarkdownDocument` stays total and never produces a
  * structurally invalid document.
  *
- * Descent is capped at {@link MARKDOWN_MAX_DEPTH}, the same cap {@link walkMarkdownNodes} and
- * {@link foldMarkdownTree} observe: at `depth >= MARKDOWN_MAX_DEPTH` the subtree is passed through
+ * Descent is capped at {@link MARKDOWN_MAX_DEPTH}, a bound {@link walkMarkdownNodes} and
+ * {@link foldMarkdownTree} do not have: at `depth >= MARKDOWN_MAX_DEPTH` the subtree is passed through
  * unchanged (by reference, not rebuilt, and `rewrite` is not invoked on it) instead of
  * recursing further, so a pathologically deep adopted document cannot exhaust the
  * call stack. {@link MarkdownInterface.map} inherits this cap because it delegates here.
@@ -4357,8 +4363,7 @@ export function acceptMarkdownNode(
  * preview).
  *
  * @remarks
- * Total: never throws. Descent stops at {@link MARKDOWN_MAX_DEPTH} (contributes `''` past the
- * cap instead of recursing further).
+ * Total: never throws, at any depth.
  *
  * @param node - The AST node to flatten (a full document, or any sub-node)
  * @returns The concatenated text content
@@ -4373,25 +4378,10 @@ export function acceptMarkdownNode(
  * ```
  */
 export function flattenText(node: MarkdownNode): string {
-	const stack: Array<{ readonly node: MarkdownNode; readonly depth: number }> = [{ node, depth: 0 }]
 	const parts: string[] = []
-	while (stack.length > 0) {
-		const frame = stack.pop()
-		if (frame === undefined || frame.depth >= MARKDOWN_MAX_DEPTH) continue
-		switch (frame.node.element) {
-			case 'text':
-			case 'code':
-				parts.push(frame.node.value)
-				break
-			case 'fence':
-				parts.push(frame.node.code)
-				break
-		}
-		const children = listChildren(frame.node)
-		for (let index = children.length - 1; index >= 0; index -= 1) {
-			const child = children[index]
-			if (child !== undefined) stack.push({ node: child, depth: frame.depth + 1 })
-		}
+	for (const current of walkMarkdownNodes(node)) {
+		if (current.element === 'text' || current.element === 'code') parts.push(current.value)
+		else if (current.element === 'fence') parts.push(current.code)
 	}
 	return parts.join('')
 }
@@ -4521,6 +4511,23 @@ export function escapeMarkdownText(value: string, bang: boolean): string {
 	}
 	if (state.literalStart < value.length) parts.push(value.slice(state.literalStart))
 	return parts.join('')
+}
+
+/**
+ * Escapes one part of a fence's info string so it parses back to the same text.
+ *
+ * @param text - The language tag or the rest of the info string
+ * @returns The text with `\` and `&` backslash-escaped and each line ending as a character reference
+ *
+ * @example
+ * ```ts
+ * escapeFenceText('a&b') // 'a\\&b'
+ * ```
+ */
+export function escapeFenceText(text: string): string {
+	return text.replace(/[\\&\n\r]/g, (character) =>
+		character === '\n' ? '&#10;' : character === '\r' ? '&#13;' : `\\${character}`,
+	)
 }
 
 /**

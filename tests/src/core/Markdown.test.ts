@@ -12,13 +12,18 @@ import {
 	htmlLikeHandlers,
 	upper,
 	shout,
-	createCappedHandlers,
 	countNodes,
 	collectThroughHeading,
 } from '../../setup.js'
 import { describe, expect, it } from 'vitest'
 import { collectStream } from '@orkestrel/test'
-import { buildDeepQuoteInput, firstBlock, projectHTML } from '../../setup.js'
+import {
+	buildDeepListInput,
+	buildDeepQuoteInput,
+	buildQuoteChain,
+	firstBlock,
+	projectHTML,
+} from '../../setup.js'
 import { Markdown, isHeadingNode, isMarkdownDocument, isTextRun } from '@src/core'
 
 // The Markdown CLASS — the stateful wrapper around a parsed MarkdownDocument AST,
@@ -394,12 +399,18 @@ describe('Markdown — fold', () => {
 		expect(markdown.fold(htmlLikeHandlers)).toBe('<h1>Hi</h1>')
 	})
 
-	it('survives a ~70-deep valid blockquote chain and passes empty children at MAX_DEPTH', () => {
-		const markdown = new Markdown(buildDeepQuoteInput(70, 'leaf'))
-		const seenEmptyChildren: boolean[] = []
-		const cappedHandlers = createCappedHandlers(seenEmptyChildren)
-		expect(() => markdown.fold(cappedHandlers)).not.toThrow()
-		expect(seenEmptyChildren.includes(true)).toBe(true)
+	it('folds the leaf of a 70-level quote', () => {
+		const document: MarkdownDocument = {
+			element: 'document',
+			children: [buildQuoteChain(firstBlock('leaf'), 70)],
+		}
+		expect(new Markdown(document).fold(cellHandlers)).toBe('leaf')
+	})
+
+	it('folds and finds the leaf of a parsed list whose nodes nest past the parse cap', () => {
+		const markdown = new Markdown(buildDeepListInput(60, 'leaf'))
+		expect(markdown.fold(cellHandlers)).toBe('leaf')
+		expect(markdown.find(isTextRun)?.value).toBe('leaf')
 	})
 })
 

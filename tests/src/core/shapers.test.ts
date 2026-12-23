@@ -131,6 +131,14 @@ describe('codeBlockShape', () => {
 		expect(contract.is({ element: 'fence', code: 'x', lang: 'ts' })).toBe(true)
 	})
 
+	it('accepts a fence with and without meta', () => {
+		const fence = { element: 'fence', code: 'x', lang: 'ts', meta: 'a b' }
+		expect(contract.is(fence)).toBe(true)
+		expect(contract.parse(fence)).toEqual(fence)
+		expect(contract.is({ element: 'fence', code: 'x', meta: 5 })).toBe(false)
+		expect(contract.schema.required).not.toContain('meta')
+	})
+
 	it('is: rejects wrong element, missing required field, wrong type, extra key', () => {
 		expect(contract.is({ element: 'text', code: 'x' })).toBe(false)
 		expect(contract.is({ element: 'fence' })).toBe(false)

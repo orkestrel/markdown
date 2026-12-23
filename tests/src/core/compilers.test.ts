@@ -1,8 +1,14 @@
-import type { BlockquoteNode, MarkdownDocument, MarkdownNode, ParagraphNode } from '@src/core'
+import type { MarkdownDocument, MarkdownNode } from '@src/core'
 import { isFabricatedNode, isFabricatedTable, narrowFixture } from '../../setup.js'
 import { markdownToHTML, parseMarkdown, renderMarkdownHTML } from '@src/core'
 import { HTML, MAX_DEPTH, SAFE_ATTRIBUTES, renderHTML as renderHTMLDocument } from '@orkestrel/html'
-import { buildDeepEmphasisInput, firstBlock } from '../../setup'
+import {
+	buildDeepEmphasisInput,
+	buildDeepListInput,
+	buildListChain,
+	buildQuoteChain,
+	firstBlock,
+} from '../../setup'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
 // The class-driving compiler surface: renderMarkdownHTML composes helpers.ts's pure
@@ -199,17 +205,12 @@ describe('renderMarkdownHTML — composed elements', () => {
 })
 
 describe('renderMarkdownHTML — MAX_DEPTH recursion cap + degrade arms', () => {
-	it('projects exactly 64 elements and degrades once before html sanitization', () => {
-		const leaf: ParagraphNode = {
-			element: 'paragraph',
-			children: [{ element: 'text', value: 'leaf' }],
-		}
-		const node = Array.from({ length: 70 }).reduce<BlockquoteNode | ParagraphNode>(
-			(child) => ({ element: 'blockquote', children: [child] }),
-			leaf,
-		)
+	// The sanitizer empties an element at level MAX_DEPTH, so 63 levels can hold words.
+	it('degrades one time, one level before the sanitizer empties an element', () => {
+		const node = buildQuoteChain(firstBlock('leaf'), 70)
+		const depth = MAX_DEPTH - 1
 		const html = renderMarkdownHTML(node)
-		expect(html).toBe('<blockquote>'.repeat(MAX_DEPTH) + '</blockquote>'.repeat(MAX_DEPTH))
+		expect(html).toBe(`${'<blockquote>'.repeat(depth)}leaf${'</blockquote>'.repeat(depth)}`)
 		const sanitized = new HTML(markdownToHTML(node)).sanitize({
 			attributes: [...SAFE_ATTRIBUTES, 'src'],
 		})
@@ -217,6 +218,82 @@ describe('renderMarkdownHTML — MAX_DEPTH recursion cap + degrade arms', () => 
 			sanitized.document,
 		)
 		expect(renderHTMLDocument(sanitized.document)).toBe(html)
+	})
+
+	// `bound` is the largest number of levels whose leaf still projects as its own elements.
+	it.each([
+		{
+			name: 'a quote chain',
+			build: buildQuoteChain,
+			block: 'Harbor & lights',
+			bound: 62,
+			tag: '<p>',
+			text: 'Harbor &amp; lights',
+		},
+		{
+			name: 'a quote chain that ends in inline code',
+			build: buildQuoteChain,
+			block: '`Harbor`',
+			bound: 61,
+			tag: '<code>',
+			text: 'Harbor',
+		},
+		{
+			name: 'a quote chain that ends in a code block',
+			build: buildQuoteChain,
+			block: '```ts\na < b\n```',
+			bound: 61,
+			tag: '<pre>',
+			text: 'a &lt; b',
+		},
+		{
+			name: 'a quote chain that ends in a table',
+			build: buildQuoteChain,
+			block: '| a | b |\n| - | - |\n| 1 | 2 |',
+			bound: 59,
+			tag: '<table>',
+			text: 'ab12',
+		},
+		{
+			name: 'a list chain',
+			build: buildListChain,
+			block: 'Harbor *lights*',
+			bound: 31,
+			tag: '<em>',
+			text: 'Harbor lights',
+		},
+		{
+			name: 'a list chain that ends in a table',
+			build: buildListChain,
+			block: '| a | b |\n| - | - |\n| 1 | 2 |',
+			bound: 29,
+			tag: '<table>',
+			text: 'ab12',
+		},
+	])('keeps every word of $name at every depth', ({ build, block, bound, tag, text }) => {
+		for (const levels of [bound - 1, bound, bound + 1, bound + 2, 63, 64, 65, 10_000]) {
+			const html = renderMarkdownHTML(build(firstBlock(block), levels))
+			expect([levels, html.replace(/<[^>]*>/g, '')]).toEqual([levels, text])
+			expect([levels, html.includes(tag)]).toEqual([levels, levels <= bound])
+		}
+	})
+
+	it('keeps an image and its alternative text at the deepest level', () => {
+		const image = firstBlock('![Harbor](/x.png)')
+		expect(renderMarkdownHTML(buildQuoteChain(image, 62))).toContain(
+			'<p><img src="/x.png" alt="Harbor"></p>',
+		)
+		expect(renderMarkdownHTML(buildQuoteChain(image, 63))).toContain('<blockquote>Harbor<')
+	})
+
+	it('keeps a hard break and a rule at the deepest level', () => {
+		expect(renderMarkdownHTML(buildQuoteChain(firstBlock('a  \nb'), 62))).toContain('<p>a<br>b</p>')
+		expect(renderMarkdownHTML(buildQuoteChain(firstBlock('---'), 63))).toContain('<hr>')
+	})
+
+	it('keeps the words of parsed lists that nest past the bound', () => {
+		const html = renderMarkdownHTML(parseMarkdown(buildDeepListInput(60, 'leaf')))
+		expect(html.replace(/<[^>]*>/g, '')).toBe('leaf')
 	})
 
 	it('renders a fabricated node with an unknown element as an empty string (total default arm)', () => {
