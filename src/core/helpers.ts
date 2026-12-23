@@ -127,8 +127,8 @@ import {
 // The `parse*` entry points that thread these together (the block / inline phase
 // entries) live in parsers.ts: a helper is a functional-core leaf, a parser is the
 // phase it names. A construct scanner calls back into its phase entry, so helpers.ts
-// and parsers.ts are mutually recursive by design. Inline scanning is index-based (no
-// backtracking regex) so it is linear-time — no ReDoS on untrusted input.
+// and parsers.ts are mutually recursive by design. Inline scanning is index-based so it
+// is linear-time — no ReDoS on untrusted input.
 //
 // This file imports no implementation class: the class-driving renderer that composes
 // {@link markdownToHTML} with `@orkestrel/html`'s sanitizer lives in compilers.ts.
@@ -1139,10 +1139,16 @@ export function splitBarePipeSources(row: MarkdownSource): readonly MarkdownSour
 	const length = text.length
 	const cells: MarkdownSource[] = []
 	const pieces: MarkdownSource[] = []
-	const state = {
+	const state: {
+		start: number
+		pieceOffset: number
+		index: number
+		runs: ReadonlyMap<number, number> | undefined
+	} = {
 		start: 0,
 		pieceOffset: 0,
 		index: 0,
+		runs: undefined,
 	}
 	while (state.index < length) {
 		const code = text.charCodeAt(state.index)
@@ -1162,7 +1168,10 @@ export function splitBarePipeSources(row: MarkdownSource): readonly MarkdownSour
 			continue
 		}
 		if (code === 96) {
-			const codeSpan = scanCode(text, state.index, length)
+			state.runs ??= collectBacktickRuns(text, 0, length)
+			const run = countMarkdownRun(text, state.index, length)
+			const codeSpan =
+				(state.runs.get(run) ?? -1) > state.index ? scanCode(text, state.index, length) : undefined
 			if (codeSpan !== undefined) {
 				while (state.index < codeSpan.end) {
 					if (
@@ -1186,7 +1195,7 @@ export function splitBarePipeSources(row: MarkdownSource): readonly MarkdownSour
 				}
 				continue
 			}
-			state.index += countMarkdownRun(text, state.index, length)
+			state.index += run
 			continue
 		}
 		if (code === 124) {
@@ -1597,12 +1606,14 @@ export function scanLinkLabel(
  * ```
  */
 export function normalizeLinkLabel(label: string): string {
-	return label
-		.replace(/[ \t\r\n]+/g, ' ')
-		.replace(/^ | $/g, '')
-		.toLowerCase()
-		.toUpperCase()
-		.toLowerCase()
+	return (
+		label
+			.replace(/[ \t\r\n]+/g, ' ')
+			.replace(/^ | $/g, '')
+			.toLowerCase()
+			// Unicode case folding keeps a dotless i apart from i, and its upper case is I.
+			.replace(/[^\u0131]+/g, (run) => run.toUpperCase().toLowerCase())
+	)
 }
 
 /**
@@ -2366,7 +2377,8 @@ export function collectLayoutDefinitions(lines: readonly MarkdownSource[]): Read
  * content.
  *
  * @param source - The inline source
- * @param tasks - The operation-owned map of deferred content; receives one entry
+ * @param tasks - The operation-owned map of deferred content; receives one entry when the
+ *   source holds text
  * @returns The content array that {@link drainInlines} fills
  *
  * @example
@@ -2380,7 +2392,7 @@ export function deferInline(
 	tasks: Map<InlineNode[], MarkdownSource>,
 ): readonly InlineNode[] {
 	const children: InlineNode[] = []
-	tasks.set(children, source)
+	if (source.text.length > 0) tasks.set(children, source)
 	return children
 }
 
@@ -2633,7 +2645,7 @@ export function collectList(
 			) {
 				break
 			}
-			entries.push([innerCursor.cursor, normalizeParagraphLine(nextSource, false), 0])
+			entries.push([innerCursor.cursor, normalizeParagraphLine(nextSource, true), 0])
 			innerCursor.cursor += 1
 		}
 		const next = (entries.at(-1)?.[0] ?? itemStart) + 1
@@ -2953,7 +2965,7 @@ export function projectMarkdownNode(
 				category: 'element',
 				name: 'a',
 				attributes: [
-					{ name: 'href', value: current.href },
+					{ name: 'href', value: current.href.replaceAll(' ', '%20') },
 					...(current.title === undefined ? [] : [{ name: 'title', value: current.title }]),
 				],
 				children: projected,
@@ -2963,7 +2975,7 @@ export function projectMarkdownNode(
 				category: 'element',
 				name: 'img',
 				attributes: [
-					{ name: 'src', value: current.src },
+					{ name: 'src', value: current.src.replaceAll(' ', '%20') },
 					{ name: 'alt', value: flattenText(current) },
 					...(current.title === undefined ? [] : [{ name: 'title', value: current.title }]),
 				],
@@ -3013,6 +3025,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly count: number
 		readonly escaped: string
 		readonly escapeBang: boolean
+		readonly escapeAngle: boolean
 		readonly emphasis: number
 		readonly alternateList: boolean
 	}> = [
@@ -3023,6 +3036,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			count: 0,
 			escaped: '',
 			escapeBang: false,
+			escapeAngle: false,
 			emphasis: 0,
 			alternateList: false,
 		},
@@ -3033,14 +3047,16 @@ export function renderMarkdown(node: MarkdownNode): string {
 		if (frame === undefined) continue
 		const current = frame.node
 		if (!frame.expanded) {
-			if (frame.depth >= MARKDOWN_MAX_DEPTH) {
+			if (frame.depth >= MARKDOWN_MAX_DEPTH && current.element !== 'definition') {
 				values.push(escapeMarkdownText(flattenText(current), false))
 				continue
 			}
-			const escaped =
+			const literal =
 				current.element === 'text' && isString(current.value)
 					? escapeMarkdownText(current.value, frame.escapeBang)
 					: ''
+			const escaped =
+				frame.escapeAngle && literal.endsWith('<') ? `${literal.slice(0, -1)}\\<` : literal
 			const groups: Array<readonly MarkdownNode[]> = []
 			const adjacent: boolean[] = []
 			const depth = frame.depth + (current.element === 'table' ? 2 : 1)
@@ -3083,6 +3099,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			}
 			const children: MarkdownNode[] = []
 			const escapeBangs: boolean[] = []
+			const escapeAngles: boolean[] = []
 			const alternates: boolean[] = []
 			for (const groupIndex of groups.keys()) {
 				const group = groups[groupIndex]
@@ -3114,6 +3131,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 					}
 					children.push(child)
 					escapeBangs.push(escapeBang)
+					escapeAngles.push(following !== undefined)
 					alternates.push(alternate)
 				}
 			}
@@ -3129,6 +3147,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 						count: 0,
 						escaped: '',
 						escapeBang: escapeBangs[index] === true && depth < MARKDOWN_MAX_DEPTH,
+						escapeAngle: escapeAngles[index] === true,
 						emphasis,
 						alternateList: alternates[index] === true,
 					})
@@ -3922,13 +3941,19 @@ export function projectHTMLNode(
 		}
 		case 'a': {
 			const title = findAttribute(node, 'title')
+			const inlines = projectionToInlines(merged)
+			// A link holds no other link.
+			if (
+				inlines.some((child) => walkMarkdownNodes(child).some(({ element }) => element === 'link'))
+			)
+				return createProjection({ inlines, text: merged.text })
 			return createProjection({
 				inlines: [
 					{
 						element: 'link',
 						href: sanitizeURL(findAttribute(node, 'href') ?? '', SAFE_URL_SCHEMES),
 						...(isNonEmptyString(title) ? { title } : {}),
-						children: normalizeInlines(projectionToInlines(merged), true),
+						children: normalizeInlines(inlines, true),
 					},
 				],
 				text: merged.text,
@@ -4975,7 +5000,7 @@ export function escapeMarkdownText(value: string, bang: boolean): string {
 				value[state.index + 2] === character) ||
 			(atLineStart &&
 				(character === '-' || character === '+') &&
-				(value[state.index + 1] ?? ' ') === ' ')
+				/^[ \t\r\n]?$/.test(value[state.index + 1] ?? ''))
 		) {
 			if (state.literalStart < state.index) parts.push(value.slice(state.literalStart, state.index))
 			parts.push('\\' + character)
@@ -4986,7 +5011,7 @@ export function escapeMarkdownText(value: string, bang: boolean): string {
 		if (atLineStart && /[0-9]/.test(character)) {
 			const end = state.index + (/^[0-9]+/.exec(value.slice(state.index))?.[0].length ?? 0)
 			const marker = value[end]
-			if ((marker === '.' || marker === ')') && value[end + 1] === ' ') {
+			if ((marker === '.' || marker === ')') && /^[ \t\r\n]?$/.test(value[end + 1] ?? '')) {
 				if (state.literalStart < state.index)
 					parts.push(value.slice(state.literalStart, state.index))
 				parts.push(value.slice(state.index, end) + '\\' + marker)
@@ -5091,10 +5116,9 @@ export function scanMarkdownInline(
 			: { node: { element: 'link', href, ...rest }, end }
 	}
 	if (character === '*' || character === '_') {
-		const emphasis =
-			emphasisBounds !== undefined
-				? emphasisBounds.get(index)
-				: locateEmphasis(source.text, index, to)
+		const emphasis = (emphasisBounds ?? collectEmphasisBounds(source.text, index, to, located)).get(
+			index,
+		)
 		if (emphasis !== undefined)
 			return {
 				node: {

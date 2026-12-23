@@ -388,7 +388,7 @@ The public methods of each behavioral interface — one table per type, keyed by
 
 Every node is plain, readonly data with no behavior — a discriminated union keyed by `element` (never `kind` / `type`). Block nodes and inline nodes:
 
-- **Block nodes** (`BlockNode`) carry document structure: `heading`, `paragraph`, `list` (of `entry` nodes), `table`, `fence`, `blockquote`, `rule`. A `MarkdownDocument` is the root — `{ element: 'document', children: readonly BlockNode[] }`.
+- **Block nodes** (`BlockNode`) carry document structure: `heading`, `paragraph`, `list` (of `entry` nodes), `table`, `fence`, `blockquote`, `rule`, `definition`. A `MarkdownDocument` is the root — `{ element: 'document', children: readonly BlockNode[] }`.
 - **Inline nodes** (`InlineNode`) carry the inline content of a heading / paragraph / list item / table cell: `text`, `emphasis` (nests further inline children — `**bold _and italic_**` is a strong node wrapping a text node and an emphasis node), `code` (verbatim, no inner markdown), `break` (a GFM hard line break), `link` (nests inline children for its text), and `image`.
 
 Recursion in the AST is structural, not incidental: a `blockquote`'s `children` re-parse the de-quoted lines as blocks (so quotes nest), a `list`'s `items` each carry `BlockNode[]` (so a nested list is a `list` block inside an `entry` node's children), and `emphasis` / `link` / `image` nest `InlineNode[]`. `MarkdownNode` is the exhaustive union every projection's `switch` covers: `MarkdownDocument | BlockNode | ListItemNode | InlineNode`.
@@ -419,7 +419,7 @@ A syntax hazard comes with each of them. An image is written `![alt](src)`, whic
 
 `new Markdown(markdown)` (or `createMarkdown(markdown)`) calls `parseMarkdownProvenance` internally and stores the resulting document as its `document`, alongside the span map `span` reads back. `markdownToHTML(node)`, `renderMarkdownHTML(node)`, and `renderMarkdown(node)` are **separate**, downstream, standalone projections out of an AST — never fused into parsing, so a caller can inspect, transform, or fold the AST (through `Markdown`'s `find` / `filter` / `map` / `reduce` / `fold`) before ever calling one, or never call one at all. `htmlToMarkdown(node)` is the standalone projection in, and produces the same `MarkdownDocument` shape `parseMarkdown` does, so everything downstream of a parse works identically on a projection.
 
-**Total / never-throw.** `parseMarkdown`, `markdownToHTML`, `renderMarkdownHTML`, `renderMarkdown`, and `htmlToMarkdown` are all total functions: malformed markdown degrades to literal text (an unterminated `**` stays literal, a broken table falls back to a paragraph) rather than throwing, and malformed, cyclic, or pathologically deep HTML degrades rather than throwing. Inline scanning is index-based (no backtracking regex), so it is linear-time — no ReDoS on untrusted input.
+**Total / never-throw.** `parseMarkdown`, `markdownToHTML`, `renderMarkdownHTML`, `renderMarkdown`, and `htmlToMarkdown` are all total functions: malformed markdown degrades to literal text (an unterminated `**` stays literal, a broken table falls back to a paragraph) rather than throwing, and malformed, cyclic, or pathologically deep HTML degrades rather than throwing. Inline scanning is index-based, so it is linear-time — no ReDoS on untrusted input.
 
 ### Depth degrade semantics
 
@@ -659,7 +659,7 @@ Sanitization is not a markdown-writing concern and does not appear in that table
 
 **Why emphasis alternates.** A single canonical marker would be canonical and wrong: `**b *c***` closes ambiguously, because three identical markers in a row have more than one reading. Alternating families by nesting parity removes the ambiguity structurally — a nested run never shares a delimiter with the run enclosing it, so `**b _c_**` and `*x _a **c** b_ y*` each have exactly one parse. The form is still canonical in the sense that matters: it is a function of the AST's emphasis depth alone, never of the source's original spelling, so `_a **c** b_` and `*a __c__ b*` both write as `*a __c__ b*` and re-parse to the same tree.
 
-A `text` node's literal content is backslash-escaped wherever it would otherwise re-parse as different markup (a leading `#`, a leading list marker, a leading `---` / `~~~` run, a literal `*`/`_`/`` ` ``/`[`/`]`, a trailing `!` before a link); a heading whose inline text ends in a `#` run (with or without leading whitespace) has that run's first `#` backslash-escaped so it cannot be mistaken for an ATX closing sequence on reparse — the round-trip soundness a parser owes its inverse, so parsing the rendered source returns the document it was rendered from.
+A `text` node's literal content is backslash-escaped wherever it would otherwise re-parse as different markup (a leading `#`, a leading list marker, a leading `---` / `~~~` run, a literal `*`/`_`/`` ` ``/`[`/`]`/`<`/`&`, a trailing `!` before a link); a heading whose inline text ends in a `#` run (with or without leading whitespace) has that run's first `#` backslash-escaped so it cannot be mistaken for an ATX closing sequence on reparse — the round-trip soundness a parser owes its inverse, so parsing the rendered source returns the document it was rendered from.
 
 This invariant is scoped to documents `parseMarkdown` produced (or an equivalent well-formed `MarkdownDocument`). A value fabricated through `map` (or constructed by hand) that stuffs block-significant content or an embedded newline into a node field `renderMarkdown` treats as literal text (a `TextRun.value`, a `LinkNode.href`, …) has no round-trip promise — `renderMarkdown` still never throws, but the resulting source might not reparse back to the same AST.
 
@@ -714,7 +714,7 @@ Whatever the projection emits, markdown can write it and re-read it as the same 
 - **Unknown wrappers unwrap.** An element with no markdown meaning contributes its children and disappears, so `<section><div>text</div><p>para</p></section>` keeps two blocks and loses two tags. Wrapper soup melts; content keeps its shape.
 - **`UNSAFE_ELEMENTS` subtrees contribute nothing at all — text included.** A `<script>` body is not prose that lost its tag; it is content that never existed. Dropping the subtree whole is what stops it resurfacing.
 - **Block content in a table cell flattens.** Markdown has no way to put a paragraph inside a cell, so a cell's blocks become one text node of their words, joined and whitespace-collapsed: a `<td>` holding `<p>a</p><p>b</p>` becomes the cell `a b`.
-- **Presentation generally.** Attributes outside the small set the mapping reads (`href`, `src`, `alt`, `class` for a code language, `align` on a cell, `start` on an `ol`) have no markdown home and are not preserved.
+- **Presentation generally.** Attributes outside the small set the mapping reads (`href`, `src`, `alt`, `title`, `class` for a code language, `align` on a cell, `start` on an `ol`) have no markdown home and are not preserved.
 
 Depth is the one bound markdown does not set here; see the inherited cap in [Depth degrade semantics](#depth-degrade-semantics).
 
@@ -777,7 +777,7 @@ The custom policy inherits everything the default has: the same fold, the same d
 Markdown's validation surface is a thin, purpose-built layer over `@orkestrel/contract`'s guard/combinator/shape machinery:
 
 - **From-unknown guards for untrusted ASTs.** `isInlineNode` / `isBlockNode` / `isMarkdownNode` / `isMarkdownDocument` (`validators.ts`) are `Guard<T>` values composed from `recordOf` / `arrayOf` / `unionOf` / `literalOf` / `lazyOf` — each is total (never throws, even on cyclic or excessively deep input) because every combinator involved is throw-contained by `@orkestrel/contract`'s guard contract. These validate a value that did **not** necessarily come from `parseMarkdown` — a deserialized document, a value crossing a process/RPC boundary.
-- **Leaf shapes + compiled contracts, in lockstep.** `shapers.ts` declares `ContractShape` values (`textRunShape`, `codeSpanShape`, `lineBreakShape`, `codeBlockShape`, `thematicBreakShape`, `tableAlignShape`, `listItemMatchShape`) for the AST's non-recursive node types. `factories.ts` compiles the node shapes among them through `createContract` into `ContractInterface<T>` bundles — `schema` / `is` / `parse` / `generate` derived from one declaration, so they can never drift from each other.
+- **Leaf shapes + compiled contracts, in lockstep.** `shapers.ts` declares `ContractShape` values (`textRunShape`, `codeSpanShape`, `lineBreakShape`, `codeBlockShape`, `thematicBreakShape`, `tableAlignShape`, `listItemMatchShape`) for the AST's non-recursive node types except `DefinitionNode`, which is guard-only. `factories.ts` compiles the node shapes among them through `createContract` into `ContractInterface<T>` bundles — `schema` / `is` / `parse` / `generate` derived from one declaration, so they can never drift from each other.
 - **Why recursive nodes are guard-only.** A `ContractShape` tree has no lazy/self-referential node — it is a finite, developer-authored tree the compilers can walk exhaustively. Any AST type whose fields recurse into `BlockNode` / `InlineNode` / `MarkdownNode` (`EmphasisNode`, `LinkNode`, `ImageNode`, `HeadingNode`, `ParagraphNode`, `ListItemNode`, `ListNode`, `TableNode`, `BlockquoteNode`, `MarkdownDocument`) is therefore **not** shaped — it stays guard-only, expressed directly in `validators.ts` with `@orkestrel/contract`'s `lazyOf` (the sanctioned recursion entry point: the thunk defers construction so a self-referential guard never references itself before it exists).
 
 ## Patterns
@@ -888,6 +888,7 @@ const toHTML: MarkdownHandlerMap<string> = {
 		node.ordered ? `<ol>${children.join('')}</ol>` : `<ul>${children.join('')}</ul>`,
 	entry: (_, children) => `<li>${children.join('')}</li>`,
 	table: (_, children) => `<table>${children.join('')}</table>`,
+	definition: () => '',
 	text: (node) => node.value,
 	emphasis: (node, children) =>
 		node.strong ? `<strong>${children.join('')}</strong>` : `<em>${children.join('')}</em>`,
@@ -1015,6 +1016,7 @@ const countHandlers: MarkdownHandlerMap<number> = {
 	list: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	entry: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	table: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
+	definition: () => 1,
 	text: () => 1,
 	emphasis: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	code: () => 1,
@@ -1065,11 +1067,10 @@ scanLink('[unclosed', 0, 9) // undefined — degrades to a literal `[`
 ```
 
 `locateLink` and `locateEmphasis` are the same scans without the node construction: they return the
-syntax bounds alone, which is what the offset-bearing path needs to record a region before it builds
-anything (§ [Source provenance](#source-provenance)).
+syntax bounds, and `locateLink` also returns the `href` and `title`.
 
 `scanLink` and `scanEmphasis` are standalone leaves rather than steps of the engine. A parse runs
-`scanInlineSource`, which locates each construct with `locateLink` / `locateEmphasis`, recurses into
+`scanInlineSource`, which locates the constructs with `collectInlineBounds` / `collectEmphasisBounds`, recurses into
 itself for the construct's children, and passes that child run through `coalesceText` before storing
 it. `scanLink` and `scanEmphasis` skip that step: `node.children` is the raw scan output, which
 is not coalesced. Apply `coalesceText` yourself when you depend on coalescing.

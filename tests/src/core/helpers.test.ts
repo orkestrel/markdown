@@ -929,6 +929,12 @@ describe('splitTableRow / delimiterToAlignments', () => {
 		expect(splitTableRow('a | b')).toEqual(['a ', ' b'])
 	})
 
+	it('reads escaped backtick runs at a cost that grows with the length', () => {
+		expect(
+			measureCostRatio((length) => '\\``'.repeat(Math.ceil(length / 3)), splitTableRow),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
 	it('treats an escaped pipe as a literal, not a separator', () => {
 		expect(splitTableRow('a \\| b | c')).toEqual(['a | b ', ' c'])
 	})
@@ -1323,6 +1329,11 @@ describe('normalizeLinkLabel', () => {
 		expect(normalizeLinkLabel('ẞ')).toBe(normalizeLinkLabel('SS'))
 		expect(normalizeLinkLabel('a\u00a0 b')).toBe('a\u00a0 b')
 	})
+
+	it('keeps a dotless i apart from an i', () => {
+		expect(normalizeLinkLabel('A\u0131B')).toBe('a\u0131b')
+		expect(normalizeLinkLabel('\u0131')).not.toBe(normalizeLinkLabel('i'))
+	})
 })
 
 describe('scanLinkDefinition', () => {
@@ -1537,6 +1548,18 @@ describe('collectInlineBounds — cost', () => {
 			measureCostRatio((length) => '[a]: /b "c"\n'.repeat(Math.ceil(length / 12)), parseMarkdown),
 		).toBeLessThan(COST_RATIO_LIMIT)
 	})
+
+	it.each(['*a ', '*a _b ', '**a* ', 'a* '])(
+		'scans a repeated %j at a cost that grows with the length',
+		(part) => {
+			expect(
+				measureCostRatio(
+					(length) => part.repeat(Math.ceil(length / part.length)),
+					(text) => scanInline(text, 0, text.length),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
 })
 
 describe('scanMarkdownInline — bounds', () => {
@@ -1548,6 +1571,13 @@ describe('scanMarkdownInline — bounds', () => {
 		})
 		expect(collectEmphasisBounds('*a [b*](c)*', 0, 11).get(0)?.close).toBe(10)
 		expect(collectEmphasisBounds('*a <b c="*">*', 0, 13).get(0)?.close).toBe(12)
+	})
+
+	it('pairs emphasis from the bounds it receives', () => {
+		const text = '*a [b*][r]*'
+		const bounds = collectInlineBounds(text, 0, 11, new Map([['r', { href: '/r' }]]))
+		const source: MarkdownSource = { text, segments: [] }
+		expect(scanMarkdownInline(source, 0, 11, undefined, 0, undefined, bounds)?.end).toBe(11)
 	})
 })
 
@@ -1686,6 +1716,15 @@ describe('collectTable', () => {
 		const lines = splitLines('| a | b |\n| :- |')
 		const { node } = collectTable(lines, 0)
 		expect(node.align).toEqual(['left', null])
+	})
+
+	it('queues only the cells that hold text', () => {
+		const lines = splitLines(`${'|a'.repeat(64)}|\n${'|-'.repeat(64)}|\n|b| |\n${'|\n'.repeat(64)}`)
+		const tasks = new Map<InlineNode[], MarkdownSource>()
+		const { node } = collectTable(lines, 0, undefined, undefined, tasks)
+		expect(node.rows).toHaveLength(65)
+		expect(node.rows.every((row) => row.length === 64)).toBe(true)
+		expect(tasks.size).toBe(65)
 	})
 })
 
@@ -2011,6 +2050,25 @@ describe('renderMarkdown — links and definitions', () => {
 			rows: [[[{ element: 'link', title: 'x ` y' }], [{ element: 'code', value: 'c' }]]],
 		})
 		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it.each([
+		`${'> '.repeat(MAX_DEPTH - 1)}[x]: /b "c"`,
+		'\\<![CDATA[x](y)](z) `]]>`',
+		'1\\.',
+		'1\\)\tb',
+		'\\-\tb',
+		'\\+\tb',
+		'\\+\nb',
+		'1\\.\nb',
+	])('reads back %j to the same tree', (input) => {
+		const document = parseMarkdown(input)
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('writes a definition that stands at the depth cap', () => {
+		const rendered = renderMarkdown(parseMarkdown(`${'> '.repeat(MAX_DEPTH - 1)}[x]: /b "c"`))
+		expect(rendered).toBe(`${'> '.repeat(MAX_DEPTH - 1)}[x]: /b "c"`)
 	})
 
 	it('escapes an angle bracket and a character reference in text', () => {

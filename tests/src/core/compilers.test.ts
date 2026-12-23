@@ -99,6 +99,13 @@ describe('renderMarkdownHTML — titles and definitions', () => {
 		)
 	})
 
+	it.each([
+		['[t](</my file.png>)', '<p><a href="/my%20file.png">t</a></p>'],
+		['![t](</my file.png>)', '<p><img src="/my%20file.png" alt="t"></p>'],
+	])('keeps the space in the address of %s', (input, html) => {
+		expect(renderMarkdownHTML(parseMarkdown(input))).toBe(html)
+	})
+
 	it('writes nothing for a definition', () => {
 		expect(renderMarkdownHTML(parseMarkdown('[a]: /b "c"'))).toBe('')
 		expect(renderMarkdownHTML(parseMarkdown('- [a]: /b\n  x'))).toBe('<ul><li>x</li></ul>')

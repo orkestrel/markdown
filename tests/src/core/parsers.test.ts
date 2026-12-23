@@ -226,6 +226,32 @@ describe('parseMarkdown — links as CommonMark reads them', () => {
 		expect(flattenText(document)).toBe(text)
 	})
 
+	it('keeps the text around an inner link and the image inside a link', () => {
+		expect(parseInline('[a [b](/x) c](/c)')).toEqual([
+			{ element: 'text', value: '[a ' },
+			{ element: 'link', href: '/x', children: [{ element: 'text', value: 'b' }] },
+			{ element: 'text', value: ' c](/c)' },
+		])
+		expect(parseInline('[![alt](/i "x](/d")](/u)')).toEqual([
+			{
+				element: 'link',
+				href: '/u',
+				children: [
+					{
+						element: 'image',
+						src: '/i',
+						title: 'x](/d',
+						children: [{ element: 'text', value: 'alt' }],
+					},
+				],
+			},
+		])
+	})
+
+	it('keeps the hard break of a lazy list continuation line', () => {
+		expect(parseMarkdown('- a\nb  \nc').children).toEqual(parseMarkdown('- a\n  b  \n  c').children)
+	})
+
 	it('reads the brackets around an autolink as text', () => {
 		const url = 'https://a.example/b'
 		for (const [input, before, after] of [

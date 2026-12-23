@@ -209,6 +209,11 @@ export const PROJECTION_CORPUS: ReadonlyArray<{ readonly name: string; readonly 
 	{ name: 'fenced code without a language', html: '<pre>plain\n  block</pre>' },
 	{ name: 'link kept', html: '<p>see <a href="/guide">the guide</a>.</p>' },
 	{ name: 'link refused', html: '<p>see <a href="javascript:alert(1)">the guide</a>.</p>' },
+	{ name: 'link in a link', html: '<p><a href="/a">x <a href="/b">y</a></a></p>' },
+	{
+		name: 'link in emphasis in a link',
+		html: '<p><a href="/a"><em>x <a href="/b">y</a></em> z</a></p>',
+	},
 	{ name: 'image kept', html: '<p><img src="shot.png" alt="a shot"> after</p>' },
 	{ name: 'image refused', html: '<p><img src="data:text/html,x" alt=""> after</p>' },
 	{ name: 'hard break', html: '<p>one<br>two</p>' },
