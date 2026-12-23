@@ -1287,6 +1287,12 @@ export function buildShortRows(columns: number, rows: number): string {
 	return `${'|a'.repeat(columns)}|\n${'|-'.repeat(columns)}|\n${'|a|\n'.repeat(rows)}`
 }
 
+/** Holds the thread for 1.5 ms per 1,024 characters of `text`. */
+export function holdThread(text: string): void {
+	const end = performance.now() + (text.length / 1024) * 1.5
+	while (performance.now() < end) continue
+}
+
 /** Measures the shortest of five timed reads of `load` in milliseconds, never under {@link COST_FLOOR}. */
 export function measureCost<Load>(load: Load, read: (load: Load) => unknown): number {
 	const costs = Array.from({ length: 5 }, () => {

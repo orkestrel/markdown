@@ -849,6 +849,8 @@ describe('raw HTML — projections', () => {
 		['*a*_b_', '*a**b*'],
 		['*a **b**c*', '*a __b__c*'],
 		['***a***b', '*__a__*b'],
+		['*a *b._.c_ d* e*', '*a _b.*.c* d_ e*'],
+		['*a *b\u{1f600}_\u{1f600}c_ d* e*', '*a _b\u{1f600}*\u{1f600}c* d_ e*'],
 		['x\n`a|b`|-\n---', 'x\n`a|b`&#124;-\n---'],
 		['x\n<b c="\\|">|-\n---', 'x\n<b c="\\|">&#124;-\n---'],
 	])('writes %j as a known limit of the round trip', (input, rendered) => {

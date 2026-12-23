@@ -25,6 +25,7 @@ import {
 	buildRepeatedLoad,
 	buildShortRows,
 	collectNodes,
+	holdThread,
 	listUnmappedElements,
 	measureCost,
 	measureCostRatio,
@@ -472,7 +473,26 @@ describe('measureCost', () => {
 	})
 })
 
+describe('holdThread', () => {
+	it('holds the thread for a time that grows with the length', () => {
+		expect(measureCost('a'.repeat(1024), holdThread)).toBeGreaterThanOrEqual(1.5)
+		expect(measureCost('a'.repeat(4096), holdThread)).toBeGreaterThanOrEqual(6)
+	})
+})
+
 describe('measureCostRatio', () => {
+	it('takes the first length whose read takes 4 ms as the shorter load', () => {
+		const lengths = new Set<number>()
+		measureCostRatio(
+			(length) => 'a'.repeat(length),
+			(text) => {
+				lengths.add(text.length)
+				holdThread(text)
+			},
+		)
+		expect(Math.max(...lengths)).toBe(16_384)
+	})
+
 	it('doubles the shorter load two times', () => {
 		const lengths = new Set<number>()
 		measureCostRatio(

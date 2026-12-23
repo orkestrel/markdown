@@ -4281,7 +4281,9 @@ describe('markdown node and scan operations', () => {
 	it.each([
 		['pipes at the line starts of a cell', '&#10;\\|-', '| a |\n| - |\n| ', ' |'],
 		['a run of white-space references', '&#32;', '', 'a'],
+		['white-space references at the end of a text', '&#32;', 'a', ''],
 		['form feeds at line starts under pipe lines', 'a|b\n&#12;-|-\n', '', ''],
+		['paragraph lines that hold a tag', 'a <b>\n', '', ''],
 	])('renders %s at a cost that grows with their length', (_, unit, before, after) => {
 		expect(
 			measureCostRatio(
