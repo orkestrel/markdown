@@ -15,6 +15,7 @@ import type {
 	LayoutSection,
 	LayoutTable,
 	LayoutTreeNode,
+	LinkResource,
 	MarkdownDocument,
 	MarkdownNode,
 	MarkdownParseResult,
@@ -27,13 +28,16 @@ import {
 	coalesceText,
 	collectLayoutCard,
 	collectLayoutCommaTable,
+	collectLayoutDefinitions,
 	collectLayoutOutline,
 	collectLayoutPipeTable,
 	collectLayoutStacked,
 	collectLayoutWhitespaceTable,
-	collectLinkDefinitions,
 	collectList,
 	collectTable,
+	computeColumnIndent,
+	deferInline,
+	drainInlines,
 	extractFence,
 	extractHeading,
 	extractLayoutPair,
@@ -49,11 +53,12 @@ import {
 	isThematicBreak,
 	joinSources,
 	listChildren,
+	normalizeLinkLabel,
 	normalizeParagraphLine,
 	projectMarkdownSpan,
 	scanDelimitedRecord,
 	scanInline,
-	scanInlineSource,
+	scanLinkDefinition,
 	scanLayoutStacked,
 	sliceSource,
 	splitLines,
@@ -72,7 +77,10 @@ import { MarkdownLineIterator } from './MarkdownLineIterator.js'
  * @param depth - The current recursion depth (blockquotes/lists increment it).
  * @param spans - The optional operation-owned node span recorder.
  * @param end - The original-source end of this line run, including a removed terminator.
- * @param definitions - Optional link reference definitions propagated across blocks.
+ * @param definitions - Optional link resources by `normalizeLinkLabel` key; receives each
+ *   definition the lines hold, and the first one of a label stays.
+ * @param tasks - The caller's deferred inline content; when absent, inline content is scanned
+ *   here after the last block.
  * @returns The parsed block nodes.
  *
  * @example
@@ -85,7 +93,8 @@ export function parseBlocks(
 	depth: number,
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 	end?: number,
-	definitions?: ReadonlyMap<string, string>,
+	definitions?: Map<string, LinkResource>,
+	tasks?: Map<InlineNode[], MarkdownSource>,
 ): readonly BlockNode[] {
 	const text = lines.map((line) => line.text)
 	if (depth >= MARKDOWN_MAX_DEPTH) {
@@ -102,20 +111,12 @@ export function parseBlocks(
 		}
 		return [paragraph]
 	}
-	const { links: localLinks, consumed } = collectLinkDefinitions(lines, false)
-	const activeDefinitions: ReadonlyMap<string, string> =
-		definitions === undefined
-			? localLinks
-			: localLinks.size === 0
-				? definitions
-				: new Map([...definitions, ...localLinks])
+	const resources = definitions ?? new Map<string, LinkResource>()
+	const queue = tasks ?? new Map<InlineNode[], MarkdownSource>()
 	const blocks: BlockNode[] = []
 	const indices = new MarkdownLineIterator(lines.keys())
 	indices.reduce((index, step) => {
 		if (step < index) return index
-		if (consumed.has(index)) {
-			return index + 1
-		}
 		const line = text[index] ?? ''
 		if (isBlankLine(line)) {
 			return index + 1
@@ -170,10 +171,7 @@ export function parseBlocks(
 			const node: BlockNode = {
 				element: 'heading',
 				level: heading.level,
-				children: coalesceText(
-					scanInlineSource(content, 0, content.text.length, spans, 0, undefined, activeDefinitions),
-					spans,
-				),
+				children: deferInline(content, queue),
 			}
 			if (spans !== undefined) {
 				const span =
@@ -211,7 +209,8 @@ export function parseBlocks(
 					depth + 1,
 					spans,
 					next === lines.length && end !== undefined ? end : span?.end,
-					activeDefinitions,
+					resources,
+					queue,
 				),
 			}
 			if (spans !== undefined && span !== undefined) spans.set(node, span)
@@ -219,13 +218,13 @@ export function parseBlocks(
 			return next
 		}
 		if (isTableStart(line, text[index + 1])) {
-			const table = collectTable(lines, index, spans, activeDefinitions)
+			const table = collectTable(lines, index, spans, resources, queue)
 			blocks.push(table.node)
 			return table.next
 		}
 		const listItem = extractListItem(line)
 		if (listItem !== undefined && listItem.indent < 4) {
-			const list = collectList(lines, index, depth, spans, end, activeDefinitions)
+			const list = collectList(lines, index, depth, spans, end, resources, queue)
 			blocks.push(list.node)
 			return list.next
 		}
@@ -233,7 +232,6 @@ export function parseBlocks(
 		const paragraph: Array<readonly [number, MarkdownSource | undefined]> = [[index, lines[index]]]
 		while (
 			indices.value !== undefined &&
-			!consumed.has(indices.value) &&
 			!isBlankLine(text[indices.value] ?? '') &&
 			extractSetextLevel(text[indices.value] ?? '') === undefined &&
 			!startsBlock(text, indices.value)
@@ -243,56 +241,55 @@ export function parseBlocks(
 			paragraph.push([cursor, lines[cursor]])
 		}
 		const afterPara = (paragraph.at(-1)?.[0] ?? index) + 1
-		const setextLevel = extractSetextLevel(text[afterPara] ?? '')
-		if (setextLevel !== undefined && indices.value === afterPara) {
-			indices.next()
-			const next = afterPara + 1
-			const content = paragraph.flatMap(([, source]) => (source === undefined ? [] : [source]))
-			const source = joinSources(
-				content.map((paragraphLine, position) =>
-					normalizeParagraphLine(paragraphLine, position < content.length - 1),
-				),
-				'\n',
-			)
-			const node: BlockNode = {
-				element: 'heading',
-				level: setextLevel,
-				children: coalesceText(
-					scanInlineSource(source, 0, source.text.length, spans, 0, undefined, activeDefinitions),
-					spans,
-				),
-			}
-			if (spans !== undefined) {
-				const region = joinSources(lines.slice(start, next), '\n')
-				const span = projectMarkdownSpan(region, 0, region.text.length)
-				if (span !== undefined) spans.set(node, span)
-			}
-			blocks.push(node)
-			return next
-		}
-		const next = afterPara
 		const content = paragraph.flatMap(([, source]) => (source === undefined ? [] : [source]))
-		const source = joinSources(
+		const joined = joinSources(
 			content.map((paragraphLine, position) =>
 				normalizeParagraphLine(paragraphLine, position < content.length - 1),
 			),
 			'\n',
 		)
-		const node: BlockNode = {
-			element: 'paragraph',
-			children: coalesceText(
-				scanInlineSource(source, 0, source.text.length, spans, 0, undefined, activeDefinitions),
-				spans,
-			),
+		const state = { offset: 0, line: start }
+		while (state.offset < joined.text.length && computeColumnIndent(line) < 4) {
+			const definition = scanLinkDefinition(joined.text, state.offset)
+			if (definition === undefined) break
+			const { end: finish, label, ...resource } = definition
+			const key = normalizeLinkLabel(label)
+			if (!resources.has(key)) resources.set(key, resource)
+			const node: BlockNode = { element: 'definition', label, ...resource }
+			const next =
+				finish === joined.text.length
+					? afterPara
+					: state.line + joined.text.slice(state.offset, finish).split('\n').length - 1
+			if (spans !== undefined) {
+				const region = joinSources(lines.slice(state.line, next), '\n')
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) spans.set(node, span)
+			}
+			blocks.push(node)
+			state.offset = finish
+			state.line = next
 		}
+		// A line under a paragraph that holds only definitions underlines nothing.
+		if (state.offset > 0 && state.offset >= joined.text.length) return afterPara
+		const source = sliceSource(joined, state.offset, joined.text.length)
+		const setextLevel =
+			indices.value === afterPara ? extractSetextLevel(text[afterPara] ?? '') : undefined
+		if (setextLevel !== undefined) indices.next()
+		const next = setextLevel === undefined ? afterPara : afterPara + 1
+		const children = deferInline(source, queue)
+		const node: BlockNode =
+			setextLevel === undefined
+				? { element: 'paragraph', children }
+				: { element: 'heading', level: setextLevel, children }
 		if (spans !== undefined) {
-			const region = joinSources(lines.slice(start, next), '\n')
+			const region = joinSources(lines.slice(state.line, next), '\n')
 			const span = projectMarkdownSpan(region, 0, region.text.length)
 			if (span !== undefined) spans.set(node, span)
 		}
 		blocks.push(node)
 		return next
 	}, 0)
+	if (tasks === undefined) drainInlines(queue, resources, spans)
 	return blocks
 }
 
@@ -325,7 +322,7 @@ export function parseMarkdown(markdown: string): MarkdownDocument {
  *
  * @remarks
  * Parsing inserts into a scratch memo. The returned map contains only nodes of the
- * final document, enumerated without the public walk's depth cap.
+ * final document, each after its descendants, enumerated without the public walk's depth cap.
  *
  * @example
  * ```ts
@@ -340,11 +337,23 @@ export function parseMarkdownProvenance(markdown: string): MarkdownParseResult {
 		children: parseBlocks(splitLines(markdown), 0, memo, markdown.length),
 	}
 	memo.set(document, { start: 0, end: markdown.length })
-	const nodes: MarkdownNode[] = [document]
-	for (const node of nodes) for (const child of listChildren(node)) nodes.push(child)
-	const present = new Set(nodes)
-	for (const [node] of memo) if (!present.has(node)) memo.delete(node)
-	return [document, memo]
+	const spans = new Map<MarkdownNode, MarkdownSpan>()
+	const stack: Array<{ readonly node: MarkdownNode; readonly expanded: boolean }> = [
+		{ node: document, expanded: false },
+	]
+	while (stack.length > 0) {
+		const frame = stack.pop()
+		if (frame === undefined) break
+		if (frame.expanded) {
+			const span = memo.get(frame.node)
+			if (span !== undefined) spans.set(frame.node, span)
+			continue
+		}
+		stack.push({ node: frame.node, expanded: true })
+		for (const child of listChildren(frame.node).toReversed())
+			stack.push({ node: child, expanded: false })
+	}
+	return [document, spans]
 }
 
 /**
@@ -432,7 +441,7 @@ export function parseLayoutBlocks(
 		}
 		return [degraded]
 	}
-	const consumed = depth === 0 ? collectLinkDefinitions(lines, true).consumed : new Set<number>()
+	const consumed = depth === 0 ? collectLayoutDefinitions(lines) : new Set<number>()
 	const rootChildren: LayoutNode[] = []
 	const sectionStack: Array<{
 		readonly level: number
@@ -520,7 +529,8 @@ export function parseLayoutBlocks(
 			while (cursor.index < lines.length) {
 				const q = lines[cursor.index]
 				if (q === undefined || !isQuote(q.text)) break
-				quoted.push(stripQuote(q))
+				const marker = /^\s{0,3}>\s?/.exec(q.text)?.[0] ?? ''
+				quoted.push(sliceSource(q, marker.length, q.text.length))
 				cursor.index += 1
 			}
 			const quoteNode: LayoutQuote = {

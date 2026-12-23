@@ -15,7 +15,7 @@ import {
 // `BlockNode` / `InlineNode` / `MarkdownNode` (EmphasisNode, LinkNode, ImageNode,
 // HeadingNode, ParagraphNode, ListItemNode, ListNode, TableNode,
 // BlockquoteNode, MarkdownDocument) is skipped here and stays guard-only
-// (validators.ts) through `lazyOf`.
+// (validators.ts) through `lazyOf`. DefinitionNode is guard-only too.
 
 /**
  * Describes the shape of a {@link TextRun} — a plain-text leaf inline run.

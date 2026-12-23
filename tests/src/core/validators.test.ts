@@ -425,6 +425,27 @@ describe('from-unknown AST guards: totality against adversarial input', () => {
 	})
 })
 
+describe('titles and definitions', () => {
+	it('accepts a link and an image with a title and refuses a title that is no string', () => {
+		for (const node of [
+			{ element: 'link', href: '/a', children: [] },
+			{ element: 'image', src: '/a', children: [] },
+		]) {
+			expect(isInlineNode({ ...node, title: 'b' })).toBe(true)
+			expect(isInlineNode({ ...node, title: 1 })).toBe(false)
+		}
+	})
+
+	it('accepts a definition and refuses a missing label or a title that is no string', () => {
+		const node = { element: 'definition', label: 'a', href: '/b' }
+		expect(isBlockNode(node)).toBe(true)
+		expect(isBlockNode({ ...node, title: 'c' })).toBe(true)
+		expect(isBlockNode({ ...node, title: null })).toBe(false)
+		expect(isBlockNode({ element: 'definition', href: '/b' })).toBe(false)
+		expect(isInlineNode(node)).toBe(false)
+	})
+})
+
 describe('parse <-> guard consistency', () => {
 	it('matches the type-specific guard whenever isMarkdownNode accepts a real parsed node', () => {
 		for (const sample of samples) {

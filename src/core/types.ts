@@ -88,15 +88,51 @@ export interface CodeSpanMatch {
 	readonly end: number
 }
 
-/**
- * Represents the located syntax bounds of one `[text](href)` link — the value the inline phase's
- * link locator returns for a balanced label followed by a destination.
- */
-export interface LinkBounds {
-	/** Holds the index of the label's closing `]`. */
-	readonly close: number
-	/** Holds the index one past the destination's closing `)`, exclusive. */
+/** Represents the resolved address and title of a link, an image, or a definition. */
+export interface LinkResource {
+	/** Holds the resolved address. */
+	readonly href: string
+	/** Holds the resolved title, which is absent when the source holds none or an empty one. */
+	readonly title?: string
+}
+
+/** Represents one read part of a link — a destination, a title, or a label. */
+export interface LinkPartMatch {
+	/** Holds the part's text; a destination and a title are resolved, and a label is as written. */
+	readonly value: string
+	/** Holds the index one past the part's syntax, exclusive. */
 	readonly end: number
+}
+
+/** Represents a link resource and the source offset where it ends. */
+export interface LinkResourceMatch extends LinkResource {
+	/** Holds the index one past the resource's syntax, exclusive. */
+	readonly end: number
+}
+
+/**
+ * Represents the located syntax bounds and the resource of one link, image, or autolink — the
+ * value the inline phase's link locators return.
+ */
+export interface LinkBounds extends LinkResourceMatch {
+	/** Holds the index of the label's closing `]`, or of an autolink's `>`. */
+	readonly close: number
+}
+
+/** Represents one link reference definition read from the start of a text. */
+export interface LinkDefinition extends LinkResourceMatch {
+	/** Holds the label as written, between its brackets. */
+	readonly label: string
+}
+
+/** Represents every construct of one inline window that binds tighter than emphasis, by start index. */
+export interface InlineBounds {
+	/** Holds each code span. */
+	readonly codes: ReadonlyMap<number, CodeSpanMatch>
+	/** Holds each link, image, and autolink; an image starts at its `!`. */
+	readonly links: ReadonlyMap<number, LinkBounds>
+	/** Holds the index one past each raw HTML tag, exclusive. */
+	readonly tags: ReadonlyMap<number, number>
 }
 
 /**
@@ -304,6 +340,8 @@ export interface LinkNode {
 	readonly element: 'link'
 	/** Holds the link destination (sanitized + attribute-escaped at render). */
 	readonly href: string
+	/** Holds the link title, if any. */
+	readonly title?: string
 	/** Holds the inline content of the link text. */
 	readonly children: readonly InlineNode[]
 }
@@ -316,6 +354,8 @@ export interface ImageNode {
 	readonly element: 'image'
 	/** Holds the image destination. */
 	readonly src: string
+	/** Holds the image title, if any. */
+	readonly title?: string
 	/** Holds the inline alternative content. */
 	readonly children: readonly InlineNode[]
 }
@@ -424,6 +464,20 @@ export interface ThematicBreakNode {
 	readonly element: 'rule'
 }
 
+/**
+ * Represents a link reference definition — `[label]: href "title"`. A repeated label keeps its
+ * node, and the first definition of a label resolves every reference to it.
+ */
+export interface DefinitionNode {
+	readonly element: 'definition'
+	/** Holds the label as written. */
+	readonly label: string
+	/** Holds the resolved address. */
+	readonly href: string
+	/** Holds the resolved title, if any. */
+	readonly title?: string
+}
+
 /** Represents a node that can appear at the block level of a document (or inside a list item / blockquote). */
 export type BlockNode =
 	| HeadingNode
@@ -433,6 +487,7 @@ export type BlockNode =
 	| CodeBlockNode
 	| BlockquoteNode
 	| ThematicBreakNode
+	| DefinitionNode
 
 /**
  * Represents the root of a parsed markdown AST — the ordered block children of the whole
@@ -538,6 +593,8 @@ export interface MarkdownHandlerMap<T> {
 	 * flat `children` list.
 	 */
 	readonly table: MarkdownHandler<TableNode, T>
+	/** Folds a {@link DefinitionNode} (leaf — always called with an empty children list). */
+	readonly definition: MarkdownHandler<DefinitionNode, T>
 	/** Folds a {@link TextRun} (leaf — always called with an empty children list). */
 	readonly text: MarkdownHandler<TextRun, T>
 	/** Folds an {@link EmphasisNode} from its already-folded inline children. */

@@ -92,9 +92,24 @@ describe('renderMarkdownHTML — escaping & sanitization (no XSS)', () => {
 	})
 })
 
+describe('renderMarkdownHTML — titles and definitions', () => {
+	it('writes the title attribute of a link and an image', () => {
+		expect(renderMarkdownHTML(parseMarkdown('[a](/b "c \\"d\\"") ![e](/f (g))'))).toBe(
+			'<p><a href="/b" title="c &quot;d&quot;">a</a> <img src="/f" alt="e" title="g"></p>',
+		)
+	})
+
+	it('writes nothing for a definition', () => {
+		expect(renderMarkdownHTML(parseMarkdown('[a]: /b "c"'))).toBe('')
+		expect(renderMarkdownHTML(parseMarkdown('- [a]: /b\n  x'))).toBe('<ul><li>x</li></ul>')
+	})
+})
+
 describe('renderMarkdownHTML — @orkestrel/html URL-floor composition', () => {
 	it('refuses a tab-spliced javascript scheme', () => {
-		expect(renderMarkdownHTML(parseMarkdown('[x](java\tscript:alert(1))'))).toBe('<p><a>x</a></p>')
+		expect(renderMarkdownHTML(parseMarkdown('[x](java&#9;script:alert(1))'))).toBe(
+			'<p><a>x</a></p>',
+		)
 	})
 
 	it('preserves a mixed-case allowed HTTPS scheme', () => {

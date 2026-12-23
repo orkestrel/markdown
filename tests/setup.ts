@@ -29,6 +29,7 @@ import {
 	htmlToMarkdown,
 	isHeadingNode,
 	isThematicBreakNode,
+	isDefinitionNode,
 	isLineBreakNode,
 	isImageNode,
 	isTextRun,
@@ -41,7 +42,6 @@ import {
 	isCodeSpanNode,
 	isLinkNode,
 	listChildren,
-	parseMarkdownProvenance,
 } from '@src/core'
 import { MAX_DEPTH, parseDocument as parseHTML } from '@orkestrel/html'
 import { seededRandom } from '@orkestrel/contract'
@@ -338,11 +338,11 @@ export function buildDeepListInput(levels: number, text = 'leaf'): string {
 	).join('\n')
 }
 
-/** Builds markdown source with `levels` nested `*emphasis*`/`[link](` inline markers around `text`. */
+/** Builds markdown source with `levels` nested `*emphasis*`/`![image](` inline markers around `text`. */
 export function buildDeepEmphasisInput(levels: number, text = 'leaf'): string {
 	const depths = Array.from({ length: Math.ceil(levels) }, (_, depth) => depth)
 	return [
-		...depths.toReversed().map((depth) => (depth % 2 === 0 ? '*' : '[')),
+		...depths.toReversed().map((depth) => (depth % 2 === 0 ? '*' : '![')),
 		text,
 		...depths.map((depth) => (depth % 2 === 0 ? '*' : '](url)')),
 	].join('')
@@ -353,6 +353,7 @@ export const countHandlers: MarkdownHandlerMap<number> = {
 	heading: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	paragraph: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	rule: () => 1,
+	definition: () => 1,
 	blockquote: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	fence: () => 1,
 	list: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
@@ -371,6 +372,7 @@ export const cellHandlers: MarkdownHandlerMap<string> = {
 	heading: (_node, children) => children.join(''),
 	paragraph: (_node, children) => children.join(''),
 	rule: () => '',
+	definition: () => '',
 	blockquote: (_node, children) => children.join(''),
 	fence: () => '',
 	list: (_node, children) => children.join(''),
@@ -389,6 +391,7 @@ export const htmlLikeHandlers: MarkdownHandlerMap<string> = {
 	heading: (node, children) => `<h${node.level}>${children.join('')}</h${node.level}>`,
 	paragraph: (_node, children) => `<p>${children.join('')}</p>`,
 	rule: () => '<hr>',
+	definition: () => '',
 	blockquote: (_node, children) => children.join(''),
 	fence: () => '',
 	list: (_node, children) => children.join(''),
@@ -441,6 +444,10 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			return node.element
 		},
 		rule: (node) => {
+			order.push(node.element)
+			return node.element
+		},
+		definition: (node) => {
 			order.push(node.element)
 			return node.element
 		},
@@ -497,6 +504,7 @@ export function createTextHandlers(cells: string[]): MarkdownHandlerMap<string> 
 		heading: (_, children) => children.join(''),
 		paragraph: (_, children) => children.join(''),
 		rule: () => '',
+		definition: () => '',
 		blockquote: (_, children) => children.join(''),
 		fence: () => '',
 		list: (_, children) => children.join(''),
@@ -561,6 +569,7 @@ export const toHTML: MarkdownHandlerMap<string> = {
 	heading: (node, children) => `<h${node.level}>${children.join('')}</h${node.level}>`,
 	paragraph: (_, children) => `<p>${children.join('')}</p>`,
 	rule: () => '<hr>',
+	definition: () => '',
 	blockquote: (_, children) => `<blockquote>${children.join('\n')}</blockquote>`,
 	fence: (node) => `<pre><code>${node.code}</code></pre>`,
 	list: (node, children) =>
@@ -581,6 +590,7 @@ export const guideCountHandlers: MarkdownHandlerMap<number> = {
 	heading: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	paragraph: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	rule: () => 1,
+	definition: () => 1,
 	blockquote: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	fence: () => 1,
 	list: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
@@ -695,6 +705,161 @@ export const INLINE_CASES: ReadonlyArray<{
 	{ element: 'link', source: '[t](/u)', narrow: assertLinkNode },
 ]
 
+/** Lists markdown sources that hold exactly one link and the address and title of that link. */
+export const LINK_CASES: ReadonlyArray<{
+	readonly input: string
+	readonly href: string
+	readonly title?: string
+}> = [
+	{ input: '[S](https://a.example/b "1) S")', href: 'https://a.example/b', title: '1) S' },
+	{ input: "[S](https://a.example/b '1) S')", href: 'https://a.example/b', title: '1) S' },
+	{ input: '[S](https://a.example/b "a >) S")', href: 'https://a.example/b', title: 'a >) S' },
+	{ input: '[S](<https://a.example/b> "a >) S")', href: 'https://a.example/b', title: 'a >) S' },
+	{
+		input: `[S](<https://a.example/b> 'a > "b") S')`,
+		href: 'https://a.example/b',
+		title: 'a > "b") S',
+	},
+	{
+		input: '[S](<https://a.example/b> "a\\" >) S")',
+		href: 'https://a.example/b',
+		title: 'a" >) S',
+	},
+	{ input: '[S](<https://a.example/b> "1) T")', href: 'https://a.example/b', title: '1) T' },
+	{ input: '[m](https://a.example/b ")")', href: 'https://a.example/b', title: ')' },
+	{ input: '[a "m](https://a.example/b ")")', href: 'https://a.example/b', title: ')' },
+	{
+		input: `[m](https://a.example/b "x 'y') z")`,
+		href: 'https://a.example/b',
+		title: "x 'y') z",
+	},
+	{ input: '> [m](https://a.example/b "1\n> ) T")', href: 'https://a.example/b', title: '1\n) T' },
+	{ input: '[t](<https://a.example/b (town)>)', href: 'https://a.example/b (town)' },
+	{
+		input: '[t](<https://a.example/b (town)> (The town))',
+		href: 'https://a.example/b (town)',
+		title: 'The town',
+	},
+	{ input: '> [t](<https://a.example/b "town"> )', href: 'https://a.example/b "town"' },
+	{ input: '[x](<https://a.example/b\\> "b"> "T")', href: 'https://a.example/b> "b"', title: 'T' },
+	{
+		input: '[m](<https://a.example/b\\> "T") c> "U")',
+		href: 'https://a.example/b> "T") c',
+		title: 'U',
+	},
+	{ input: '[m](<https://a.example/b\\>)c> "U")', href: 'https://a.example/b>)c', title: 'U' },
+	{ input: '[m](<https://a.example/b)c> "T")', href: 'https://a.example/b)c', title: 'T' },
+	{
+		input: '[m](<https://a.example/b "T") c> "U")',
+		href: 'https://a.example/b "T") c',
+		title: 'U',
+	},
+	{ input: '[m](\\<https://a.example/b> "T")', href: '<https://a.example/b>', title: 'T' },
+	{
+		input: '| a |\n| - |\n| [m](<https://a.example/b \\| c>) |',
+		href: 'https://a.example/b | c',
+	},
+	{
+		input: '| a |\n| - |\n| [m](https://a.example/b\\|c "T") |',
+		href: 'https://a.example/b|c',
+		title: 'T',
+	},
+	...['\u00a0', '\u3000', '\u2003', '\ufeff', '\u200b'].map((space) => ({
+		input: `[m](https://a.example/b${space})`,
+		href: `https://a.example/b${space}`,
+	})),
+	{ input: '[m](https://a.example/b\u00a0\n"T")', href: 'https://a.example/b\u00a0', title: 'T' },
+	{
+		input: '> [m](https://a.example/b\u00a0\n> "T")',
+		href: 'https://a.example/b\u00a0',
+		title: 'T',
+	},
+	{
+		input: '- a\n[m](https://a.example/b\u00a0\n"T")',
+		href: 'https://a.example/b\u00a0',
+		title: 'T',
+	},
+	{ input: '[m](https://a.example/b\u00a0 "T")', href: 'https://a.example/b\u00a0', title: 'T' },
+	{ input: '[m](https://a.example/b\u00a0"T")', href: 'https://a.example/b\u00a0"T"' },
+	{ input: '> [m](https://a.example/b\n> )', href: 'https://a.example/b' },
+	{ input: '> [m](https://a.example/b "T"\n> )', href: 'https://a.example/b', title: 'T' },
+	{ input: '[t](https://a.example/b_(town) "T")', href: 'https://a.example/b_(town)', title: 'T' },
+	{ input: '[m](https://a.example/b\\)c)', href: 'https://a.example/b)c' },
+	{ input: '[b](https://a.example/b\\c)', href: 'https://a.example/b\\c' },
+	{ input: '[m](https://a.example/b"x)y")', href: 'https://a.example/b"x' },
+	{ input: '[a "x](https://a.example/b")', href: 'https://a.example/b"' },
+	{ input: '[m](https://a.example/b#c "T")', href: 'https://a.example/b#c', title: 'T' },
+	{ input: '[m](https://a.example/b?c (T))', href: 'https://a.example/b?c', title: 'T' },
+	{
+		input: '[m](https://a.example\\@c.example/b)',
+		href: 'https://a.example@c.example/b',
+	},
+	{ input: '[m](https://a.example/b?c=1&amp;d=2)', href: 'https://a.example/b?c=1&d=2' },
+	{ input: '[m](/b "a &quot;b&quot; \\&amp;")', href: '/b', title: 'a "b" &amp;' },
+	{ input: '[m](/b "")', href: '/b' },
+	{ input: '[![alt](/i "x](/d")](https://a.example/b)', href: 'https://a.example/b' },
+	{ input: '[![a](i "x)](/d) y")](https://a.example/b)', href: 'https://a.example/b' },
+	{ input: '[foo<https://a.example/b?s=](/c)>', href: 'https://a.example/b?s=](/c)' },
+	{ input: '[a [b](https://a.example/b) c](/c)', href: 'https://a.example/b' },
+	{ input: '![a [b](https://a.example/b)](/c)', href: 'https://a.example/b' },
+	{ input: '[a <https://a.example/b> c](/c)', href: 'https://a.example/b' },
+	{ input: '[m](<https://a.example/b\\>)', href: 'https://a.example/b\\' },
+	{ input: '[m](<https://a.example/b\\> "T")', href: 'https://a.example/b\\' },
+	{ input: '| a |\n| - |\n| [m](<https://a.example/b\\>) |', href: 'https://a.example/b\\' },
+	{ input: '[S](<https://a.example/b>"a>)b")', href: 'https://a.example/b' },
+	{ input: '<https://a.example/?a=1&amp;b=2>', href: 'https://a.example/?a=1&amp;b=2' },
+	{ input: '<https://a.example/\\[\\>', href: 'https://a.example/\\[\\' },
+	{ input: '<https://a.example/\u00a0b>', href: 'https://a.example/\u00a0b' },
+	{ input: '<harbor+light@a.example>', href: 'mailto:harbor+light@a.example' },
+	{ input: '[a](x?b\\&amp;c)', href: 'x?b&amp;c' },
+	{ input: '[t]\n\n[t]: <https://a.example/b (town)>', href: 'https://a.example/b (town)' },
+	{ input: '[x]\n\n[x]: /b?q=a\\&amp;b', href: '/b?q=a&amp;b' },
+	{
+		input: '[m]\n\n[m]: https://a.example\\&#46;c.example/',
+		href: 'https://a.example&#46;c.example/',
+	},
+	{ input: '[x]\n\n> [x]: /b', href: '/b' },
+	{ input: '[x]\n\n- a\n  - [x]: /b (T)', href: '/b', title: 'T' },
+	{ input: '| a |\n| - |\n| [x] |\n\n[x]: /b', href: '/b' },
+	{ input: '[x]: /b/one\n\n> [x]: /b/two\n>\n> [x]', href: '/b/one' },
+	{ input: '[x]\n\n[x]:\n/b\n"T"', href: '/b', title: 'T' },
+	{ input: '[x]\n\n[x]: /b\n"T" ok', href: '/b' },
+	{ input: '[ẞ]\n\n[SS]: /b', href: '/b' },
+	{ input: '[a][x]\n\n[x]: /b "1\n2"', href: '/b', title: '1\n2' },
+	{ input: '[x][]\n\n[x]: <>', href: '' },
+	{ input: '[x]: /b\n[x]', href: '/b' },
+]
+
+/** Lists markdown sources that hold no link and the text that stands for each. */
+export const PLAIN_CASES: ReadonlyArray<{ readonly input: string; readonly text: string }> = [
+	{ input: '[m](<https://a.example/b (c)\\>)', text: '[m](<https://a.example/b (c)>)' },
+	{ input: '[S](/b "a" "b")', text: '[S](/b "a" "b")' },
+	{ input: '[m](/b "x "y" z")', text: '[m](/b "x "y" z")' },
+	{ input: '[m](/b \\"T")', text: '[m](/b "T")' },
+	{ input: '[m](/b( "T)")', text: '[m](/b( "T)")' },
+	{ input: '[m](/b\u0001)', text: '[m](/b\u0001)' },
+	{ input: '[m](/b\u000bc)', text: '[m](/b\u000bc)' },
+	{ input: '[m](/b\u000cc)', text: '[m](/b\u000cc)' },
+	{ input: '[m](/b\tc)', text: '[m](/b\tc)' },
+	{ input: '[m](<https://a.example/b\nc>)', text: '[m](<https://a.example/b\nc>)' },
+	{ input: '[m](<https://a.example/b\nc> "T")', text: '[m](<https://a.example/b\nc> "T")' },
+	{ input: '[manual](/b “The manual”)', text: '[manual](/b “The manual”)' },
+	{
+		input: '[https://example.com\n.test.example](https://example.com\n.test.example)',
+		text: '[https://example.com\n.test.example](https://example.com\n.test.example)',
+	},
+	{ input: '> [m](/b\n>\u00a0"T")', text: '[m](/b\n\u00a0"T")' },
+	{ input: '[foo <bar attr="](/b)">', text: '[foo <bar attr="](/b)">' },
+	{ input: '<a title="[m](/b) \\* &amp;">', text: '<a title="[m](/b) \\* &amp;">' },
+	{ input: '[foo`](/b)`', text: '[foo](/b)' },
+	{ input: '[m] (/b)', text: '[m] (/b)' },
+	{ input: '[x]: /b "T" ok', text: '[x]: /b "T" ok' },
+	{ input: 'a\n[x]: /b', text: 'a\n[x]: /b' },
+	{ input: '[x]:', text: '[x]:' },
+	{ input: '[ ]: /b', text: '[ ]: /b' },
+	{ input: '[x\n\ny]: /b', text: '[xy]: /b' },
+]
+
 /** Lists narrowers that accept a missing node. */
 export const OPTIONAL_CASES: ReadonlyArray<{
 	readonly element: string
@@ -762,6 +927,7 @@ export const samples: readonly Sample[] = [
 	{ name: 'fence', node: firstBlock('```\ncode\n```'), guard: isCodeBlockNode },
 	{ name: 'blockquote', node: firstBlock('> q'), guard: isBlockquoteNode },
 	{ name: 'rule', node: firstBlock('---'), guard: isThematicBreakNode },
+	{ name: 'definition', node: firstBlock('[a]: /b "c"'), guard: isDefinitionNode },
 	{ name: 'text', node: assertInlineNode('plain'), guard: isTextRun },
 	{ name: 'emphasis', node: assertInlineNode('*em*'), guard: isEmphasisNode },
 	{ name: 'code', node: assertInlineNode('`code`'), guard: isCodeSpanNode },
@@ -886,8 +1052,10 @@ export function collectNodes(root: MarkdownNode): readonly MarkdownNode[] {
 }
 
 /** Lists the elements of the nodes that carry no span, which is empty for a complete span map. */
-export function listUnmappedElements(markdown: string): readonly string[] {
-	const [document, spans] = parseMarkdownProvenance(markdown)
+export function listUnmappedElements(
+	document: MarkdownNode,
+	spans: ReadonlyMap<MarkdownNode, MarkdownSpan>,
+): readonly string[] {
 	return collectNodes(document)
 		.filter((node) => !spans.has(node))
 		.map((node) => node.element)

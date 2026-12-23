@@ -16,6 +16,7 @@ import type {
 	EmphasisScan,
 	FenceMatch,
 	HeadingMatch,
+	InlineBounds,
 	InlineNode,
 	LayoutCard,
 	LayoutNode,
@@ -27,6 +28,10 @@ import type {
 	LayoutTable,
 	LayoutTreeNode,
 	LinkBounds,
+	LinkDefinition,
+	LinkPartMatch,
+	LinkResource,
+	LinkResourceMatch,
 	LinkScan,
 	ListCollection,
 	ListDelimiter,
@@ -58,6 +63,7 @@ import {
 	EMPTY_PROJECTION,
 	LAYOUT_CELL_PATTERN,
 	LAYOUT_CLAUSE_PATTERN,
+	LAYOUT_DEFINITION_PATTERN,
 	LAYOUT_GUTTER_PATTERN,
 	LAYOUT_LETTER_PATTERN,
 	LAYOUT_NUMERAL_PATTERN,
@@ -65,6 +71,8 @@ import {
 	LAYOUT_QUANTITY_PATTERN,
 	LAYOUT_RATIO_PATTERN,
 	LAYOUT_SENTENCE_PATTERN,
+	LINK_LABEL_LIMIT,
+	LINK_PARENTHESES_LIMIT,
 	MARKDOWN_ENTITY_PATTERN,
 	MARKDOWN_ESCAPE_PATTERN,
 	MARKDOWN_MAX_DEPTH,
@@ -222,7 +230,8 @@ export function sliceSource(source: MarkdownSource, from: number, to: number): M
 		const limit = Math.min(segment.offset + (segment.end - segment.start), length)
 		const overlapStart = Math.max(start, segment.offset)
 		const overlapEnd = Math.min(end, limit)
-		const empty = segment.offset === limit && overlapStart === segment.offset
+		const empty =
+			segment.offset === limit && overlapStart === segment.offset && segment.offset <= end
 		if (overlapStart >= overlapEnd && !empty)
 			return { text: source.text.slice(start, end), segments: [] }
 		const originalStart =
@@ -249,7 +258,8 @@ export function sliceSource(source: MarkdownSource, from: number, to: number): M
 		)
 		const overlapStart = Math.max(start, segment.offset)
 		const overlapEnd = Math.min(end, limit)
-		const empty = segment.offset === limit && overlapStart === segment.offset
+		const empty =
+			segment.offset === limit && overlapStart === segment.offset && segment.offset <= end
 		if (overlapStart >= overlapEnd && !empty) continue
 		const originalStart =
 			overlapStart === limit
@@ -461,12 +471,12 @@ export function trimSource(source: MarkdownSource): MarkdownSource {
 }
 
 /**
- * Normalizes one paragraph line while retaining the full source run consumed by a
- * trailing-space hard break.
+ * Strips the spaces and tabs around one paragraph line while retaining the full source run
+ * consumed by a trailing-space hard break.
  *
  * @param source - The offset-bearing paragraph line
  * @param breaks - If `true`, preserves a trailing run of at least two spaces as the
- *   scanner's two-space hard-break syntax; if `false`, trims the line normally
+ *   scanner's two-space hard-break syntax; if `false`, strips both ends
  * @returns The normalized line and its original-string segments
  *
  * @example
@@ -475,10 +485,15 @@ export function trimSource(source: MarkdownSource): MarkdownSource {
  * ```
  */
 export function normalizeParagraphLine(source: MarkdownSource, breaks: boolean): MarkdownSource {
-	if (!breaks || !source.text.endsWith('  ')) return trimSource(source)
-	const contentEnd = source.text.trimEnd().length
-	const content = trimSource(sliceSource(source, 0, contentEnd))
-	const span = projectMarkdownSpan(source, contentEnd, source.text.length)
+	const text = source.text
+	const start = countIndent(text)
+	const state = { end: text.length }
+	while (state.end > start && (text[state.end - 1] === ' ' || text[state.end - 1] === '\t'))
+		state.end -= 1
+	const whole = start === 0 && state.end === text.length
+	const content = whole ? source : sliceSource(source, start, state.end)
+	if (!breaks || !text.endsWith('  ')) return content
+	const span = projectMarkdownSpan(source, state.end, source.text.length)
 	const suffix: MarkdownSource = {
 		text: '  ',
 		segments: span === undefined ? [] : [{ offset: 0, start: span.start, end: span.end }],
@@ -938,15 +953,14 @@ export function extractHeading(line: string): HeadingMatch | undefined {
 	if (!match || match[1] === undefined) return undefined
 	const level = match[1].length
 	const raw = match[2] ?? ''
-	const body = raw.trimEnd()
+	const body = normalizeParagraphLine({ text: raw, segments: [] }, false).text
 	let end = body.length
 	for (let index = body.length - 1; body.charCodeAt(index) === 35; index -= 1) end = index
-	const lead = raw.slice(0, end).trimEnd()
-	const withoutClosing = end < body.length && lead.length < end ? lead : raw
-	const text = withoutClosing.trim()
-	const content = trimmed.length - raw.length
-	const offset = state.spaces + content + withoutClosing.length - withoutClosing.trimStart().length
-	return { level, text, offset }
+	const closes = end === 0 || body[end - 1] === ' ' || body[end - 1] === '\t'
+	const text = closes
+		? normalizeParagraphLine({ text: body.slice(0, end), segments: [] }, false).text
+		: body
+	return { level, text, offset: line.length - raw.length }
 }
 
 /**
@@ -1071,7 +1085,7 @@ export function extractListItem(line: string): ListItemMatch | undefined {
 }
 
 /**
- * Strips one level of blockquote marker (`>` plus one optional following space) from
+ * Strips one level of blockquote marker (`>` plus one optional following space or tab) from
  * an offset-bearing blockquote line, so the de-quoted source re-parses as nested
  * blocks without losing its original coordinates.
  *
@@ -1085,7 +1099,7 @@ export function extractListItem(line: string): ListItemMatch | undefined {
  * ```
  */
 export function stripQuote(source: MarkdownSource): MarkdownSource {
-	const marker = /^\s{0,3}>\s?/.exec(source.text)?.[0] ?? ''
+	const marker = /^\s{0,3}>[ \t]?/.exec(source.text)?.[0] ?? ''
 	return sliceSource(source, marker.length, source.text.length)
 }
 
@@ -1400,66 +1414,462 @@ export function scanCode(source: string, start: number, to: number): CodeSpanMat
 }
 
 /**
- * Locates a link `[text](href)` or `[text](<href>)` at `start` — the text runs to a balanced
- * `]`, then `(` must immediately follow and the destination runs to the matching `)`.
+ * Scans a link destination at `start`, in its `<…>` form or its bare form.
+ *
+ * @param source - The text that holds the destination
+ * @param start - The index of the destination's first character
+ * @param to - The exclusive end of the scan window
+ * @returns The resolved address and its end, or `undefined` when neither form holds
+ *
+ * @example
+ * ```ts
+ * scanLinkDestination('<a b>', 0, 5) // { value: 'a b', end: 5 }
+ * ```
+ */
+export function scanLinkDestination(
+	source: string,
+	start: number,
+	to: number,
+): LinkPartMatch | undefined {
+	const state = { index: start, open: 0 }
+	if (source[start] === '<') {
+		for (state.index += 1; state.index < to; state.index += 1) {
+			const character = source[state.index]
+			if (character === '\n' || character === '\r' || character === '<') return undefined
+			if (character === '>') {
+				const value = unescapeText(source.slice(start + 1, state.index))
+				return { value, end: state.index + 1 }
+			}
+			if (character === '\\' && isEscapable(source[state.index + 1] ?? '')) state.index += 1
+		}
+		return undefined
+	}
+	for (; state.index < to; state.index += 1) {
+		const code = source.charCodeAt(state.index)
+		if (code <= 32 || code === 127) break
+		if (code === 92 && isEscapable(source[state.index + 1] ?? '')) state.index += 1
+		else if (code === 40) {
+			state.open += 1
+			if (state.open > LINK_PARENTHESES_LIMIT) return undefined
+		} else if (code === 41) {
+			if (state.open === 0) break
+			state.open -= 1
+		}
+	}
+	const end = Math.min(state.index, to)
+	if (end <= start || state.open > 0) return undefined
+	return { value: unescapeText(source.slice(start, end)), end }
+}
+
+/**
+ * Scans a link title at `start`, in double quotes, single quotes, or parentheses.
+ *
+ * @param source - The text that holds the title
+ * @param start - The index of the title's opening delimiter
+ * @param to - The exclusive end of the scan window
+ * @returns The resolved title and its end, or `undefined` when no form holds
+ *
+ * @example
+ * ```ts
+ * scanLinkTitle('"a \\"b\\""', 0, 9) // { value: 'a "b"', end: 9 }
+ * ```
+ */
+export function scanLinkTitle(
+	source: string,
+	start: number,
+	to: number,
+): LinkPartMatch | undefined {
+	const open = start < to ? source[start] : undefined
+	if (open !== '"' && open !== "'" && open !== '(') return undefined
+	const close = open === '(' ? ')' : open
+	const state = { index: start + 1, blank: false }
+	for (; state.index < to; state.index += 1) {
+		const character = source[state.index]
+		if (character === close) {
+			const value = unescapeText(source.slice(start + 1, state.index))
+			return { value, end: state.index + 1 }
+		}
+		if (character === '(' && open === '(') return undefined
+		if (character === '\n' || character === '\r') {
+			if (state.blank) return undefined
+			state.blank = true
+			if (character === '\r' && source[state.index + 1] === '\n') state.index += 1
+			continue
+		}
+		if (character !== ' ' && character !== '\t') state.blank = false
+		if (character === '\\' && isEscapable(source[state.index + 1] ?? '')) state.index += 1
+	}
+	return undefined
+}
+
+/**
+ * Scans the parenthesized address and title of an inline link at `start`.
+ *
+ * @param source - The inline source text
+ * @param start - The index of the opening `(`
+ * @param to - The exclusive end of the scan window
+ * @returns The resolved resource and its end, or `undefined` when the form does not hold
+ *
+ * @example
+ * ```ts
+ * scanLinkResource('(url "t")', 0, 9) // { href: 'url', title: 't', end: 9 }
+ * ```
+ */
+export function scanLinkResource(
+	source: string,
+	start: number,
+	to: number,
+): LinkResourceMatch | undefined {
+	if (start >= to || source[start] !== '(') return undefined
+	// Matches at every position: spaces and tabs with at most one line ending.
+	const gap = /[ \t]*(?:(?:\r\n?|\n)[ \t]*)?/y
+	gap.lastIndex = start + 1
+	gap.test(source)
+	const from = gap.lastIndex
+	if (from < to && source[from] === ')') return { href: '', end: from + 1 }
+	const destination = scanLinkDestination(source, from, to)
+	if (destination === undefined) return undefined
+	gap.lastIndex = destination.end
+	gap.test(source)
+	const title =
+		gap.lastIndex > destination.end ? scanLinkTitle(source, gap.lastIndex, to) : undefined
+	if (title !== undefined) {
+		gap.lastIndex = title.end
+		gap.test(source)
+	}
+	const close = gap.lastIndex
+	if (close >= to || source[close] !== ')') return undefined
+	return {
+		href: destination.value,
+		...(title === undefined || title.value === '' ? {} : { title: title.value }),
+		end: close + 1,
+	}
+}
+
+/**
+ * Scans a link label `[…]` at `start`, which holds no unescaped bracket.
+ *
+ * @param source - The text that holds the label
+ * @param start - The index of the opening `[`
+ * @param to - The exclusive end of the scan window
+ * @returns The label as written and its end, or `undefined` when the form does not hold
+ *
+ * @example
+ * ```ts
+ * scanLinkLabel('[a \\] b]', 0, 8) // { value: 'a \\] b', end: 8 }
+ * ```
+ */
+export function scanLinkLabel(
+	source: string,
+	start: number,
+	to: number,
+): LinkPartMatch | undefined {
+	if (start >= to || source[start] !== '[') return undefined
+	const state = { index: start + 1, count: 0, visible: false }
+	for (; state.index < to; state.index += 1) {
+		const code = source.charCodeAt(state.index)
+		if (code === 91) return undefined
+		if (code === 93) {
+			if (!state.visible) return undefined
+			return { value: source.slice(start + 1, state.index), end: state.index + 1 }
+		}
+		if (code !== 32 && code !== 9 && code !== 10 && code !== 13) state.visible = true
+		// A low surrogate belongs to the character that the unit before it opened.
+		if (code < 0xdc00 || code > 0xdfff) state.count += 1
+		if (code === 92 && isEscapable(source[state.index + 1] ?? '')) {
+			state.index += 1
+			state.count += 1
+		}
+		if (state.count > LINK_LABEL_LIMIT) return undefined
+	}
+	return undefined
+}
+
+/**
+ * Normalizes a link label to the key that matches it to its definition.
+ *
+ * @param label - The label as written
+ * @returns The case-folded label with each run of spaces, tabs, and line endings as one space
+ *
+ * @example
+ * ```ts
+ * normalizeLinkLabel(' Harbor\n Light ') // 'harbor light'
+ * ```
+ */
+export function normalizeLinkLabel(label: string): string {
+	return label
+		.replace(/[ \t\r\n]+/g, ' ')
+		.replace(/^ | $/g, '')
+		.toLowerCase()
+		.toUpperCase()
+		.toLowerCase()
+}
+
+/**
+ * Scans a link reference definition `[label]: destination "title"` that starts at `start`.
+ *
+ * @remarks
+ * The definition can cover several lines. A title that text follows on its own later line is no
+ * part of the definition.
+ *
+ * @param source - The paragraph text that holds the definition
+ * @param start - The index of the opening `[`
+ * @returns The definition and the start of the line after it, or `undefined`
+ *
+ * @example
+ * ```ts
+ * scanLinkDefinition('[a]: /b "t"', 0) // { label: 'a', href: '/b', title: 't', end: 11 }
+ * ```
+ */
+export function scanLinkDefinition(source: string, start: number): LinkDefinition | undefined {
+	const to = source.length
+	const label = scanLinkLabel(source, start, to)
+	if (label === undefined || source[label.end] !== ':') return undefined
+	const gap = /[ \t]*(?:(?:\r\n?|\n)[ \t]*)?/y
+	const ending = /[ \t]*(?:\r\n?|\n|$)/y
+	gap.lastIndex = label.end + 1
+	gap.test(source)
+	const destination = scanLinkDestination(source, gap.lastIndex, to)
+	if (destination === undefined) return undefined
+	gap.lastIndex = destination.end
+	gap.test(source)
+	const title =
+		gap.lastIndex > destination.end ? scanLinkTitle(source, gap.lastIndex, to) : undefined
+	const resource = { label: label.value, href: destination.value }
+	if (title !== undefined) {
+		ending.lastIndex = title.end
+		if (ending.test(source))
+			return {
+				...resource,
+				...(title.value === '' ? {} : { title: title.value }),
+				end: ending.lastIndex,
+			}
+	}
+	ending.lastIndex = destination.end
+	return ending.test(source) ? { ...resource, end: ending.lastIndex } : undefined
+}
+
+/**
+ * Locates an autolink `<uri>` or `<email>` at `start`.
+ *
+ * @remarks
+ * The address is verbatim: neither a backslash escape nor a character reference is resolved.
+ *
+ * @param source - The inline source text
+ * @param start - The index of the opening `<`
+ * @param to - The exclusive end of the scan window
+ * @returns The address and syntax bounds, or `undefined`
+ *
+ * @example
+ * ```ts
+ * locateAutolink('<a@x.dev>', 0, 9) // { href: 'mailto:a@x.dev', close: 8, end: 9 }
+ * ```
+ */
+export function locateAutolink(source: string, start: number, to: number): LinkBounds | undefined {
+	if (source[start] !== '<') return undefined
+	const state = { index: start + 1 }
+	for (; state.index < to; state.index += 1) {
+		const code = source.charCodeAt(state.index)
+		if (code === 62) break
+		if (code <= 32 || code === 127 || code === 60) return undefined
+	}
+	if (state.index >= to) return undefined
+	const text = source.slice(start + 1, state.index)
+	const bounds = { close: state.index, end: state.index + 1 }
+	if (/^[A-Za-z][A-Za-z0-9+.-]{1,31}:/.test(text)) return { href: text, ...bounds }
+	const email =
+		/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
+	return email.test(text) ? { href: `mailto:${text}`, ...bounds } : undefined
+}
+
+/**
+ * Locates the end of a raw HTML tag, comment, processing instruction, declaration, or CDATA
+ * section at `start`.
+ *
+ * @param source - The inline source text
+ * @param start - The index of the opening `<`
+ * @param to - The exclusive end of the scan window
+ * @param missing - The optional operation-owned set of terminators known to be absent from the
+ *   rest of the window; receives each terminator this scan does not find
+ * @returns The index one past the construct, or `undefined`
+ *
+ * @example
+ * ```ts
+ * locateHTMLTag('<a href="x">', 0, 12) // 12
+ * ```
+ */
+export function locateHTMLTag(
+	source: string,
+	start: number,
+	to: number,
+	missing?: Set<string>,
+): number | undefined {
+	const terminator = source.startsWith('<!--', start)
+		? '-->'
+		: source.startsWith('<?', start)
+			? '?>'
+			: source.startsWith('<![CDATA[', start)
+				? ']]>'
+				: /^<![A-Za-z]/.test(source.slice(start, start + 3))
+					? '>'
+					: undefined
+	if (terminator !== undefined) {
+		if (missing?.has(terminator) === true) return undefined
+		const at = source.indexOf(terminator, start + 2)
+		if (at !== -1 && at + terminator.length <= to) return at + terminator.length
+		missing?.add(terminator)
+		return undefined
+	}
+	const tag =
+		/<(?:[A-Za-z][A-Za-z0-9-]*(?:(?=[ \t\r\n])[ \t]*(?:(?:\r\n?|\n)[ \t]*)?[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*(?:(?:\r\n?|\n)[ \t]*)?=[ \t]*(?:(?:\r\n?|\n)[ \t]*)?(?:[^ \t\r\n"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*(?:(?:\r\n?|\n)[ \t]*)?\/?|\/[A-Za-z][A-Za-z0-9-]*[ \t]*(?:(?:\r\n?|\n)[ \t]*)?)>/y
+	tag.lastIndex = start
+	return tag.test(source) && tag.lastIndex <= to ? tag.lastIndex : undefined
+}
+
+/**
+ * Collects the start of the last whole backtick run of each length in `[from, to)`, so a run
+ * has a closer only when the start for its length lies past it.
+ *
+ * @param source - The inline source text
+ * @param from - The inclusive scan start
+ * @param to - The exclusive scan end
+ * @returns Map from run length to the start of the last whole run of that length
+ *
+ * @example
+ * ```ts
+ * collectBacktickRuns('`a` ``', 0, 6).get(1) // 2
+ * ```
+ */
+export function collectBacktickRuns(
+	source: string,
+	from: number,
+	to: number,
+): ReadonlyMap<number, number> {
+	const runs = new Map<number, number>()
+	const state = { index: source.indexOf('`', from) }
+	while (state.index !== -1 && state.index < to) {
+		const run = countMarkdownRun(source, state.index, source.length)
+		const whole = state.index + run <= to && source[state.index - 1] !== '`'
+		if (whole) runs.set(run, state.index)
+		state.index = source.indexOf('`', state.index + run)
+	}
+	return runs
+}
+
+/**
+ * Collects every code span, link, image, autolink, and raw HTML tag of `[from, to)` in one pass
+ * over a stack of open brackets.
+ *
+ * @remarks
+ * A link holds no other link, an autolink included: the inner one is the link and the brackets
+ * around it are text.
+ *
+ * @param source - The inline source text
+ * @param from - The inclusive scan start
+ * @param to - The exclusive scan end
+ * @param definitions - Optional link resources by {@link normalizeLinkLabel} key, which resolve
+ *   the full, collapsed, and shortcut reference forms
+ * @returns The located constructs by start index
+ *
+ * @example
+ * ```ts
+ * collectInlineBounds('[a](b)', 0, 6).links.get(0) // { href: 'b', close: 2, end: 6 }
+ * ```
+ */
+export function collectInlineBounds(
+	source: string,
+	from: number,
+	to: number,
+	definitions?: ReadonlyMap<string, LinkResource>,
+): InlineBounds {
+	const codes = new Map<number, CodeSpanMatch>()
+	const links = new Map<number, LinkBounds>()
+	const tags = new Map<number, number>()
+	const missing = new Set<string>()
+	const openers: Array<{ readonly index: number; readonly image: boolean }> = []
+	// A link opener at a stack position under `floor` stands around a link, so it opens none.
+	const state: { index: number; floor: number; runs: ReadonlyMap<number, number> | undefined } = {
+		index: from,
+		floor: 0,
+		runs: undefined,
+	}
+	while (state.index < to) {
+		const start = state.index
+		const code = source.charCodeAt(start)
+		if (code === 92) {
+			state.index += 2
+			continue
+		}
+		if (code === 96) {
+			state.runs ??= collectBacktickRuns(source, from, to)
+			const run = countMarkdownRun(source, start, to)
+			const span = (state.runs.get(run) ?? -1) > start ? scanCode(source, start, to) : undefined
+			if (span !== undefined) codes.set(start, span)
+			state.index = span?.end ?? start + run
+			continue
+		}
+		if (code === 60) {
+			const autolink = locateAutolink(source, start, to)
+			if (autolink !== undefined) {
+				links.set(start, autolink)
+				state.floor = openers.length
+				state.index = autolink.end
+				continue
+			}
+			const end = locateHTMLTag(source, start, to, missing)
+			if (end !== undefined) tags.set(start, end)
+			state.index = end ?? start + 1
+			continue
+		}
+		const image = code === 33 && start + 1 < to && source.charCodeAt(start + 1) === 91
+		if (image || code === 91) {
+			openers.push({ index: start, image })
+			state.index += image ? 2 : 1
+			continue
+		}
+		state.index += 1
+		const opener = code === 93 ? openers.pop() : undefined
+		if (opener === undefined) continue
+		const active = opener.image || openers.length >= state.floor
+		state.floor = Math.min(state.floor, openers.length)
+		if (!active) continue
+		const inline = scanLinkResource(source, start + 1, to)
+		const referenced = inline === undefined && definitions !== undefined && definitions.size > 0
+		const label = referenced ? scanLinkLabel(source, start + 1, to) : undefined
+		const own =
+			referenced && label === undefined
+				? scanLinkLabel(source, opener.index + (opener.image ? 1 : 0), start + 1)
+				: undefined
+		// The brackets of a shorter label close inside a code span, an autolink, or a tag.
+		const key = label ?? (own?.end === start + 1 ? own : undefined)
+		const resource =
+			inline ?? (key === undefined ? undefined : definitions?.get(normalizeLinkLabel(key.value)))
+		if (resource === undefined) continue
+		const collapsed = start + 3 <= to && source.startsWith('[]', start + 1)
+		const end = inline?.end ?? label?.end ?? (collapsed ? start + 3 : start + 1)
+		links.set(opener.index, { ...resource, close: start, end })
+		if (!opener.image) state.floor = openers.length
+		state.index = end
+	}
+	return { codes, links, tags }
+}
+
+/**
+ * Locates an inline link `[text](href "title")` at `start`.
  *
  * @param source - The inline source text
  * @param start - The index of the opening `[`
  * @param to - The exclusive end of the scan window
- * @returns The label close and syntax end indices, or `undefined`
+ * @returns The resource, the label close, and the syntax end, or `undefined`
  *
  * @example
  * ```ts
- * locateLink('[text](url)', 0, 11) // { close: 5, end: 11 }
+ * locateLink('[text](url)', 0, 11) // { href: 'url', close: 5, end: 11 }
  * ```
  */
 export function locateLink(source: string, start: number, to: number): LinkBounds | undefined {
-	const parenFollow = source.indexOf('](', start)
-	if (parenFollow === -1 || parenFollow + 2 > to) return undefined
-	const close = locateMarkdownDelimiter(source, start, to, '[', ']')
-	if (close === undefined || source[close + 1] !== '(') return undefined
-	const destStart = close + 2
-	if (source[destStart] === '<') {
-		const angle = { index: destStart + 1 }
-		while (angle.index < to) {
-			const ch = source[angle.index]
-			if (ch === '\\') {
-				angle.index += 2
-				continue
-			}
-			if (ch === '\n' || ch === '<') break
-			if (ch === '>') {
-				const tail = source.indexOf(')', angle.index + 1)
-				if (tail !== -1 && tail < to && source.slice(angle.index + 1, tail).trim().length === 0)
-					return { close, end: tail + 1 }
-				break
-			}
-			angle.index += 1
-		}
-	}
-	const end = locateMarkdownDelimiter(source, close + 1, to, '(', ')')
-	return end === undefined ? undefined : { close, end: end + 1 }
-}
-
-/**
- * Extracts the trimmed, unescaped destination string from `[text](dest)` bounds, unwrapping
- * optional CommonMark angle brackets `<dest>`.
- *
- * @param raw - The slice inside parentheses
- * @returns The cleaned destination string
- *
- * @example
- * ```ts
- * extractLinkDestination(' <a b> ') // 'a b'
- * ```
- */
-export function extractLinkDestination(raw: string): string {
-	const trimmed = raw.trim()
-	const inner =
-		trimmed.length >= 2 && trimmed.startsWith('<') && trimmed.endsWith('>')
-			? trimmed.slice(1, -1)
-			: trimmed
-	return unescapeText(inner)
+	if (source[start] !== '[') return undefined
+	return collectInlineBounds(source, start, to).links.get(start)
 }
 
 /**
@@ -1485,9 +1895,9 @@ export function scanLink(
 ): LinkScan | undefined {
 	const located = locateLink(source, start, to)
 	if (located === undefined) return undefined
-	const href = extractLinkDestination(source.slice(located.close + 2, located.end - 1))
-	const children = scanInline(source, start + 1, located.close, depth + 1)
-	return { node: { element: 'link', href, children }, end: located.end }
+	const { href, title, close, end } = located
+	const children = scanInline(source, start + 1, close, depth + 1)
+	return { node: { element: 'link', href, ...pickDefined({ title }), children }, end }
 }
 
 /**
@@ -1497,6 +1907,7 @@ export function scanLink(
  * @param source - The inline source text
  * @param from - The inclusive scan start
  * @param to - The exclusive scan end
+ * @param bounds - Precomputed constructs to step over (computed for the window when absent)
  * @returns Map from opening delimiter index to its resolved emphasis bounds
  *
  * @example
@@ -1508,8 +1919,10 @@ export function collectEmphasisBounds(
 	source: string,
 	from: number,
 	to: number,
+	bounds?: InlineBounds,
 ): ReadonlyMap<number, EmphasisBounds> {
-	const bounds = new Map<number, EmphasisBounds>()
+	const located = bounds ?? collectInlineBounds(source, from, to)
+	const pairs = new Map<number, EmphasisBounds>()
 	const stack: Array<{
 		readonly marker: '*' | '_'
 		readonly start: number
@@ -1519,7 +1932,6 @@ export function collectEmphasisBounds(
 		readonly canClose: boolean
 	}> = []
 	const openersBottom: Record<string, number> = {}
-	const failedBackticks = new Set<number>()
 	const cursor = { index: from }
 	while (cursor.index < to) {
 		const code = source.charCodeAt(cursor.index)
@@ -1527,26 +1939,12 @@ export function collectEmphasisBounds(
 			cursor.index += 2
 			continue
 		}
-		if (code === 96) {
-			const backtickRun = countMarkdownRun(source, cursor.index, to)
-			if (!failedBackticks.has(backtickRun)) {
-				const codeSpan = scanCode(source, cursor.index, to)
-				if (codeSpan !== undefined) {
-					cursor.index = codeSpan.end
-					continue
-				}
-				failedBackticks.add(backtickRun)
-			}
-			cursor.index += backtickRun
-			continue
-		}
-		if (code === 91) {
-			const link = locateLink(source, cursor.index, to)
-			if (link !== undefined) {
-				cursor.index = link.end
-				continue
-			}
-			cursor.index += 1
+		if (code === 96 || code === 33 || code === 60 || code === 91) {
+			cursor.index =
+				located.codes.get(cursor.index)?.end ??
+				located.links.get(cursor.index)?.end ??
+				located.tags.get(cursor.index) ??
+				cursor.index + 1
 			continue
 		}
 		if (code !== 42 && code !== 95) {
@@ -1596,7 +1994,7 @@ export function collectEmphasisBounds(
 			if (opener === undefined) break
 			const useRun = opener.curLen >= 2 && closeState.remaining >= 2 ? 2 : 1
 			const matchOpenPos = opener.start + opener.curLen - useRun
-			bounds.set(matchOpenPos, {
+			pairs.set(matchOpenPos, {
 				strong: useRun === 2,
 				open: opener.start + opener.curLen,
 				close: closeState.pos,
@@ -1620,7 +2018,7 @@ export function collectEmphasisBounds(
 		}
 		cursor.index = runEnd
 	}
-	return bounds
+	return pairs
 }
 
 /**
@@ -1724,6 +2122,8 @@ export function scanInline(
  * @param spans - The optional operation-owned node span recorder
  * @param depth - The current inline-recursion depth, capped at {@link MARKDOWN_MAX_DEPTH}
  * @param emphasisBounds - Precomputed emphasis delimiter pairing map for this inline window
+ * @param definitions - Optional link resources by {@link normalizeLinkLabel} key
+ * @param bounds - Precomputed constructs of a window that holds this one (computed when absent)
  * @returns The parsed inline nodes before adjacent text coalescing
  *
  * @example
@@ -1744,7 +2144,8 @@ export function scanInlineSource(
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 	depth = 0,
 	emphasisBounds?: ReadonlyMap<number, EmphasisBounds>,
-	definitions?: ReadonlyMap<string, string>,
+	definitions?: ReadonlyMap<string, LinkResource>,
+	bounds?: InlineBounds,
 ): readonly InlineNode[] {
 	if (depth >= MARKDOWN_MAX_DEPTH) {
 		if (from >= to) return []
@@ -1756,12 +2157,13 @@ export function scanInlineSource(
 		return [node]
 	}
 	const text = source.text
+	const located = bounds ?? collectInlineBounds(text, from, to, definitions)
 	const windowSlice = emphasisBounds === undefined ? text.slice(from, to) : ''
-	const bounds =
+	const pairs =
 		emphasisBounds !== undefined
 			? emphasisBounds
 			: windowSlice.includes('*') || windowSlice.includes('_')
-				? collectEmphasisBounds(text, from, to)
+				? collectEmphasisBounds(text, from, to, located)
 				: undefined
 	const nodes: InlineNode[] = []
 	const parts: string[] = []
@@ -1796,6 +2198,11 @@ export function scanInlineSource(
 				}
 			}
 		}
+		const tag = code === 60 ? located.tags.get(state.index) : undefined
+		if (tag !== undefined) {
+			state.index = tag
+			continue
+		}
 		if (
 			code === 32 ||
 			code === 96 ||
@@ -1805,7 +2212,7 @@ export function scanInlineSource(
 			code === 42 ||
 			code === 95
 		) {
-			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, bounds, definitions)
+			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, pairs, located)
 			if (scanned !== undefined) {
 				if (state.literalStart < state.index) {
 					if (parts.length === 0) {
@@ -1844,7 +2251,7 @@ export function scanInlineSource(
 				continue
 			}
 		}
-		state.index += 1
+		state.index += code === 32 ? countMarkdownRun(text, state.index, to) : 1
 	}
 	if (state.literalStart < to) parts.push(text.slice(state.literalStart, to))
 	if (parts.length > 0)
@@ -1853,31 +2260,24 @@ export function scanInlineSource(
 }
 
 /**
- * Collects CommonMark link reference definitions (`[label]: destination "title"`) at block
- * boundaries (ignoring indented lines, fenced blocks, and paragraph continuations) and returns the
- * normalized destination lookup map alongside consumed line indices.
+ * Collects the lines of a layout document that hold a link reference definition at a block
+ * boundary.
+ *
+ * @remarks
+ * A definition admits only an address in angle brackets or one that starts as a URL, a hash, or
+ * a path, so a `[Label]: 42` line stays a layout pair.
  *
  * @param lines - Document line sources
- * @param layoutSafe - If `true`, admits only explicit URL, mailto, hash, or path destinations so plain numeric `[Label]: 42` pairs stay layout key-value pairs; if `false`, follows full CommonMark destination syntax. Default: `false`.
- * @returns Normalized link destinations and consumed definition line indices
+ * @returns The definition line indices
  *
  * @example
  * ```ts
- * collectLinkDefinitions(splitLines('[g]: https://x.dev\n\n[g]')).links.get('g') // 'https://x.dev'
+ * collectLayoutDefinitions(splitLines('[g]: https://x.dev\n[n]: 42')).has(1) // false
  * ```
  */
-export function collectLinkDefinitions(
-	lines: readonly MarkdownSource[],
-	layoutSafe = false,
-): {
-	readonly links: ReadonlyMap<string, string>
-	readonly consumed: ReadonlySet<number>
-} {
-	if (!lines.some((line) => line.text.includes(']:'))) {
-		return { links: new Map<string, string>(), consumed: new Set<number>() }
-	}
-	const links = new Map<string, string>()
+export function collectLayoutDefinitions(lines: readonly MarkdownSource[]): ReadonlySet<number> {
 	const consumed = new Set<number>()
+	if (!lines.some((line) => line.text.includes(']:'))) return consumed
 	const scanState = { index: 0, fenceMarker: '', inParagraph: false, inTable: false }
 	while (scanState.index < lines.length) {
 		const raw = lines[scanState.index]?.text ?? ''
@@ -1917,10 +2317,7 @@ export function collectLinkDefinitions(
 			!isThematicBreak(raw) &&
 			!isQuote(raw)
 		) {
-			const defMatch =
-				/^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(?:<([^\n<>\\]*(?:\\.[^\n<>\\]*)*)>|([^\s]+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/u.exec(
-					raw,
-				)
+			const defMatch = LAYOUT_DEFINITION_PATTERN.exec(raw)
 			if (defMatch !== null) {
 				const rawLabel = defMatch[1] ?? ''
 				const label = rawLabel.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -1940,10 +2337,9 @@ export function collectLinkDefinitions(
 				if (
 					ctrlCheck.clean &&
 					label.length > 0 &&
-					label.length <= 999 &&
-					(!layoutSafe || looksLikeUrl)
+					label.length <= LINK_LABEL_LIMIT &&
+					looksLikeUrl
 				) {
-					if (!links.has(label)) links.set(label, unescapeText(rawDest))
 					consumed.add(scanState.index)
 					scanState.index += 1
 					continue
@@ -1962,7 +2358,56 @@ export function collectLinkDefinitions(
 		}
 		scanState.index += 1
 	}
-	return { links, consumed }
+	return consumed
+}
+
+/**
+ * Records an inline source to scan after every definition is known and hands back its empty
+ * content.
+ *
+ * @param source - The inline source
+ * @param tasks - The operation-owned map of deferred content; receives one entry
+ * @returns The content array that {@link drainInlines} fills
+ *
+ * @example
+ * ```ts
+ * const tasks = new Map<InlineNode[], MarkdownSource>()
+ * deferInline({ text: 'a', segments: [] }, tasks) // []
+ * ```
+ */
+export function deferInline(
+	source: MarkdownSource,
+	tasks: Map<InlineNode[], MarkdownSource>,
+): readonly InlineNode[] {
+	const children: InlineNode[] = []
+	tasks.set(children, source)
+	return children
+}
+
+/**
+ * Scans every deferred inline source and fills its content.
+ *
+ * @param tasks - The deferred content and its sources
+ * @param definitions - The link resources of the whole document by {@link normalizeLinkLabel} key
+ * @param spans - The optional operation-owned node span recorder
+ *
+ * @example
+ * ```ts
+ * const tasks = new Map<InlineNode[], MarkdownSource>()
+ * const children = deferInline({ text: 'a', segments: [] }, tasks)
+ * drainInlines(tasks, new Map())
+ * children // [{ element: 'text', value: 'a' }]
+ * ```
+ */
+export function drainInlines(
+	tasks: ReadonlyMap<InlineNode[], MarkdownSource>,
+	definitions: ReadonlyMap<string, LinkResource>,
+	spans?: Map<MarkdownNode, MarkdownSpan>,
+): void {
+	for (const [children, source] of tasks) {
+		const nodes = scanInlineSource(source, 0, source.text.length, spans, 0, undefined, definitions)
+		for (const node of coalesceText(nodes, spans)) children.push(node)
+	}
 }
 
 /**
@@ -1972,7 +2417,8 @@ export function collectLinkDefinitions(
  * @param lines - The markdown lines to scan.
  * @param start - The index of the header row.
  * @param spans - The optional operation-owned node span recorder.
- * @param definitions - Optional link reference definitions for inline resolution.
+ * @param definitions - Optional link resources by {@link normalizeLinkLabel} key.
+ * @param tasks - The caller's deferred inline content; when absent, the cells are scanned here.
  * @returns The parsed table node and the index of the first line after it.
  *
  * @example
@@ -1984,17 +2430,13 @@ export function collectTable(
 	lines: readonly MarkdownSource[],
 	start: number,
 	spans?: Map<MarkdownNode, MarkdownSpan>,
-	definitions?: ReadonlyMap<string, string>,
+	definitions?: ReadonlyMap<string, LinkResource>,
+	tasks?: Map<InlineNode[], MarkdownSource>,
 ): TableCollection {
+	const queue = tasks ?? new Map<InlineNode[], MarkdownSource>()
 	const headerCells = splitTableSources(lines[start] ?? { text: '', segments: [] })
 	const columns = headerCells.length
-	const header = headerCells.map((cell) => {
-		const source = trimSource(cell)
-		return coalesceText(
-			scanInlineSource(source, 0, source.text.length, spans, 0, undefined, definitions),
-			spans,
-		)
-	})
+	const header = headerCells.map((cell) => deferInline(trimSource(cell), queue))
 	const align = delimiterToAlignments(lines[start + 1]?.text ?? '')
 	const padded = Array.from({ length: columns }, (_, column) => align[column] ?? null)
 	const rows: Array<ReadonlyArray<readonly InlineNode[]>> = []
@@ -2013,16 +2455,13 @@ export function collectTable(
 			break
 		}
 		const cells = splitTableSources(lines[index] ?? { text: '', segments: [] })
-		const row = Array.from({ length: columns }, (_, column) => {
-			const source = trimSource(cells[column] ?? { text: '', segments: [] })
-			return coalesceText(
-				scanInlineSource(source, 0, source.text.length, spans, 0, undefined, definitions),
-				spans,
-			)
-		})
+		const row = Array.from({ length: columns }, (_, column) =>
+			deferInline(trimSource(cells[column] ?? { text: '', segments: [] }), queue),
+		)
 		rows.push(row)
 		state.next = index + 1
 	}
+	if (tasks === undefined) drainInlines(queue, definitions ?? new Map(), spans)
 	const node: TableNode = { element: 'table', header, rows, align: padded }
 	if (spans !== undefined) {
 		const source = joinSources(lines.slice(start, state.next), '\n')
@@ -2042,7 +2481,9 @@ export function collectTable(
  * @param depth - The current recursion depth (each item recurses at `depth + 1`).
  * @param spans - The optional operation-owned node span recorder.
  * @param end - The original-source end of this line run, including a removed terminator.
- * @param definitions - Optional link reference definitions propagated into nested items.
+ * @param definitions - Optional link resources by {@link normalizeLinkLabel} key; receives each
+ *   definition the items hold.
+ * @param tasks - The caller's deferred inline content; when absent, the items are scanned here.
  * @returns The parsed list node and the index of the first line after it.
  *
  * @example
@@ -2056,8 +2497,11 @@ export function collectList(
 	depth: number,
 	spans?: Map<MarkdownNode, MarkdownSpan>,
 	end?: number,
-	definitions?: ReadonlyMap<string, string>,
+	definitions?: Map<string, LinkResource>,
+	tasks?: Map<InlineNode[], MarkdownSource>,
 ): ListCollection {
+	const resources = definitions ?? new Map<string, LinkResource>()
+	const queue = tasks ?? new Map<InlineNode[], MarkdownSource>()
 	const firstText = lines[start]?.text ?? ''
 	const first = extractListItem(firstText)
 	const delimiter = extractListDelimiter(firstText)
@@ -2088,8 +2532,10 @@ export function collectList(
 			MARKDOWN_MAX_DEPTH - 1,
 			spans,
 			end,
-			definitions,
+			resources,
+			queue,
 		)
+		if (tasks === undefined) drainInlines(queue, resources, spans)
 		const node = chain.slice(0, remaining).reduceRight<ListNode>((child, parsed, level) => {
 			const parent: ListNode = {
 				element: 'list',
@@ -2187,7 +2633,7 @@ export function collectList(
 			) {
 				break
 			}
-			entries.push([innerCursor.cursor, trimSource(nextSource), 0])
+			entries.push([innerCursor.cursor, normalizeParagraphLine(nextSource, false), 0])
 			innerCursor.cursor += 1
 		}
 		const next = (entries.at(-1)?.[0] ?? itemStart) + 1
@@ -2207,7 +2653,7 @@ export function collectList(
 		const itemEnd = next === lines.length && end !== undefined ? end : segment?.end
 		const item: ListItemNode = {
 			element: 'entry',
-			children: parseBlocks(itemLines, depth + 1, spans, itemEnd, definitions),
+			children: parseBlocks(itemLines, depth + 1, spans, itemEnd, resources, queue),
 		}
 		if (spans !== undefined) {
 			const source = joinSources(lines.slice(itemStart, next), '\n')
@@ -2218,6 +2664,7 @@ export function collectList(
 		listCursor.index = next
 		listCursor.finish = next
 	}
+	if (tasks === undefined) drainInlines(queue, resources, spans)
 	const node: ListNode = { element: 'list', ordered, start: startOrdinal, items }
 	if (spans !== undefined) {
 		const source = joinSources(lines.slice(start, listCursor.finish), '\n')
@@ -2291,11 +2738,12 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 					for (const child of current.children) if (child !== undefined) children.push(child)
 					break
 				case 'entry': {
-					const only = current.children[0]
-					if (current.children.length === 1 && only !== undefined && only.element === 'paragraph') {
+					const visible = current.children.filter((child) => child?.element !== 'definition')
+					const only = visible[0]
+					if (visible.length === 1 && only !== undefined && only.element === 'paragraph') {
 						for (const child of only.children) if (child !== undefined) children.push(child)
 					} else {
-						for (const child of current.children) if (child !== undefined) children.push(child)
+						for (const child of visible) if (child !== undefined) children.push(child)
 					}
 					break
 				}
@@ -2504,7 +2952,10 @@ export function projectMarkdownNode(
 			return {
 				category: 'element',
 				name: 'a',
-				attributes: [{ name: 'href', value: current.href }],
+				attributes: [
+					{ name: 'href', value: current.href },
+					...(current.title === undefined ? [] : [{ name: 'title', value: current.title }]),
+				],
 				children: projected,
 			}
 		case 'image':
@@ -2514,6 +2965,7 @@ export function projectMarkdownNode(
 				attributes: [
 					{ name: 'src', value: current.src },
 					{ name: 'alt', value: flattenText(current) },
+					...(current.title === undefined ? [] : [{ name: 'title', value: current.title }]),
 				],
 				children: [],
 			}
@@ -2699,6 +3151,33 @@ export function renderMarkdown(node: MarkdownNode): string {
 }
 
 /**
+ * Renders a link address and its title so both parse back to the same text.
+ *
+ * @param resource - The address and the optional title
+ * @returns The address bare or in angle brackets, then the title in double quotes
+ *
+ * @example
+ * ```ts
+ * renderLinkResource({ href: 'a b', title: 'c' }) // '<a b> "c"'
+ * ```
+ */
+export function renderLinkResource(resource: LinkResource): string {
+	const { href, title } = resource
+	const wrapped =
+		href === '' ? title !== undefined : href.startsWith('<') || /[\0- \x7f]/.test(href)
+	const address = href.replace(
+		wrapped ? /[\\<>`\r\n]|&(?=#?[0-9A-Za-z]+;)/g : /[\\()`]|&(?=#?[0-9A-Za-z]+;)/g,
+		(character) => (character === '\n' ? '&#10;' : character === '\r' ? '&#13;' : `\\${character}`),
+	)
+	const destination = wrapped ? `<${address}>` : address
+	if (title === undefined) return destination
+	const text = title.replace(/[\\"`\r\n]|&(?=#?[0-9A-Za-z]+;)/g, (character) =>
+		character === '\n' ? '&#10;' : character === '\r' ? '&#13;' : `\\${character}`,
+	)
+	return `${destination} "${text}"`
+}
+
+/**
  * Renders one markdown node from its rendered children and escaped literal text.
  *
  * @example
@@ -2842,15 +3321,13 @@ export function renderMarkdownNode(
 		}
 		case 'link':
 		case 'image': {
-			const destination = current.element === 'link' ? current.href : current.src
-			// An unescaped `&` that opens a character reference parses back as the decoded character.
-			const escaped = destination.replace(
-				/[\\()]|&(?=#?[0-9A-Za-z]+;)/g,
-				(character) => `\\${character}`,
-			)
+			const href = current.element === 'link' ? current.href : current.src
+			const resource = renderLinkResource({ href, ...pickDefined({ title: current.title }) })
 			const prefix = current.element === 'image' ? '!' : ''
-			return `${prefix}[${children.join('')}](${escaped})`
+			return `${prefix}[${children.join('')}](${resource})`
 		}
+		case 'definition':
+			return `[${current.label}]: ${renderLinkResource(current) || '<>'}`
 		default:
 			return ''
 	}
@@ -3443,24 +3920,29 @@ export function projectHTMLNode(
 				text: merged.text,
 			})
 		}
-		case 'a':
+		case 'a': {
+			const title = findAttribute(node, 'title')
 			return createProjection({
 				inlines: [
 					{
 						element: 'link',
 						href: sanitizeURL(findAttribute(node, 'href') ?? '', SAFE_URL_SCHEMES),
+						...(isNonEmptyString(title) ? { title } : {}),
 						children: normalizeInlines(projectionToInlines(merged), true),
 					},
 				],
 				text: merged.text,
 			})
+		}
 		case 'img': {
+			const title = findAttribute(node, 'title')
 			const alt = collapseSpace(findAttribute(node, 'alt') ?? '')
 			return createProjection({
 				inlines: [
 					{
 						element: 'image',
 						src: sanitizeURL(findAttribute(node, 'src') ?? '', SAFE_URL_SCHEMES),
+						...(isNonEmptyString(title) ? { title } : {}),
 						children: isEmptyString(alt) ? [] : [{ element: 'text', value: alt }],
 					},
 				],
@@ -4063,6 +4545,8 @@ export function foldMarkdownNode<T>(
 	children: readonly T[],
 ): T {
 	switch (node.element) {
+		case 'definition':
+			return handlers.definition(node, children)
 		case 'document':
 			return handlers.document(node, children)
 		case 'heading':
@@ -4349,6 +4833,7 @@ export function acceptMarkdownNode(
 		case 'fence':
 		case 'blockquote':
 		case 'rule':
+		case 'definition':
 			return isBlockNode(result) ? result : rebuilt
 		case 'entry':
 			return result.element === 'entry' ? result : rebuilt
@@ -4480,6 +4965,9 @@ export function escapeMarkdownText(value: string, bang: boolean): string {
 		}
 		if (
 			'\\*_`[]'.includes(character) ||
+			(character === '<' && !isCommonMarkWhitespace(value[state.index + 1])) ||
+			(character === '&' &&
+				MARKDOWN_ENTITY_PATTERN.exec(value.slice(state.index, state.index + 36))?.index === 0) ||
 			(atLineStart && (character === '#' || character === '>')) ||
 			(atLineStart &&
 				(character === '-' || character === '~') &&
@@ -4531,53 +5019,6 @@ export function escapeFenceText(text: string): string {
 }
 
 /**
- * Locates a balanced closing delimiter while skipping backslash escapes and inline code spans
- * inside `[...]`.
- *
- * @example
- * ```ts
- * locateMarkdownDelimiter('[a]', 0, 3, '[', ']') // 2
- * ```
- */
-export function locateMarkdownDelimiter(
-	source: string,
-	start: number,
-	to: number,
-	open: string,
-	close: string,
-): number | undefined {
-	const limit = Math.min(source.length, Math.ceil(to))
-	const state = { depth: 0, index: start }
-	while (state.index < limit) {
-		const character = source[state.index]
-		if (character === '\\') {
-			state.index += 2
-			continue
-		}
-		if (open === '[' && character === '`' && state.depth > 0) {
-			const codeSpan = scanCode(source, state.index, limit)
-			if (codeSpan !== undefined) {
-				state.index = codeSpan.end
-				continue
-			}
-			state.index += countMarkdownRun(source, state.index, limit)
-			continue
-		}
-		if (character === open) {
-			state.depth += 1
-			state.index += 1
-			continue
-		}
-		if (character === close) {
-			if (state.depth === 1) return state.index
-			state.depth -= 1
-		}
-		state.index += 1
-	}
-	return undefined
-}
-
-/**
  * Appends a nonempty text node and optionally records its original source span.
  *
  * @example
@@ -4619,7 +5060,7 @@ export function scanMarkdownInline(
 	spans: Map<MarkdownNode, MarkdownSpan> | undefined,
 	depth: number,
 	emphasisBounds?: ReadonlyMap<number, EmphasisBounds>,
-	definitions?: ReadonlyMap<string, string>,
+	bounds?: InlineBounds,
 ): MarkdownInlineScan | undefined {
 	const character = source.text[index] ?? ''
 	if (character === ' ') {
@@ -4627,212 +5068,27 @@ export function scanMarkdownInline(
 		if (end - index >= 2 && source.text[end] === '\n')
 			return { node: { element: 'break' }, end: end + 1 }
 	}
-	if (character === '`') {
-		const span = scanCode(source.text, index, to)
-		if (span) return { node: { element: 'code', value: span.value }, end: span.end }
-	}
-	if (character === '<') {
-		const closeAt = source.text.indexOf('>', index + 1)
-		if (closeAt !== -1 && closeAt < to) {
-			const inner = source.text.slice(index + 1, closeAt)
-			const ctrl = { clean: !/[<\s]/.test(inner) }
-			if (ctrl.clean) {
-				for (let cIdx = 0; cIdx < inner.length; cIdx += 1) {
-					const code = inner.charCodeAt(cIdx)
-					if (code <= 31 || code === 127) {
-						ctrl.clean = false
-						break
-					}
-				}
-			}
-			if (ctrl.clean) {
-				const isUri = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*$/.test(inner)
-				const isEmail =
-					!isUri &&
-					/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(
-						inner,
-					)
-				if (isUri || isEmail) {
-					const textChild: InlineNode = { element: 'text', value: inner }
-					if (spans !== undefined) {
-						const childSpan = projectMarkdownSpan(source, index + 1, closeAt)
-						if (childSpan !== undefined) spans.set(textChild, childSpan)
-					}
-					return {
-						node: {
-							element: 'link',
-							href: isEmail ? `mailto:${inner}` : inner,
-							children: [textChild],
-						},
-						end: closeAt + 1,
-					}
-				}
-			}
+	const located = bounds ?? collectInlineBounds(source.text, index, to)
+	const code = located.codes.get(index)
+	if (code !== undefined) return { node: { element: 'code', value: code.value }, end: code.end }
+	const link = located.links.get(index)
+	if (link !== undefined) {
+		const { href, title, close, end } = link
+		if (character === '<') {
+			const child: InlineNode = { element: 'text', value: source.text.slice(index + 1, close) }
+			const span = spans === undefined ? undefined : projectMarkdownSpan(source, index + 1, close)
+			if (span !== undefined) spans?.set(child, span)
+			return { node: { element: 'link', href, children: [child] }, end }
 		}
-	}
-	if (character === '!' && source.text[index + 1] === '[') {
-		const link = locateLink(source.text, index + 1, to)
-		if (link !== undefined)
-			return {
-				node: {
-					element: 'image',
-					src: extractLinkDestination(source.text.slice(link.close + 2, link.end - 1)),
-					children: coalesceText(
-						scanInlineSource(
-							source,
-							index + 2,
-							link.close,
-							spans,
-							depth + 1,
-							undefined,
-							definitions,
-						),
-						spans,
-					),
-				},
-				end: link.end,
-			}
-		if (definitions !== undefined && definitions.size > 0) {
-			const close = locateMarkdownDelimiter(source.text, index + 1, to, '[', ']')
-			if (close !== undefined) {
-				const rawLabel = source.text.slice(index + 2, close)
-				const follow = source.text[close + 1]
-				if (follow === '[') {
-					const refClose = locateMarkdownDelimiter(source.text, close + 1, to, '[', ']')
-					if (refClose !== undefined && (refClose > close + 2 || close > index + 2)) {
-						const refRaw =
-							refClose === close + 2 ? rawLabel : source.text.slice(close + 2, refClose)
-						const src = definitions.get(refRaw.trim().replace(/\s+/g, ' ').toLowerCase())
-						if (src !== undefined) {
-							return {
-								node: {
-									element: 'image',
-									src,
-									children: coalesceText(
-										scanInlineSource(
-											source,
-											index + 2,
-											close,
-											spans,
-											depth + 1,
-											undefined,
-											definitions,
-										),
-										spans,
-									),
-								},
-								end: refClose + 1,
-							}
-						}
-					}
-				} else if (follow !== '(' && close > index + 2) {
-					const src = definitions.get(rawLabel.trim().replace(/\s+/g, ' ').toLowerCase())
-					if (src !== undefined) {
-						return {
-							node: {
-								element: 'image',
-								src,
-								children: coalesceText(
-									scanInlineSource(
-										source,
-										index + 2,
-										close,
-										spans,
-										depth + 1,
-										undefined,
-										definitions,
-									),
-									spans,
-								),
-							},
-							end: close + 1,
-						}
-					}
-				}
-			}
-		}
-	}
-	if (character === '[') {
-		const link = locateLink(source.text, index, to)
-		if (link !== undefined)
-			return {
-				node: {
-					element: 'link',
-					href: extractLinkDestination(source.text.slice(link.close + 2, link.end - 1)),
-					children: coalesceText(
-						scanInlineSource(
-							source,
-							index + 1,
-							link.close,
-							spans,
-							depth + 1,
-							undefined,
-							definitions,
-						),
-						spans,
-					),
-				},
-				end: link.end,
-			}
-		if (definitions !== undefined && definitions.size > 0) {
-			const close = locateMarkdownDelimiter(source.text, index, to, '[', ']')
-			if (close !== undefined) {
-				const rawLabel = source.text.slice(index + 1, close)
-				const follow = source.text[close + 1]
-				if (follow === '[') {
-					const refClose = locateMarkdownDelimiter(source.text, close + 1, to, '[', ']')
-					if (refClose !== undefined && (refClose > close + 2 || close > index + 1)) {
-						const refRaw =
-							refClose === close + 2 ? rawLabel : source.text.slice(close + 2, refClose)
-						const href = definitions.get(refRaw.trim().replace(/\s+/g, ' ').toLowerCase())
-						if (href !== undefined) {
-							return {
-								node: {
-									element: 'link',
-									href,
-									children: coalesceText(
-										scanInlineSource(
-											source,
-											index + 1,
-											close,
-											spans,
-											depth + 1,
-											undefined,
-											definitions,
-										),
-										spans,
-									),
-								},
-								end: refClose + 1,
-							}
-						}
-					}
-				} else if (follow !== '(' && close > index + 1) {
-					const href = definitions.get(rawLabel.trim().replace(/\s+/g, ' ').toLowerCase())
-					if (href !== undefined) {
-						return {
-							node: {
-								element: 'link',
-								href,
-								children: coalesceText(
-									scanInlineSource(
-										source,
-										index + 1,
-										close,
-										spans,
-										depth + 1,
-										undefined,
-										definitions,
-									),
-									spans,
-								),
-							},
-							end: close + 1,
-						}
-					}
-				}
-			}
-		}
+		const open = character === '!' ? index + 2 : index + 1
+		const children = coalesceText(
+			scanInlineSource(source, open, close, spans, depth + 1, undefined, undefined, located),
+			spans,
+		)
+		const rest = { ...pickDefined({ title }), children }
+		return character === '!'
+			? { node: { element: 'image', src: href, ...rest }, end }
+			: { node: { element: 'link', href, ...rest }, end }
 	}
 	if (character === '*' || character === '_') {
 		const emphasis =
@@ -4852,7 +5108,8 @@ export function scanMarkdownInline(
 							spans,
 							depth + 1,
 							emphasisBounds,
-							definitions,
+							undefined,
+							located,
 						),
 						spans,
 					),

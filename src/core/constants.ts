@@ -53,6 +53,37 @@ export const MARKDOWN_ESCAPE_PATTERN: RegExp = new RegExp(
 )
 
 /**
+ * Caps how deep unescaped parentheses nest in a bare link address.
+ *
+ * @example
+ * ```ts
+ * LINK_PARENTHESES_LIMIT // 32
+ * ```
+ */
+export const LINK_PARENTHESES_LIMIT = 32
+
+/**
+ * Caps the characters between the brackets of a link label.
+ *
+ * @example
+ * ```ts
+ * LINK_LABEL_LIMIT // 999
+ * ```
+ */
+export const LINK_LABEL_LIMIT = 999
+
+/**
+ * Matches a link reference definition that stands on one layout line and captures its label and address.
+ *
+ * @example
+ * ```ts
+ * LAYOUT_DEFINITION_PATTERN.exec('[g]: https://x.dev')?.[1] // 'g'
+ * ```
+ */
+export const LAYOUT_DEFINITION_PATTERN: RegExp =
+	/^[ \t]{0,3}\[([^\]\n]+)\]:[ \t]*(?:<([^\n<>\\]*(?:\\.[^\n<>\\]*)*)>|([^\s]+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\)))?[ \t]*$/u
+
+/**
  * Defines the default column tab-stop width used when expanding leading indentation.
  *
  * @example

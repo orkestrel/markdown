@@ -4,6 +4,7 @@ import type {
 	BlockquoteNode,
 	CodeBlockNode,
 	CodeSpanNode,
+	DefinitionNode,
 	EmphasisNode,
 	HeadingNode,
 	ImageNode,
@@ -162,6 +163,21 @@ export function isThematicBreakNode(node: MarkdownNode): node is ThematicBreakNo
 	return node.element === 'rule'
 }
 
+/**
+ * Determines whether a node is a link reference definition.
+ *
+ * @param node - The AST node to test
+ * @returns True if the node is a {@link DefinitionNode}; false otherwise
+ *
+ * @example
+ * ```ts
+ * isDefinitionNode({ element: 'definition', label: 'a', href: '/b' }) // true
+ * ```
+ */
+export function isDefinitionNode(node: MarkdownNode): node is DefinitionNode {
+	return node.element === 'definition'
+}
+
 // === Inline guards
 
 /**
@@ -303,22 +319,30 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
 	}),
 	recordOf({ element: literalOf('code'), value: isString }),
 	recordOf({ element: literalOf('break') }),
-	recordOf({
-		element: literalOf('link'),
-		href: isString,
-		children: arrayOf(lazyOf(() => isInlineNode)),
-	}),
-	recordOf({
-		element: literalOf('image'),
-		src: isString,
-		children: arrayOf(lazyOf(() => isInlineNode)),
-	}),
+	recordOf(
+		{
+			element: literalOf('link'),
+			href: isString,
+			title: isString,
+			children: arrayOf(lazyOf(() => isInlineNode)),
+		},
+		['title'],
+	),
+	recordOf(
+		{
+			element: literalOf('image'),
+			src: isString,
+			title: isString,
+			children: arrayOf(lazyOf(() => isInlineNode)),
+		},
+		['title'],
+	),
 )
 
 /**
  * Determines whether an arbitrary value is a valid {@link BlockNode} — a
- * heading, paragraph, list, table, code block, blockquote, or thematic break,
- * recursively validated.
+ * heading, paragraph, list, table, code block, blockquote, thematic break, or
+ * link reference definition, recursively validated.
  *
  * @remarks
  * Total: never throws, even on cyclic or pathologically deep input — every
@@ -361,6 +385,9 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 	]),
 	recordOf({ element: literalOf('blockquote'), children: arrayOf(lazyOf(() => isBlockNode)) }),
 	recordOf({ element: literalOf('rule') }),
+	recordOf({ element: literalOf('definition'), label: isString, href: isString, title: isString }, [
+		'title',
+	]),
 )
 
 /**

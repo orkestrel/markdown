@@ -20,10 +20,14 @@ import {
 	firstBlock,
 	inlineText,
 	listUnmappedElements,
+	LINK_CASES,
+	PLAIN_CASES,
 	TAB_BLOCKS,
 } from '../../setup.js'
 import {
 	flattenLayoutText,
+	flattenText,
+	isLinkNode,
 	parseBlocks,
 	parseCSVLayout,
 	parseFence,
@@ -205,6 +209,191 @@ describe('parseInline — links', () => {
 	})
 })
 
+describe('parseMarkdown — links as CommonMark reads them', () => {
+	it.each(LINK_CASES)('reads the address and the title of $input', ({ input, href, title }) => {
+		const [document, spans] = parseMarkdownProvenance(input)
+		const links = [...walkMarkdownNodes(document)].filter(isLinkNode)
+		expect(links.map((link) => [link.href, link.title])).toEqual([[href, title]])
+		const span = links[0] === undefined ? undefined : spans.get(links[0])
+		expect(span === undefined ? '' : input.slice(span.start, span.end)).toMatch(
+			/^(?:\[[\s\S]*[)\]]|<[^<>]*>)$/,
+		)
+	})
+
+	it.each(PLAIN_CASES)('leaves $input as text', ({ input, text }) => {
+		const document = parseMarkdown(input)
+		expect([...walkMarkdownNodes(document)].filter(isLinkNode)).toEqual([])
+		expect(flattenText(document)).toBe(text)
+	})
+
+	it('reads the brackets around an autolink as text', () => {
+		const url = 'https://a.example/b'
+		for (const [input, before, after] of [
+			[`[m](<${url}\\>)`, '[m](', ')'],
+			[`[m](<${url}\\> "T")`, '[m](', ' "T")'],
+			[`[a <${url}\\> c](/c)`, '[a ', ' c](/c)'],
+		] as const)
+			expect(parseInline(input)).toEqual([
+				{ element: 'text', value: before },
+				{
+					element: 'link',
+					href: `${url}\\`,
+					children: [{ element: 'text', value: `${url}\\` }],
+				},
+				{ element: 'text', value: after },
+			])
+	})
+
+	it('keeps the whole construct in the span of a link and an image', () => {
+		const input = 'a [b](/c "d)") ![e](/f "g") h'
+		const [document, spans] = parseMarkdownProvenance(input)
+		const nodes = [...walkMarkdownNodes(document)].filter(
+			(node) => node.element === 'link' || node.element === 'image',
+		)
+		expect(
+			nodes.map((node) => input.slice(spans.get(node)?.start ?? 0, spans.get(node)?.end ?? 0)),
+		).toEqual(['[b](/c "d)")', '![e](/f "g")'])
+	})
+
+	it('reads an image title and the escapes and character references in its address', () => {
+		expect(parseInline('![a](/b&amp;c\\&amp; "d &quot;e&quot;")')).toEqual([
+			{
+				element: 'image',
+				src: '/b&c&amp;',
+				title: 'd "e"',
+				children: [{ element: 'text', value: 'a' }],
+			},
+		])
+	})
+
+	it('reads no delimiter from a character reference', () => {
+		expect(parseInline('[a](url &quot;tit&quot;)')).toEqual([
+			{ element: 'text', value: '[a](url "tit")' },
+		])
+	})
+
+	it('reads a backtick run with no closer of its length as text', () => {
+		expect(parseInline('```foo``')).toEqual([{ element: 'text', value: '```foo``' }])
+	})
+})
+
+describe('parseMarkdown — link reference definitions', () => {
+	it('emits one node per definition with its label as written and its own span', () => {
+		const input = '[ A  b ]: <c d> "T"\n[x]:\n/y\n[x]: /z\ntext [x] [a B]'
+		const [document, spans] = parseMarkdownProvenance(input)
+		expect(document.children).toEqual([
+			{ element: 'definition', label: ' A  b ', href: 'c d', title: 'T' },
+			{ element: 'definition', label: 'x', href: '/y' },
+			{ element: 'definition', label: 'x', href: '/z' },
+			{
+				element: 'paragraph',
+				children: [
+					{ element: 'text', value: 'text ' },
+					{ element: 'link', href: '/y', children: [{ element: 'text', value: 'x' }] },
+					{ element: 'text', value: ' ' },
+					{
+						element: 'link',
+						href: 'c d',
+						title: 'T',
+						children: [{ element: 'text', value: 'a B' }],
+					},
+				],
+			},
+		])
+		expect(
+			document.children.map((node) =>
+				input.slice(spans.get(node)?.start ?? 0, spans.get(node)?.end ?? 0),
+			),
+		).toEqual(['[ A  b ]: <c d> "T"', '[x]:\n/y', '[x]: /z', 'text [x] [a B]'])
+	})
+
+	it('uses the first definition of a label in the document', () => {
+		const document = parseMarkdown('> [x]: /one\n\n[x]\n\n[x]: /two')
+		expect([...walkMarkdownNodes(document)].filter(isLinkNode).map((link) => link.href)).toEqual([
+			'/one',
+		])
+	})
+
+	it('resolves a label that a quote defines later', () => {
+		expect(parseMarkdown('# [x]\n\n> [x]: /b').children[0]).toEqual({
+			element: 'heading',
+			level: 1,
+			children: [{ element: 'link', href: '/b', children: [{ element: 'text', value: 'x' }] }],
+		})
+	})
+
+	it('reads a line of equals signs after a definition as text', () => {
+		expect(parseMarkdown('[x]: /b\n===\n[x]').children.map((node) => node.element)).toEqual([
+			'definition',
+			'paragraph',
+		])
+		expect(flattenText(parseMarkdown('[x]: /b\n===\n[x]'))).toBe('===\nx')
+	})
+
+	it('ends a heading after a definition at its underline', () => {
+		expect(parseMarkdown('[x]: /b\nTitle\n===').children.map((node) => node.element)).toEqual([
+			'definition',
+			'heading',
+		])
+	})
+
+	it('reads the text that follows a definition title as a paragraph', () => {
+		const document = parseMarkdown('[x]: /b\n"T" ok')
+		expect(document.children[0]).toEqual({ element: 'definition', label: 'x', href: '/b' })
+		expect(flattenText(document)).toBe('"T" ok')
+	})
+
+	it('reads no definition from a line indented by four columns or a tab', () => {
+		for (const indent of ['    ', '\t', '  \t'])
+			expect(parseMarkdown(`${indent}[x]: /b`).children.map((node) => node.element)).toEqual([
+				'paragraph',
+			])
+	})
+
+	it('reads a definition in a list item and in a nested quote', () => {
+		expect(parseMarkdown('- [x]: /b').children[0]).toEqual({
+			element: 'list',
+			ordered: false,
+			start: 1,
+			items: [{ element: 'entry', children: [{ element: 'definition', label: 'x', href: '/b' }] }],
+		})
+	})
+
+	it('spans a definition that ends a document with a final line ending', () => {
+		const input = 'a\n\n[x]: /b\n'
+		const [document, spans] = parseMarkdownProvenance(input)
+		const node = document.children[1]
+		expect(node?.element).toBe('definition')
+		expect(node === undefined ? undefined : spans.get(node)).toEqual({ start: 3, end: 10 })
+		expect(listUnmappedElements(document, spans)).toEqual([])
+	})
+})
+
+describe('parseMarkdown — white space at line ends', () => {
+	it('keeps a no-break space before a line break', () => {
+		expect(flattenText(parseMarkdown('a\u00a0\nb'))).toBe('a\u00a0\nb')
+		expect(flattenText(parseMarkdown('- a\nb\u00a0\nc'))).toBe('a\nb\u00a0\nc')
+	})
+
+	it('strips no Unicode white space after a quote marker', () => {
+		expect(flattenText(parseMarkdown('>\u00a0a'))).toBe('\u00a0a')
+		expect(flattenText(parseMarkdown('>\ta'))).toBe('a')
+	})
+})
+
+describe('parseLayout — definition lines', () => {
+	it('reads one definition per line and keeps another line as text', () => {
+		const structures = ['[Amount]: <42>', '[ref]: https://a.example/x_(y', '[a\\]b]: /u'].map(
+			(input) => parseLayout(input).children.map((node) => node.structure),
+		)
+		expect(structures).toEqual([[], [], ['paragraph']])
+	})
+
+	it('strips one white space character of any kind after a quote marker', () => {
+		expect(parseLayout('>\u00a0a').children).toEqual(parseLayout('> a').children)
+	})
+})
+
 describe('parseInline — images', () => {
 	it('parses ![alt](src) to an image node', () => {
 		const image = parseInline('![alt](x.png)')[0]
@@ -358,6 +547,14 @@ describe('parseMarkdown — lists', () => {
 		expect(inlineText(assertParagraphNode(list.items[0]?.children[0]).children)).toBe(
 			'one\ncontinued',
 		)
+	})
+})
+
+describe('parseMarkdown — a line of Unicode white space', () => {
+	it('counts as blank, so an item that holds only a line separator is empty', () => {
+		expect(assertListNode(firstBlock('- \u2028')).items).toEqual([
+			{ element: 'entry', children: [] },
+		])
 	})
 })
 
@@ -668,7 +865,7 @@ describe('parseInline — coalescing and mixed runs', () => {
 })
 
 describe('parseInline — MAX_DEPTH recursion cap', () => {
-	it('collapses a pathologically nested emphasis and link chain below its raw depth without throwing', () => {
+	it('collapses a pathologically nested emphasis and image chain below its raw depth without throwing', () => {
 		const nodes = parseInline(buildDeepEmphasisInput(200, 'leaf'))
 		expect(nodes).toHaveLength(1)
 	})
@@ -1010,7 +1207,7 @@ describe('parseMarkdownProvenance — a span for every block', () => {
 				const child = assertListNode(document.children[0]).items[0]?.children[1]
 				const span = child === undefined ? undefined : spans.get(child)
 				expect(span).toEqual({ start: opener.length + 2, end: markdown.length })
-				expect(listUnmappedElements(markdown)).toEqual([])
+				expect(listUnmappedElements(document, spans)).toEqual([])
 			}
 		},
 	)
@@ -1092,12 +1289,16 @@ describe('parseMarkdownProvenance — a span for every block', () => {
 	})
 
 	it('records a span for every node of a list chain past the cap', () => {
-		expect(listUnmappedElements(buildDeepListInput(MAX_DEPTH + 6, 'leaf'))).toEqual([])
+		expect(
+			listUnmappedElements(...parseMarkdownProvenance(buildDeepListInput(MAX_DEPTH + 6, 'leaf'))),
+		).toEqual([])
 	})
 
 	it('records a span for an item at the cap whose first line is empty', () => {
 		const quote = '> '.repeat(MAX_DEPTH - 1)
-		expect(listUnmappedElements(`${quote}-\n${quote}  text`)).toEqual([])
+		expect(listUnmappedElements(...parseMarkdownProvenance(`${quote}-\n${quote}  text`))).toEqual(
+			[],
+		)
 	})
 })
 
@@ -1298,6 +1499,32 @@ describe('CommonMark block and span fixes', () => {
 				expect(span.start).toBeLessThanOrEqual(span.end)
 			}
 		}
+	})
+})
+
+describe('parseLayout — segments of trimmed and empty text', () => {
+	it('gives no cell a segment past its text or of negative length', () => {
+		const table = parseLayout('name,note\n"alpha\n",1\nbeta,2\ngamma,3').children[0]
+		if (table?.structure !== 'table') throw new Error('expected a table')
+		expect(table.rows[0]?.[0]?.text).toBe('alpha')
+		for (const cell of [...table.header, ...table.rows.flat()])
+			for (const segment of cell.segments) {
+				expect(segment.end).toBeGreaterThanOrEqual(segment.start)
+				expect(segment.offset).toBeLessThanOrEqual(cell.text.length)
+			}
+	})
+
+	it('maps an empty title and a blank cell to their original position', () => {
+		const section = parseLayout('Part I  ').children[0]
+		if (section?.structure !== 'section') throw new Error('expected a section')
+		expect(section.title).toEqual({ text: '', segments: [{ offset: 0, start: 8, end: 8 }] })
+
+		const table = parseLayout('| a | b |\n| - | - |\n| | x |').children[0]
+		if (table?.structure !== 'table') throw new Error('expected a table')
+		expect(table.rows[0]?.[0]).toEqual({
+			text: '',
+			segments: [{ offset: 0, start: 22, end: 22 }],
+		})
 	})
 })
 

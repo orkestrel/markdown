@@ -6,6 +6,7 @@ import {
 	htmlToMarkdown,
 	isHeadingNode,
 	isMarkdownDocument,
+	parseMarkdownProvenance,
 	renderMarkdown,
 } from '@src/core'
 import { parseDocument as parseHTML } from '@orkestrel/html'
@@ -384,7 +385,14 @@ describe('collectNodes', () => {
 
 describe('listUnmappedElements', () => {
 	it('returns nothing for a document whose every node has a span', () => {
-		expect(listUnmappedElements('# Harbor\n\n- light')).toEqual([])
+		expect(listUnmappedElements(...parseMarkdownProvenance('# Harbor\n\n- light'))).toEqual([])
+	})
+
+	it('names the element of a node that carries no span', () => {
+		const [document, spans] = parseMarkdownProvenance('# Harbor\n\n- light')
+		const heading = document.children[0]
+		const partial = new Map([...spans].filter(([node]) => node !== heading))
+		expect(listUnmappedElements(document, partial)).toEqual(['heading'])
 	})
 })
 

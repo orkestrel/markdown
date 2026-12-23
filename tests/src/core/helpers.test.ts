@@ -25,7 +25,9 @@ import {
 	measureCostRatio,
 	readListChain,
 	COST_RATIO_LIMIT,
+	LINK_CASES,
 	MARKER_LOADS,
+	PLAIN_CASES,
 	SPACE_LOADS,
 } from '../../setup.js'
 import {
@@ -40,7 +42,18 @@ import {
 	findFollowingNode,
 	escapeFenceText,
 	escapeMarkdownText,
-	locateMarkdownDelimiter,
+	collectBacktickRuns,
+	collectEmphasisBounds,
+	collectInlineBounds,
+	LINK_LABEL_LIMIT,
+	LINK_PARENTHESES_LIMIT,
+	locateAutolink,
+	locateHTMLTag,
+	normalizeLinkLabel,
+	scanLinkDestination,
+	scanLinkLabel,
+	scanLinkResource,
+	scanLinkTitle,
 	recordMarkdownText,
 	scanMarkdownInline,
 	walkMarkdownLines,
@@ -52,7 +65,11 @@ import {
 	trimLeading,
 	trimTrailing,
 	collectList,
-	collectLinkDefinitions,
+	collectLayoutDefinitions,
+	deferInline,
+	drainInlines,
+	renderLinkResource,
+	scanLinkDefinition,
 	collectLayoutCard,
 	collectLayoutCommaTable,
 	collectLayoutOutline,
@@ -326,6 +343,20 @@ describe('sliceSource', () => {
 		for (const [source, segments] of cases) {
 			expect(sliceSource(source, 0, source.text.length)).toEqual({ text: source.text, segments })
 		}
+	})
+
+	it('drops a zero-width segment that lies past the requested range', () => {
+		const single: MarkdownSource = { text: 'ab', segments: [{ offset: 2, start: 7, end: 7 }] }
+		const joined = joinSources(splitLines('a\n\nb'), '\n')
+		for (const slice of [sliceSource(single, 0, 1), sliceSource(joined, 0, 1)])
+			for (const segment of slice.segments) {
+				expect(segment.end).toBeGreaterThanOrEqual(segment.start)
+				expect(segment.offset).toBeLessThanOrEqual(slice.text.length)
+			}
+		expect(sliceSource(joined, 0, 1)).toEqual({
+			text: 'a',
+			segments: [{ offset: 0, start: 0, end: 1 }],
+		})
 	})
 })
 
@@ -642,8 +673,20 @@ describe('extractHeading', () => {
 	it('drops only the last closing run and keeps a run that no white space precedes', () => {
 		expect(extractHeading('# a # #')).toEqual({ level: 1, text: 'a #', offset: 2 })
 		expect(extractHeading('# a#')).toEqual({ level: 1, text: 'a#', offset: 2 })
-		expect(extractHeading('# #')).toEqual({ level: 1, text: '#', offset: 2 })
-		expect(extractHeading('# a\u00a0#')).toEqual({ level: 1, text: 'a', offset: 2 })
+		expect(extractHeading('# a\t#')).toEqual({ level: 1, text: 'a', offset: 2 })
+		expect(extractHeading('# a \\#')).toEqual({ level: 1, text: 'a \\#', offset: 2 })
+	})
+
+	it('reads a closing run after only a space or a tab, and a heading that holds nothing else', () => {
+		expect(extractHeading('# #')).toEqual({ level: 1, text: '', offset: 2 })
+		expect(extractHeading('### ###')).toEqual({ level: 3, text: '', offset: 4 })
+		expect(extractHeading('# a\u00a0#')).toEqual({ level: 1, text: 'a\u00a0#', offset: 2 })
+	})
+
+	it('strips only spaces and tabs from the ends of the text', () => {
+		expect(extractHeading('# a\u2028#')).toEqual({ level: 1, text: 'a\u2028#', offset: 2 })
+		expect(extractHeading('# a\u2028')).toEqual({ level: 1, text: 'a\u2028', offset: 2 })
+		expect(extractHeading('# \u00a0a \t')).toEqual({ level: 1, text: '\u00a0a', offset: 2 })
 	})
 
 	it('keeps a line separator and a paragraph separator as heading text', () => {
@@ -1150,7 +1193,361 @@ describe('scanLink', () => {
 
 describe('locateLink', () => {
 	it('locates the label close and the consumed syntax end', () => {
-		expect(locateLink('[a [b]](c)', 0, 10)).toEqual({ close: 6, end: 10 })
+		expect(locateLink('[a [b]](c)', 0, 10)).toEqual({ href: 'c', close: 6, end: 10 })
+		expect(locateLink('[a](c "t")', 0, 10)).toEqual({ href: 'c', title: 't', close: 2, end: 10 })
+	})
+
+	it('locates nothing at an autolink or an image', () => {
+		expect(locateLink('<https://a.example>', 0, 19)).toBeUndefined()
+		expect(scanLink('<https://a.example>', 0, 19)).toBeUndefined()
+		expect(locateLink('![a](c)', 0, 7)).toBeUndefined()
+	})
+})
+
+describe('scanLinkDestination', () => {
+	it('reads both forms and resolves their escapes and character references', () => {
+		expect(scanLinkDestination('<a (b) c>x', 0, 10)).toEqual({ value: 'a (b) c', end: 9 })
+		expect(scanLinkDestination('<>', 0, 2)).toEqual({ value: '', end: 2 })
+		expect(scanLinkDestination('<a\\>&amp;\\q>', 0, 12)).toEqual({ value: 'a>&\\q', end: 12 })
+		expect(scanLinkDestination('a_(b)\\)&amp;\\&amp; x', 0, 20)).toEqual({
+			value: 'a_(b))&&amp;',
+			end: 18,
+		})
+		expect(scanLinkDestination('a\\bc', 0, 4)).toEqual({ value: 'a\\bc', end: 4 })
+	})
+
+	it('ends a bare address at a space, a control character, or an unbalanced parenthesis', () => {
+		for (const end of [' ', '\t', '\n', '\r', '\u0001', '\u000b', '\u007f', ')'])
+			expect(scanLinkDestination(`ab${end}c`, 0, 4)).toEqual({ value: 'ab', end: 2 })
+		expect(scanLinkDestination('abc', 0, 2)).toEqual({ value: 'ab', end: 2 })
+		expect(scanLinkDestination(')', 0, 1)).toBeUndefined()
+		expect(scanLinkDestination('a(b', 0, 3)).toBeUndefined()
+	})
+
+	it('refuses parentheses that nest past the limit', () => {
+		const inner = LINK_PARENTHESES_LIMIT
+		const admitted = `${'('.repeat(inner)}a${')'.repeat(inner)}`
+		expect(scanLinkDestination(admitted, 0, admitted.length)?.end).toBe(admitted.length)
+		const refused = `(${admitted})`
+		expect(scanLinkDestination(refused, 0, refused.length)).toBeUndefined()
+	})
+
+	it('refuses an angle address that holds a line break or an unescaped angle bracket', () => {
+		for (const text of ['<a\nb>', '<a\rb>', '<a\\\nb>', '<a<b>', '<a\\>', '<a'])
+			expect(scanLinkDestination(text, 0, text.length)).toBeUndefined()
+	})
+
+	it('keeps white space other than the ASCII space', () => {
+		expect(scanLinkDestination('a\u00a0b\u3000 c', 0, 6)).toEqual({
+			value: 'a\u00a0b\u3000',
+			end: 4,
+		})
+	})
+})
+
+describe('scanLinkTitle', () => {
+	it('reads the three forms with their escapes', () => {
+		expect(scanLinkTitle(`"a 'b' (c) \\" &quot;"x`, 0, 22)).toEqual({
+			value: `a 'b' (c) " "`,
+			end: 21,
+		})
+		expect(scanLinkTitle(`'a "b" \\''`, 0, 10)).toEqual({ value: `a "b" '`, end: 10 })
+		expect(scanLinkTitle('(a \\(b\\) "c")', 0, 13)).toEqual({ value: 'a (b) "c"', end: 13 })
+		expect(scanLinkTitle('""', 0, 2)).toEqual({ value: '', end: 2 })
+	})
+
+	it('refuses an open title, a bare parenthesis, and another opener', () => {
+		for (const text of ['"a', '\'a"', '(a (b)', '(a', '"a\\"', 'a"'])
+			expect(scanLinkTitle(text, 0, text.length)).toBeUndefined()
+		expect(scanLinkTitle('"ab"', 0, 3)).toBeUndefined()
+	})
+
+	it('spans lines and refuses a blank line', () => {
+		expect(scanLinkTitle('"a\nb"', 0, 5)).toEqual({ value: 'a\nb', end: 5 })
+		expect(scanLinkTitle('"a\r\nb"', 0, 6)).toEqual({ value: 'a\r\nb', end: 6 })
+		for (const text of ['"a\n\nb"', '"a\n \t\nb"', '"a\r\n\r\nb"', '"\\\n\n"'])
+			expect(scanLinkTitle(text, 0, text.length)).toBeUndefined()
+	})
+})
+
+describe('scanLinkResource', () => {
+	it('reads an address and a title inside the parentheses', () => {
+		expect(scanLinkResource('()', 0, 2)).toEqual({ href: '', end: 2 })
+		expect(scanLinkResource('(<>)', 0, 4)).toEqual({ href: '', end: 4 })
+		expect(scanLinkResource('( a "t" )x', 0, 10)).toEqual({ href: 'a', title: 't', end: 9 })
+		expect(scanLinkResource('(a "")', 0, 6)).toEqual({ href: 'a', end: 6 })
+		expect(scanLinkResource('("t")', 0, 5)).toEqual({ href: '"t"', end: 5 })
+	})
+
+	it('refuses a title with no white space before it', () => {
+		expect(scanLinkResource('(<a>"t")', 0, 8)).toBeUndefined()
+		expect(scanLinkResource('(<a>\u00a0"t")', 0, 9)).toBeUndefined()
+	})
+
+	it('accepts one line break at each separator and refuses a second', () => {
+		expect(scanLinkResource('( \n a\n"t" \n)', 0, 12)).toEqual({ href: 'a', title: 't', end: 12 })
+		for (const text of ['(\n\na)', '(a\n\n)', '(a "t"\n\n)'])
+			expect(scanLinkResource(text, 0, text.length)).toBeUndefined()
+	})
+
+	it('refuses an open or other start and text after the title', () => {
+		for (const text of ['(a', '(a "t"', '(a "t" b)', '(a b)', '[a)', '( '])
+			expect(scanLinkResource(text, 0, text.length)).toBeUndefined()
+	})
+})
+
+describe('scanLinkLabel', () => {
+	it('reads the text between the brackets as written', () => {
+		expect(scanLinkLabel('[a \\] &amp;\nb]c', 0, 15)).toEqual({ value: 'a \\] &amp;\nb', end: 14 })
+	})
+
+	it('refuses a bracket, a label of white space only, and an open label', () => {
+		for (const text of ['[a[b]', '[a [b] c]', '[]', '[ \t\n]', '[a', '[a\\]', 'a]'])
+			expect(scanLinkLabel(text, 0, text.length)).toBeUndefined()
+		expect(scanLinkLabel('[\u00a0]', 0, 3)).toEqual({ value: '\u00a0', end: 3 })
+	})
+
+	it('refuses a label longer than the limit in characters', () => {
+		for (const unit of ['a', '\u{1f6a2}']) {
+			const admitted = `[${unit.repeat(LINK_LABEL_LIMIT)}]`
+			expect(scanLinkLabel(admitted, 0, admitted.length)?.end).toBe(admitted.length)
+			const refused = `[${unit.repeat(LINK_LABEL_LIMIT + 1)}]`
+			expect(scanLinkLabel(refused, 0, refused.length)).toBeUndefined()
+		}
+	})
+})
+
+describe('normalizeLinkLabel', () => {
+	it('folds case and collapses only spaces, tabs, and line breaks', () => {
+		expect(normalizeLinkLabel(' Harbor \t\n Light ')).toBe('harbor light')
+		expect(normalizeLinkLabel('ẞ')).toBe(normalizeLinkLabel('SS'))
+		expect(normalizeLinkLabel('a\u00a0 b')).toBe('a\u00a0 b')
+	})
+})
+
+describe('scanLinkDefinition', () => {
+	it('reads an address and a title on later lines', () => {
+		expect(scanLinkDefinition('[A b]:\n <c d>\n  "T\n1" \nx', 0)).toEqual({
+			label: 'A b',
+			href: 'c d',
+			title: 'T\n1',
+			end: 23,
+		})
+		expect(scanLinkDefinition('x[a]: b&amp;c', 1)).toEqual({ label: 'a', href: 'b&c', end: 13 })
+		expect(scanLinkDefinition('[a]: b\r\nx', 0)).toEqual({ label: 'a', href: 'b', end: 8 })
+	})
+
+	it('drops a title that text follows on its own line', () => {
+		expect(scanLinkDefinition('[a]: b\n"T" ok', 0)).toEqual({ label: 'a', href: 'b', end: 7 })
+		expect(scanLinkDefinition('[a]: b\n"T', 0)).toEqual({ label: 'a', href: 'b', end: 7 })
+	})
+
+	it('refuses text after a title on the line of the address', () => {
+		for (const text of [
+			'[a]: b "T" ok',
+			'[a]: b c',
+			'[a]: <b>"T"',
+			'[a]:',
+			'[a]:\n\nb',
+			'[a] : b',
+			'[]: b',
+			' [a]: b',
+			'a',
+		])
+			expect(scanLinkDefinition(text, 0)).toBeUndefined()
+	})
+
+	it('reads an empty address and drops an empty title', () => {
+		expect(scanLinkDefinition('[a]: <>', 0)).toEqual({ label: 'a', href: '', end: 7 })
+		expect(scanLinkDefinition('[a]: b ""', 0)).toEqual({ label: 'a', href: 'b', end: 9 })
+	})
+})
+
+describe('deferInline and drainInlines', () => {
+	it('fills the deferred content after every definition is known', () => {
+		const tasks = new Map<InlineNode[], MarkdownSource>()
+		const children = deferInline({ text: 'a [x]', segments: [] }, tasks)
+		expect(children).toEqual([])
+		drainInlines(tasks, new Map([['x', { href: '/x' }]]))
+		expect(children).toEqual([
+			{ element: 'text', value: 'a ' },
+			{ element: 'link', href: '/x', children: [{ element: 'text', value: 'x' }] },
+		])
+	})
+})
+
+describe('locateAutolink', () => {
+	it('locates an absolute URI and keeps its text verbatim', () => {
+		expect(locateAutolink('<https://a.example/\\[&amp;>x', 0, 28)).toEqual({
+			href: 'https://a.example/\\[&amp;',
+			close: 26,
+			end: 27,
+		})
+		expect(locateAutolink('<ab:>', 0, 5)).toEqual({ href: 'ab:', close: 4, end: 5 })
+	})
+
+	it('locates an email address', () => {
+		expect(locateAutolink('<a.b@c-d.example>', 0, 17)).toEqual({
+			href: 'mailto:a.b@c-d.example',
+			close: 16,
+			end: 17,
+		})
+	})
+
+	it('refuses white space, a control character, an angle bracket, and a scheme of a wrong length', () => {
+		const long = 'a'.repeat(33)
+		for (const text of [
+			'<https://a b>',
+			'<https://a\tb>',
+			'<https://a\u007fb>',
+			'<https://a<b>',
+			'<https://a',
+			'<a:b>',
+			`<${long}:b>`,
+			'<a@-b.example>',
+			'<a\\+@b.example>',
+			'<>',
+			'https://a>',
+		])
+			expect(locateAutolink(text, 0, text.length)).toBeUndefined()
+		expect(locateAutolink('<https://a>', 0, 10)).toBeUndefined()
+	})
+})
+
+describe('locateHTMLTag', () => {
+	it.each([
+		'<a>',
+		'<b2/>',
+		'<a-b />',
+		'<a b=c _d:.-="x>" e=\'"\' f>',
+		'<a\nb = \n"c"\n/>',
+		'</a>',
+		'</a \n>',
+		'<!-->',
+		'<!--->',
+		'<!-- a -- > -->',
+		'<?a >?>',
+		'<!DOCTYPE html>',
+		'<![CDATA[a]]b>]]>',
+	])('locates the end of %j', (tag) => {
+		expect(locateHTMLTag(`x${tag}y>`, 1, tag.length + 3)).toBe(tag.length + 1)
+		expect(locateHTMLTag(tag, 0, tag.length - 1)).toBeUndefined()
+	})
+
+	it.each([
+		'<1a>',
+		'< a>',
+		'<a b="c"d>',
+		'<a b=>',
+		'<a b=c"d>',
+		'<a "b">',
+		'<a\n\nb>',
+		'<a / >',
+		'<a\u00a0b>',
+		'</a b>',
+		'<!-- a',
+		'<?a>',
+		'<!1>',
+		'<![CDATA[a]>',
+		'<',
+	])('locates nothing at %j', (text) => {
+		expect(locateHTMLTag(text, 0, text.length)).toBeUndefined()
+	})
+
+	it('records a missing terminator and reads no text for one that is recorded', () => {
+		const missing = new Set<string>()
+		expect(locateHTMLTag('<!-- a', 0, 6, missing)).toBeUndefined()
+		expect([...missing]).toEqual(['-->'])
+		expect(locateHTMLTag('<!-- a -->', 0, 10, missing)).toBeUndefined()
+	})
+})
+
+describe('collectBacktickRuns', () => {
+	it('maps each run length to the start of its last whole run in the window', () => {
+		expect([...collectBacktickRuns('`a``b`c```', 0, 10)]).toEqual([
+			[1, 5],
+			[2, 2],
+			[3, 7],
+		])
+		expect([...collectBacktickRuns('```a``', 1, 5)]).toEqual([])
+	})
+})
+
+describe('collectInlineBounds', () => {
+	it('ends no label inside an image title, an autolink, a code span, or a raw tag', () => {
+		for (const [text, starts] of [
+			['[![a](i "]")](u)', [1, 0]],
+			['[a <https://b/]> c](u)', [3]],
+			['[a `]` c](u)', [0]],
+			['[a <b c="]"> d](u)', [0]],
+		] as const)
+			expect([...collectInlineBounds(text, 0, text.length).links.keys()]).toEqual(starts)
+	})
+
+	it('records code spans and raw tags by their start', () => {
+		const text = '`a` <b> \\`c` \\<d>'
+		const bounds = collectInlineBounds(text, 0, text.length)
+		expect([...bounds.codes]).toEqual([[0, { value: 'a', end: 3 }]])
+		expect([...bounds.tags]).toEqual([[4, 7]])
+	})
+
+	it('makes no link of a label that holds a link', () => {
+		const text = '[a [b](c) d](e) [f](g)'
+		expect([...collectInlineBounds(text, 0, text.length).links.keys()]).toEqual([3, 16])
+	})
+
+	it('keeps an image whose text holds a link and refuses the link around it', () => {
+		const text = '[![a [b](c)](d)](e)'
+		expect([...collectInlineBounds(text, 0, text.length).links.keys()]).toEqual([5, 1])
+	})
+
+	it('resolves the full, collapsed, and shortcut forms and falls back from none of them', () => {
+		const definitions = new Map([['b', { href: '/b', title: 'B' }]])
+		const text = '[a][b] [B][] [b] ![b] [b](/x y) [b][a] [b] [ ][b]'
+		const links = collectInlineBounds(text, 0, text.length, definitions).links
+		expect([...links].map(([start, link]) => [start, text.slice(start, link.end)])).toEqual([
+			[0, '[a][b]'],
+			[7, '[B][]'],
+			[13, '[b]'],
+			[17, '![b]'],
+			[22, '[b]'],
+			[39, '[b]'],
+			[43, '[ ][b]'],
+		])
+		expect(links.get(0)).toEqual({ href: '/b', title: 'B', close: 2, end: 6 })
+	})
+})
+
+describe('collectInlineBounds — cost', () => {
+	it.each(['[', '[a](', '[a](<', '[a](b "', '<!-- ', '<a b="', '[[a](b)', '`a ``b ', '[a][b'])(
+		'reads repeated %j at a cost that grows with the length',
+		(part) => {
+			const definitions = new Map([['a', { href: '/a' }]])
+			expect(
+				measureCostRatio(
+					(length) => part.repeat(Math.ceil(length / part.length)),
+					(text) => collectInlineBounds(text, 0, text.length, definitions),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
+
+	it('reads repeated definitions at a cost that grows with the length', () => {
+		expect(
+			measureCostRatio((length) => '[a]: /b "c"\n'.repeat(Math.ceil(length / 12)), parseMarkdown),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+})
+
+describe('scanMarkdownInline — bounds', () => {
+	it('computes the bounds of its window when it receives none', () => {
+		const source: MarkdownSource = { text: 'a `x`', segments: [] }
+		expect(scanMarkdownInline(source, 2, 5, undefined, 0)).toEqual({
+			node: { element: 'code', value: 'x' },
+			end: 5,
+		})
+		expect(collectEmphasisBounds('*a [b*](c)*', 0, 11).get(0)?.close).toBe(10)
+		expect(collectEmphasisBounds('*a <b c="*">*', 0, 13).get(0)?.close).toBe(12)
 	})
 })
 
@@ -1549,6 +1946,83 @@ describe('renderMarkdown — canonical forms', () => {
 	})
 })
 
+describe('renderLinkResource', () => {
+	it('writes an address bare or in angle brackets', () => {
+		expect(renderLinkResource({ href: '/a_(b)\\`c' })).toBe('/a_\\(b\\)\\\\\\`c')
+		expect(renderLinkResource({ href: 'a <b>\\`\n' })).toBe('<a \\<b\\>\\\\\\`&#10;>')
+		expect(renderLinkResource({ href: '<a>' })).toBe('<\\<a\\>>')
+		expect(renderLinkResource({ href: 'a?b&lt;&c' })).toBe('a?b\\&lt;&c')
+		expect(renderLinkResource({ href: '' })).toBe('')
+	})
+
+	it('writes a title in double quotes', () => {
+		expect(renderLinkResource({ href: 'a', title: '"b" \\ ` &lt; \'(\n\r' })).toBe(
+			'a "\\"b\\" \\\\ \\` \\&lt; \'(&#10;&#13;"',
+		)
+		expect(renderLinkResource({ href: '', title: 'b' })).toBe('<> "b"')
+	})
+})
+
+describe('renderMarkdown — links and definitions', () => {
+	it.each([...LINK_CASES, ...PLAIN_CASES])('round-trips $input', ({ input }) => {
+		const document = parseMarkdown(input)
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('round-trips a title that holds quotes, a backslash, a reference, and a line break', () => {
+		const resource = { href: 'a b', title: '"a" \'b\' (c) \\ ` &lt; <d> \n\n e' }
+		const children = [{ element: 'text', value: 'x' }] as const
+		const document: MarkdownDocument = {
+			element: 'document',
+			children: [
+				{ element: 'definition', label: 'y', ...resource },
+				{
+					element: 'paragraph',
+					children: [
+						{ element: 'link', ...resource, children },
+						{ element: 'text', value: ' ' },
+						{ element: 'image', src: resource.href, title: resource.title, children },
+					],
+				},
+			],
+		}
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('writes a definition back to a line that parses to the same node', () => {
+		const document = parseMarkdown('[a \\] b]:\n<c d>\n"e"\n[f]: <>')
+		expect(renderMarkdown(document)).toBe('[a \\] b]: <c d> "e"\n\n[f]: <>')
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+		expect(flattenText(document)).toBe('')
+	})
+
+	it('folds and rewrites a definition and keeps the title of a rebuilt link', () => {
+		const document = parseMarkdown('[a]: /b\n\n[c](/d "e")')
+		expect(foldMarkdownTree(document, countHandlers)).toBe(5)
+		const [rewritten] = rewriteMarkdownDocument(document, (node) =>
+			node.element === 'definition' ? { ...node, href: '/c' } : rewrite(node),
+		)
+		expect(renderMarkdown(rewritten)).toBe('[a]: /c\n\n[X](/d "e")')
+	})
+
+	it('keeps a backtick in a title apart from a code span in the next cell', () => {
+		const document = parseMarkdown('| a | b |\n| - | - |\n| [m](/n "x \\` y") | `c` |')
+		expect(document.children[0]).toMatchObject({
+			rows: [[[{ element: 'link', title: 'x ` y' }], [{ element: 'code', value: 'c' }]]],
+		})
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('escapes an angle bracket and a character reference in text', () => {
+		expect(escapeMarkdownText('<b> a < b <', false)).toBe('\\<b> a < b <')
+		expect(escapeMarkdownText('&lt; & &unknown &#35;', false)).toBe('\\&lt; & &unknown \\&#35;')
+		for (const value of ['<https://a.example>', '<b c="*">', '&amp;', '<!-- a'])
+			expect(parseMarkdown(escapeMarkdownText(value, false)).children).toEqual([
+				{ element: 'paragraph', children: [{ element: 'text', value }] },
+			])
+	})
+})
+
 describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 	const composite = [
 		'# Title',
@@ -1875,7 +2349,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 	})
 
 	it('round-trips a heading whose inline text is a single `#`', () => {
-		const document = parseMarkdown('## #')
+		const document = parseMarkdown('## \\#')
 		const heading = document.children[0]
 		expect(heading?.element === 'heading' ? flattenText(heading) : undefined).toBe('#')
 		const rendered = renderMarkdown(document)
@@ -1884,7 +2358,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 	})
 
 	it('round-trips a heading whose inline text is a `#` run', () => {
-		const document = parseMarkdown('## ##')
+		const document = parseMarkdown('## \\##')
 		const heading = document.children[0]
 		expect(heading?.element === 'heading' ? flattenText(heading) : undefined).toBe('##')
 		const rendered = renderMarkdown(document)
@@ -1937,9 +2411,10 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		expect(document.children).toMatchObject([
 			{ children: [{ href: 'a?b&c=&lt;' }, { value: ' ' }, { src: '&amp;' }] },
 			{ children: [{ href: '&amp;d' }] },
+			{ label: 'z', href: '&amp;d' },
 		])
 		const rendered = renderMarkdown(document)
-		expect(rendered).toBe('[x](a?b&c=\\&lt;) ![y](\\&amp;)\n\n[z](\\&amp;d)')
+		expect(rendered).toBe('[x](a?b&c=\\&lt;) ![y](\\&amp;)\n\n[z](\\&amp;d)\n\n[z]: \\&amp;d')
 		expect(parseMarkdown(rendered)).toEqual(document)
 	})
 
@@ -3305,6 +3780,41 @@ describe('htmlToMarkdown — element mapping', () => {
 	})
 })
 
+describe('htmlToMarkdown — titles', () => {
+	it('keeps the title of an HTML link and image', () => {
+		const html = '<p><a href="/a" title="b">c</a><img src="/d" title="e" alt="f"></p>'
+		expect(htmlToMarkdown(parseHTMLDocument(html)).children).toEqual([
+			{
+				element: 'paragraph',
+				children: [
+					{
+						element: 'link',
+						href: '/a',
+						title: 'b',
+						children: [{ element: 'text', value: 'c' }],
+					},
+					{
+						element: 'image',
+						src: '/d',
+						title: 'e',
+						children: [{ element: 'text', value: 'f' }],
+					},
+				],
+			},
+		])
+	})
+
+	it('reads an empty title as absent', () => {
+		const document = htmlToMarkdown(parseHTMLDocument('<a href="/a" title="">c</a>'))
+		expect(document.children).toEqual([
+			{
+				element: 'paragraph',
+				children: [{ element: 'link', href: '/a', children: [{ element: 'text', value: 'c' }] }],
+			},
+		])
+	})
+})
+
 describe('htmlToMarkdown — adversarial input', () => {
 	it('is total on a cyclic HTML AST', () => {
 		const children: HTMLNode[] = []
@@ -3497,7 +4007,7 @@ describe('markdown node and scan operations', () => {
 		expect(pairs).toEqual([[text, replacement]])
 	})
 
-	it('scans UTF-16 positions and balanced escaped delimiters', () => {
+	it('scans UTF-16 positions, line offsets, and runs', () => {
 		expect([...walkMarkdownCharacters('a😀', 0, 3)]).toEqual([
 			[0, 'a'],
 			[1, '\uD83D'],
@@ -3506,8 +4016,6 @@ describe('markdown node and scan operations', () => {
 		expect([...walkMarkdownLines(splitLines('a\nb'), 1)]).toEqual([1])
 		expect(countMarkdownRun('***x', 0, 4)).toBe(3)
 		expect(countMarkdownRun('***x', 0, 2)).toBe(2)
-		expect(locateMarkdownDelimiter('[a\\]b]', 0, 6, '[', ']')).toBe(5)
-		expect(locateMarkdownDelimiter('[a', 0, 2, '[', ']')).toBeUndefined()
 		expect(findFollowingNode([], 0)).toBeUndefined()
 		expect(escapeMarkdownText('*x*', false)).toBe('\\*x\\*')
 	})
@@ -3653,7 +4161,11 @@ describe('CommonMark and GFM helper fixes', () => {
 
 	it('scans inline code newline folds, backtick brackets in links, and angle destinations', () => {
 		expect(scanCode('`a\nb`', 0, 5)).toEqual({ value: 'a b', end: 5 })
-		expect(locateLink('[`a]` b](<hello world>)', 0, 23)).toEqual({ close: 7, end: 23 })
+		expect(locateLink('[`a]` b](<hello world>)', 0, 23)).toEqual({
+			href: 'hello world',
+			close: 7,
+			end: 23,
+		})
 		const link = scanLink('[x](<hello world>)', 0, 18)
 		expect(link?.node.href).toBe('hello world')
 	})
@@ -4577,35 +5089,20 @@ describe('layout helpers', () => {
 		])
 	})
 
-	it('collects link reference definitions outside fences and paragraphs with layout-safe filtering', () => {
-		const collected = collectLinkDefinitions(
-			splitLines(
-				[
-					'[ref]: https://example.dev/guide "Guide"',
-					'```md',
-					'[fenced]: https://ignored.example',
-					'```',
-					'Paragraph line',
-					'[after]: https://not-consumed.example',
-					'',
-					'[Label]: 42',
-				].join('\n'),
-			),
-			false,
-		)
-		expect(collected.links.get('ref')).toBe('https://example.dev/guide')
-		expect(collected.links.has('fenced')).toBe(false)
-		expect(collected.links.has('after')).toBe(false)
-		expect(collected.links.get('label')).toBe('42')
-
-		const layoutSafe = collectLinkDefinitions(
-			splitLines('[url]: https://example.dev/spec\n[Amount]: 42\n'),
-			true,
-		)
-		expect(layoutSafe.links.get('url')).toBe('https://example.dev/spec')
-		expect(layoutSafe.links.has('amount')).toBe(false)
-		expect(layoutSafe.consumed.has(0)).toBe(true)
-		expect(layoutSafe.consumed.has(1)).toBe(false)
+	it('collects layout definition lines outside fences and paragraphs that hold an address', () => {
+		const lines = [
+			'[ref]: https://example.dev/guide "Guide"',
+			'```md',
+			'[fenced]: https://ignored.example',
+			'```',
+			'Paragraph line',
+			'[after]: https://not-consumed.example',
+			'',
+			'[Label]: 42',
+			'[Amount]: <42>',
+		]
+		expect([...collectLayoutDefinitions(splitLines(lines.join('\n')))]).toEqual([0])
+		expect([...collectLayoutDefinitions(splitLines('[Amount]: <42>\n[url]: /a'))]).toEqual([0, 1])
 	})
 
 	it('scans delimited records with exact UTF-16 provenance across escape modes', () => {
