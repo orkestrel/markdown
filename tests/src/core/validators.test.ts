@@ -425,6 +425,22 @@ describe('from-unknown AST guards: totality against adversarial input', () => {
 	})
 })
 
+describe('raw HTML nodes', () => {
+	it('accepts an HTML block as a block and a tag as an inline, and refuses their near misses', () => {
+		const block = { element: 'html', value: '<div>' }
+		const tag = { element: 'tag', value: '<b>' }
+		expect([isBlockNode(block), isInlineNode(block), isMarkdownNode(block)]).toEqual([
+			true,
+			false,
+			true,
+		])
+		expect([isBlockNode(tag), isInlineNode(tag), isMarkdownNode(tag)]).toEqual([false, true, true])
+		for (const node of [block, tag])
+			for (const miss of [{ element: node.element }, { ...node, value: 1 }, { ...node, extra: 1 }])
+				expect(isMarkdownNode(miss)).toBe(false)
+	})
+})
+
 describe('titles and definitions', () => {
 	it('accepts a link and an image with a title and refuses a title that is no string', () => {
 		for (const node of [

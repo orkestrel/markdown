@@ -77,6 +77,16 @@ export interface FenceBlock {
 	readonly text: string
 }
 
+/** Names the start condition of an HTML block, in the order of CommonMark 0.31.2 section 4.6. */
+export type HTMLBlockCondition =
+	| 'literal'
+	| 'comment'
+	| 'instruction'
+	| 'declaration'
+	| 'cdata'
+	| 'block'
+	| 'complete'
+
 /**
  * Represents the located extent of one inline code span — the value the inline phase's code
  * scanner returns for a matched backtick run.
@@ -360,6 +370,13 @@ export interface ImageNode {
 	readonly children: readonly InlineNode[]
 }
 
+/** Represents one raw HTML tag, comment, processing instruction, declaration, or CDATA section inside inline content. */
+export interface HTMLTagNode {
+	readonly element: 'tag'
+	/** Holds the verbatim source. */
+	readonly value: string
+}
+
 /** Represents a node that can appear inside inline content (a heading / paragraph / cell / list item / link text). */
 export type InlineNode =
 	| TextRun
@@ -368,6 +385,7 @@ export type InlineNode =
 	| LineBreakNode
 	| LinkNode
 	| ImageNode
+	| HTMLTagNode
 
 /**
  * Represents an ATX heading — `#` … `######`. `level` is 1–6 (the number of leading `#`),
@@ -478,6 +496,13 @@ export interface DefinitionNode {
 	readonly title?: string
 }
 
+/** Represents a raw HTML block. */
+export interface HTMLBlockNode {
+	readonly element: 'html'
+	/** Holds the verbatim source lines. */
+	readonly value: string
+}
+
 /** Represents a node that can appear at the block level of a document (or inside a list item / blockquote). */
 export type BlockNode =
 	| HeadingNode
@@ -488,6 +513,7 @@ export type BlockNode =
 	| BlockquoteNode
 	| ThematicBreakNode
 	| DefinitionNode
+	| HTMLBlockNode
 
 /**
  * Represents the root of a parsed markdown AST — the ordered block children of the whole
@@ -595,6 +621,8 @@ export interface MarkdownHandlerMap<T> {
 	readonly table: MarkdownHandler<TableNode, T>
 	/** Folds a {@link DefinitionNode} (leaf — always called with an empty children list). */
 	readonly definition: MarkdownHandler<DefinitionNode, T>
+	/** Folds an {@link HTMLBlockNode} (leaf — always called with an empty children list). */
+	readonly html: MarkdownHandler<HTMLBlockNode, T>
 	/** Folds a {@link TextRun} (leaf — always called with an empty children list). */
 	readonly text: MarkdownHandler<TextRun, T>
 	/** Folds an {@link EmphasisNode} from its already-folded inline children. */
@@ -607,6 +635,8 @@ export interface MarkdownHandlerMap<T> {
 	readonly link: MarkdownHandler<LinkNode, T>
 	/** Folds an {@link ImageNode} from its already-folded alternative content. */
 	readonly image: MarkdownHandler<ImageNode, T>
+	/** Folds an {@link HTMLTagNode} (leaf — always called with an empty children list). */
+	readonly tag: MarkdownHandler<HTMLTagNode, T>
 }
 
 /**

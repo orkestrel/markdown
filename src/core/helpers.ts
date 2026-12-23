@@ -15,6 +15,7 @@ import type {
 	EmphasisBounds,
 	EmphasisScan,
 	FenceMatch,
+	HTMLBlockCondition,
 	HeadingMatch,
 	InlineBounds,
 	InlineNode,
@@ -61,6 +62,8 @@ import {
 	DIVISION_HEADER_PATTERN,
 	DOTTED_HEADER_PATTERN,
 	EMPTY_PROJECTION,
+	HTML_BLOCK_NAMES,
+	HTML_LITERAL_NAMES,
 	LAYOUT_CELL_PATTERN,
 	LAYOUT_CLAUSE_PATTERN,
 	LAYOUT_DEFINITION_PATTERN,
@@ -80,7 +83,7 @@ import {
 	OUTLINE_SUFFIXED_PATTERN,
 	OUTLINE_WRAPPED_PATTERN,
 } from './constants.js'
-import { isBlockNode, isInlineNode } from './validators.js'
+import { isBlockNode, isDefinitionNode, isInlineNode } from './validators.js'
 import { parseBlocks } from './parsers.js'
 import {
 	isEmptyString,
@@ -471,34 +474,27 @@ export function trimSource(source: MarkdownSource): MarkdownSource {
 }
 
 /**
- * Strips the spaces and tabs around one paragraph line while retaining the full source run
- * consumed by a trailing-space hard break.
+ * Strips the spaces and tabs before one paragraph line, and those after a last line.
  *
  * @param source - The offset-bearing paragraph line
- * @param breaks - If `true`, preserves a trailing run of at least two spaces as the
- *   scanner's two-space hard-break syntax; if `false`, strips both ends
+ * @param breaks - If `true`, a line follows and the trailing run stays as written; if `false`,
+ *   strips both ends
  * @returns The normalized line and its original-string segments
  *
  * @example
  * ```ts
- * normalizeParagraphLine(splitLines('text   \nnext')[0], true).text // 'text  '
+ * normalizeParagraphLine(splitLines('text   \nnext')[0], true).text // 'text   '
  * ```
  */
 export function normalizeParagraphLine(source: MarkdownSource, breaks: boolean): MarkdownSource {
 	const text = source.text
 	const start = countIndent(text)
 	const state = { end: text.length }
-	while (state.end > start && (text[state.end - 1] === ' ' || text[state.end - 1] === '\t'))
-		state.end -= 1
+	if (!breaks)
+		while (state.end > start && (text[state.end - 1] === ' ' || text[state.end - 1] === '\t'))
+			state.end -= 1
 	const whole = start === 0 && state.end === text.length
-	const content = whole ? source : sliceSource(source, start, state.end)
-	if (!breaks || !text.endsWith('  ')) return content
-	const span = projectMarkdownSpan(source, state.end, source.text.length)
-	const suffix: MarkdownSource = {
-		text: '  ',
-		segments: span === undefined ? [] : [{ offset: 0, start: span.start, end: span.end }],
-	}
-	return joinSources([content, suffix], '')
+	return whole ? source : sliceSource(source, start, state.end)
 }
 
 /**
@@ -1003,6 +999,68 @@ export function extractFence(line: string): FenceMatch | undefined {
 }
 
 /**
+ * Extracts the start condition of the HTML block a line opens.
+ *
+ * @param line - The candidate line
+ * @returns The condition, or `undefined` when the line starts no HTML block
+ *
+ * @example
+ * ```ts
+ * extractHTMLCondition('<div class="a">') // 'block'
+ * ```
+ */
+export function extractHTMLCondition(line: string): HTMLBlockCondition | undefined {
+	const start = [0, 1, 2, 3].find((index) => line[index] !== ' ')
+	if (start === undefined || line[start] !== '<') return undefined
+	if (line.startsWith('<!--', start)) return 'comment'
+	if (line.startsWith('<?', start)) return 'instruction'
+	if (line.startsWith('<![CDATA[', start)) return 'cdata'
+	const rest = line.slice(start)
+	if (/^<![A-Za-z]/.test(rest)) return 'declaration'
+	const opener = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)/.exec(rest)
+	const name = opener?.[2]?.toLowerCase()
+	if (opener === null || name === undefined) return undefined
+	const tail = rest.slice(opener[0].length)
+	if (opener[1] === '' && HTML_LITERAL_NAMES.includes(name))
+		return /^(?:[ \t>]|$)/.test(tail) ? 'literal' : undefined
+	if (/^(?:[ \t>]|\/>|$)/.test(tail) && HTML_BLOCK_NAMES.includes(name)) return 'block'
+	const end = locateHTMLTag(line, start, line.length)
+	return end !== undefined && /^[ \t]*$/.test(line.slice(end)) ? 'complete' : undefined
+}
+
+/**
+ * Checks whether a line meets the end condition of an HTML block.
+ *
+ * @param line - The candidate line
+ * @param condition - The start condition of the open block
+ * @returns True if the block ends at the line; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesHTMLClose('a -->', 'comment') // true
+ * ```
+ */
+export function matchesHTMLClose(line: string, condition: HTMLBlockCondition): boolean {
+	switch (condition) {
+		case 'literal': {
+			const text = line.toLowerCase()
+			return HTML_LITERAL_NAMES.some((name) => text.includes(`</${name}>`))
+		}
+		case 'comment':
+			return line.includes('-->')
+		case 'instruction':
+			return line.includes('?>')
+		case 'declaration':
+			return line.includes('>')
+		case 'cdata':
+			return line.includes(']]>')
+		case 'block':
+		case 'complete':
+			return /^[ \t]*$/.test(line)
+	}
+}
+
+/**
  * Extracts the exact delimiter character that opens a markdown list marker (`-`, `*`, `+`, `.`,
  * or `)`) so sibling lists with different delimiters split per CommonMark.
  *
@@ -1144,12 +1202,18 @@ export function splitBarePipeSources(row: MarkdownSource): readonly MarkdownSour
 		pieceOffset: number
 		index: number
 		runs: ReadonlyMap<number, number> | undefined
+		// Ends at the next unescaped pipe, which no tag holds.
+		window: string | undefined
+		missing: Set<string>
 	} = {
 		start: 0,
 		pieceOffset: 0,
 		index: 0,
 		runs: undefined,
+		window: undefined,
+		missing: new Set(),
 	}
+	const bar = /(?<!\\)\|/g
 	while (state.index < length) {
 		const code = text.charCodeAt(state.index)
 		if (code === 92 && state.index + 1 < length && text.charCodeAt(state.index + 1) === 124) {
@@ -1167,16 +1231,25 @@ export function splitBarePipeSources(row: MarkdownSource): readonly MarkdownSour
 			state.index += 2
 			continue
 		}
-		if (code === 96) {
-			state.runs ??= collectBacktickRuns(text, 0, length)
-			const run = countMarkdownRun(text, state.index, length)
-			const codeSpan =
-				(state.runs.get(run) ?? -1) > state.index ? scanCode(text, state.index, length) : undefined
-			if (codeSpan !== undefined) {
-				while (state.index < codeSpan.end) {
+		if (code === 96 || code === 60) {
+			const run = code === 96 ? countMarkdownRun(text, state.index, length) : 1
+			if (code === 96) state.runs ??= collectBacktickRuns(text, 0, length)
+			else if (state.window === undefined || state.index >= state.window.length) {
+				bar.lastIndex = state.index
+				state.window = text.slice(0, bar.exec(text)?.index ?? length)
+				state.missing = new Set()
+			}
+			const end =
+				code === 60
+					? locateHTMLTag(state.window ?? '', state.index, state.window?.length ?? 0, state.missing)
+					: (state.runs?.get(run) ?? -1) > state.index
+						? scanCode(text, state.index, length)?.end
+						: undefined
+			if (end !== undefined) {
+				while (state.index < end) {
 					if (
 						text.charCodeAt(state.index) === 92 &&
-						state.index + 1 < codeSpan.end &&
+						state.index + 1 < end &&
 						text.charCodeAt(state.index + 1) === 124
 					) {
 						if (state.start < state.index) {
@@ -1270,7 +1343,8 @@ export function delimiterToAlignments(delimiter: string): ReadonlyArray<TableAli
 
 /**
  * Checks whether the line at `index` starts a new block kind that interrupts a paragraph
- * (heading / fence / thematic break / blockquote / non-empty unordered or `1.` list / table).
+ * (heading / fence / thematic break / blockquote / HTML block of any condition but `complete` /
+ * non-empty unordered or `1.` list / table).
  *
  * @param lines - The document's lines
  * @param index - The line index to test
@@ -1284,11 +1358,13 @@ export function delimiterToAlignments(delimiter: string): ReadonlyArray<TableAli
 export function startsBlock(lines: readonly string[], index: number): boolean {
 	const line = lines[index] ?? ''
 	const list = extractListItem(line)
+	const condition = extractHTMLCondition(line)
 	return (
 		extractHeading(line) !== undefined ||
 		extractFence(line) !== undefined ||
 		isThematicBreak(line) ||
 		isQuote(line) ||
+		(condition !== undefined && condition !== 'complete') ||
 		(list !== undefined &&
 			list.indent < 4 &&
 			(!list.ordered || list.start === 1) &&
@@ -2178,6 +2254,7 @@ export function scanInlineSource(
 				: undefined
 	const nodes: InlineNode[] = []
 	const parts: string[] = []
+	const gap = /[ \t]+/y
 	const state = {
 		index: from,
 		literalStart: from,
@@ -2185,6 +2262,19 @@ export function scanInlineSource(
 	}
 	while (state.index < to) {
 		const code = text.charCodeAt(state.index)
+		if (code === 32 || code === 9) {
+			gap.lastIndex = state.index
+			gap.test(text)
+			const end = Math.min(gap.lastIndex, to)
+			const line = text[end] === '\n'
+			if (!line || end - state.index < 2 || !text.startsWith('  ', end - 2)) {
+				if (line && state.literalStart < state.index)
+					parts.push(text.slice(state.literalStart, state.index))
+				if (line) state.literalStart = end
+				state.index = end
+				continue
+			}
+		}
 		if (code === 92 && state.index + 1 < to && isEscapable(text[state.index + 1] ?? '')) {
 			if (state.literalStart < state.index) parts.push(text.slice(state.literalStart, state.index))
 			parts.push(text[state.index + 1] ?? '')
@@ -2209,13 +2299,9 @@ export function scanInlineSource(
 				}
 			}
 		}
-		const tag = code === 60 ? located.tags.get(state.index) : undefined
-		if (tag !== undefined) {
-			state.index = tag
-			continue
-		}
 		if (
 			code === 32 ||
+			code === 9 ||
 			code === 96 ||
 			code === 33 ||
 			code === 60 ||
@@ -2262,7 +2348,7 @@ export function scanInlineSource(
 				continue
 			}
 		}
-		state.index += code === 32 ? countMarkdownRun(text, state.index, to) : 1
+		state.index += 1
 	}
 	if (state.literalStart < to) parts.push(text.slice(state.literalStart, to))
 	if (parts.length > 0)
@@ -2458,6 +2544,7 @@ export function collectTable(
 		if (
 			isBlankLine(rawLine) ||
 			!rawLine.includes('|') ||
+			extractHTMLCondition(rawLine) !== undefined ||
 			extractHeading(rawLine) !== undefined ||
 			extractFence(rawLine) !== undefined ||
 			isThematicBreak(rawLine) ||
@@ -2616,6 +2703,26 @@ export function collectList(
 			[itemStart, sliceSource(itemLine, contentOffset, itemLine.text.length), padded ? 1 : 0],
 		]
 		const continuation = parsed.marker
+		// Follows the open block of the collected lines, because no line continues an HTML block or a
+		// fence lazily. Each container is its content column, and a quote has none.
+		const containers: Array<number | undefined> = []
+		const trail: {
+			seen: number
+			raw: boolean
+			read: number
+			blank: number | undefined
+			leaf: 'paragraph' | 'header' | 'table' | 'html' | undefined
+			fence: string | undefined
+			condition: HTMLBlockCondition | undefined
+		} = {
+			seen: 0,
+			raw: false,
+			read: 0,
+			blank: undefined,
+			leaf: undefined,
+			fence: undefined,
+			condition: undefined,
+		}
 		const innerCursor = { cursor: itemStart + 1 }
 		while (innerCursor.cursor < lines.length) {
 			const nextSource = lines[innerCursor.cursor]
@@ -2629,7 +2736,7 @@ export function collectList(
 				if (computeColumnIndent(afterLine) < continuation) break
 				for (let b = innerCursor.cursor; b < gap.probe; b += 1) {
 					const blankSource = lines[b]
-					if (blankSource !== undefined) entries.push([b, sliceSource(blankSource, 0, 0), 0])
+					if (blankSource !== undefined) entries.push([b, blankSource, continuation])
 				}
 				innerCursor.cursor = gap.probe
 				continue
@@ -2645,6 +2752,123 @@ export function collectList(
 			) {
 				break
 			}
+			const complete = extractHTMLCondition(nextLine) === 'complete'
+			trail.raw ||= complete
+			for (; !trail.raw && trail.seen < entries.length; trail.seen += 1)
+				trail.raw = /<|```|~~~/.test(entries[trail.seen]?.[1].text ?? '')
+			for (; trail.raw && trail.read < entries.length; trail.read += 1) {
+				const [, entry, columns] = entries[trail.read] ?? [0, nextSource, 0]
+				const [, after, afterColumns] = entries[trail.read + 1] ?? [0, nextSource, 0]
+				const row: {
+					text: string
+					next: string
+					level: number
+					blank: number | undefined
+					checked: boolean
+					open: boolean
+				} = {
+					text: stripColumnIndent(entry.text, columns).text,
+					next: stripColumnIndent(after.text, afterColumns).text,
+					level: 0,
+					blank: undefined,
+					// A collected lazy line is known to start no block.
+					checked: trail.read > 0 && columns === 0,
+					open: true,
+				}
+				for (; row.level < containers.length; row.level += 1) {
+					const column = containers[row.level]
+					if (isBlankLine(row.text)) row.blank ??= row.level
+					if (column === undefined) {
+						if (!isQuote(row.text)) break
+						row.text = stripQuote({ text: row.text, segments: [] }).text
+						row.next = isQuote(row.next) ? stripQuote({ text: row.next, segments: [] }).text : ''
+						continue
+					}
+					const lazy = !isBlankLine(row.text) && computeColumnIndent(row.text) < column
+					if (
+						lazy &&
+						((trail.blank !== undefined && trail.blank <= row.level) ||
+							trail.leaf === 'html' ||
+							trail.fence !== undefined ||
+							(trail.leaf !== 'paragraph' && extractHTMLCondition(row.text) === 'complete') ||
+							(!row.checked &&
+								(extractListItem(row.text) !== undefined || startsBlock([row.text, row.next], 0))))
+					)
+						break
+					row.checked ||= lazy
+					row.text = lazy ? row.text.trimStart() : stripColumnIndent(row.text, column).text
+					row.next = stripColumnIndent(row.next, column).text
+				}
+				if (row.level < containers.length) {
+					containers.length = row.level
+					trail.leaf = undefined
+					trail.fence = undefined
+					trail.condition = undefined
+				}
+				trail.blank = isBlankLine(row.text) ? (row.blank ?? row.level) : row.blank
+				if (trail.condition !== undefined) {
+					if (!matchesHTMLClose(row.text, trail.condition)) continue
+					trail.leaf = isBlankLine(row.text) ? undefined : 'html'
+					trail.condition = undefined
+					continue
+				}
+				if (trail.leaf === 'header') {
+					trail.leaf = 'table'
+					continue
+				}
+				if (trail.fence !== undefined) {
+					if (isFenceClose(row.text, trail.fence)) trail.fence = undefined
+					continue
+				}
+				while (row.open) {
+					row.open = false
+					const { text } = row
+					const inner = extractListItem(text)
+					const condition = extractHTMLCondition(text)
+					const fence = extractFence(text)
+					const paragraph = trail.leaf === 'paragraph'
+					const cells = trail.leaf === 'table' && text.includes('|')
+					if (depth + containers.length + 1 >= MARKDOWN_MAX_DEPTH) trail.leaf = 'paragraph'
+					else if (fence !== undefined) {
+						trail.leaf = undefined
+						trail.fence = fence.marker
+					} else if (
+						isBlankLine(text) ||
+						isThematicBreak(text) ||
+						extractHeading(text) !== undefined ||
+						(paragraph && extractSetextLevel(text) !== undefined)
+					)
+						trail.leaf = undefined
+					else if (isQuote(text)) {
+						containers.push(undefined)
+						row.text = stripQuote({ text, segments: [] }).text
+						row.next = isQuote(row.next) ? stripQuote({ text: row.next, segments: [] }).text : ''
+						row.open = true
+						trail.leaf = undefined
+					} else if (condition !== undefined && (condition !== 'complete' || !paragraph)) {
+						trail.leaf = 'html'
+						trail.condition = matchesHTMLClose(text, condition) ? undefined : condition
+					} else if (cells && inner === undefined) trail.leaf = 'table'
+					else if (isTableStart(text, row.next)) trail.leaf = 'header'
+					else if (
+						inner !== undefined &&
+						inner.indent < 4 &&
+						(!paragraph || (inner.content !== '' && (!inner.ordered || inner.start === 1)))
+					) {
+						containers.push(inner.marker)
+						row.text = inner.content
+						row.next = stripColumnIndent(row.next, inner.marker).text
+						row.open = true
+						trail.leaf = undefined
+					} else trail.leaf = 'paragraph'
+				}
+			}
+			if (
+				trail.leaf === 'html' ||
+				trail.fence !== undefined ||
+				(complete && trail.leaf !== 'paragraph')
+			)
+				break
 			entries.push([innerCursor.cursor, normalizeParagraphLine(nextSource, true), 0])
 			innerCursor.cursor += 1
 		}
@@ -2823,6 +3047,13 @@ export function projectMarkdownNode(
 			}
 		case 'paragraph':
 			return { category: 'element', name: 'p', attributes: [], children: projected }
+		case 'html':
+			return {
+				category: 'element',
+				name: 'p',
+				attributes: [],
+				children: [{ category: 'text', value: current.value }],
+			}
 		case 'rule':
 			return { category: 'element', name: 'hr', attributes: [], children: [] }
 		case 'blockquote':
@@ -2945,6 +3176,7 @@ export function projectMarkdownNode(
 			}
 		}
 		case 'text':
+		case 'tag':
 			return { category: 'text', value: current.value }
 		case 'emphasis':
 			return {
@@ -2992,9 +3224,10 @@ export function projectMarkdownNode(
  * Renders a {@link MarkdownNode} to its canonical markdown source — the inverse
  * projection of `renderMarkdownHTML`. It is the serializer a `parse(renderMarkdown(doc))`
  * round-trip is built on. Canonical forms: `*` / `**` emphasis at even emphasis
- * nesting depths and `_` / `__` at odd depths, `- ` bullets, `N. ` sequential
- * ordinals (from the list's `start`), `---` thematic breaks, fenced code blocks
- * (backtick run widened past any 3+ backtick run inside the body), ATX headings,
+ * nesting depths and `_` / `__` at odd depths, `- ` or `* ` bullets, `N. ` sequential
+ * ordinals (from the list's `start`), `---` or `___` thematic breaks, fenced code blocks
+ * (backtick run widened past any 3+ backtick run inside the body), ATX headings (an underline
+ * under a level 1 or 2 heading of several lines),
  * `> `-prefixed blockquote lines, GFM tables (1-space-padded cells, a backslash
  * before each literal pipe, an alignment delimiter row), `[text](href)` links,
  * `![alt](src)` images, and two-space hard breaks. A `text` node's literal content is backslash-escaped
@@ -3003,8 +3236,8 @@ export function projectMarkdownNode(
  *
  * @remarks
  * Total: never throws. At {@link MARKDOWN_MAX_DEPTH} a node degrades to its escaped
- * {@link flattenText} words. Blocks are joined by exactly one
- * blank line; a document with zero blocks renders `''`.
+ * {@link flattenText} words, and each definition it holds is written whole after them. Blocks
+ * are joined by exactly one blank line; a document with zero blocks renders `''`.
  *
  * @param node - The AST node to render (a full document, or any sub-node)
  * @returns The canonical markdown source
@@ -3025,7 +3258,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly count: number
 		readonly escaped: string
 		readonly escapeBang: boolean
-		readonly escapeAngle: boolean
+		readonly cell: boolean
 		readonly emphasis: number
 		readonly alternateList: boolean
 	}> = [
@@ -3036,7 +3269,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			count: 0,
 			escaped: '',
 			escapeBang: false,
-			escapeAngle: false,
+			cell: false,
 			emphasis: 0,
 			alternateList: false,
 		},
@@ -3047,16 +3280,23 @@ export function renderMarkdown(node: MarkdownNode): string {
 		if (frame === undefined) continue
 		const current = frame.node
 		if (!frame.expanded) {
-			if (frame.depth >= MARKDOWN_MAX_DEPTH && current.element !== 'definition') {
-				values.push(escapeMarkdownText(flattenText(current), false))
-				continue
-			}
-			const literal =
-				current.element === 'text' && isString(current.value)
+			const capped = frame.depth >= MARKDOWN_MAX_DEPTH
+			const literal = capped
+				? escapeMarkdownText(flattenText(current), false)
+				: current.element === 'text' && isString(current.value)
 					? escapeMarkdownText(current.value, frame.escapeBang)
 					: ''
-			const escaped =
-				frame.escapeAngle && literal.endsWith('<') ? `${literal.slice(0, -1)}\\<` : literal
+			// The text after this node can complete a tag or an autolink.
+			const angled = literal.endsWith('<') ? `${literal.slice(0, -1)}\\<` : literal
+			// The table arm escapes every pipe of a cell itself, and a cell holds no line feed.
+			const escaped = frame.cell ? angled.replace(/^\\\|/, '|').replaceAll('\n', '&#10;') : angled
+			if (capped) {
+				const definitions = walkMarkdownNodes(current)
+					.filter(isDefinitionNode)
+					.map((definition) => renderMarkdownNode(definition, [], '', 0))
+				values.push([escaped, ...definitions].filter(isNonEmptyString).join('\n\n'))
+				continue
+			}
 			const groups: Array<readonly MarkdownNode[]> = []
 			const adjacent: boolean[] = []
 			const depth = frame.depth + (current.element === 'table' ? 2 : 1)
@@ -3099,7 +3339,6 @@ export function renderMarkdown(node: MarkdownNode): string {
 			}
 			const children: MarkdownNode[] = []
 			const escapeBangs: boolean[] = []
-			const escapeAngles: boolean[] = []
 			const alternates: boolean[] = []
 			for (const groupIndex of groups.keys()) {
 				const group = groups[groupIndex]
@@ -3114,12 +3353,15 @@ export function renderMarkdown(node: MarkdownNode): string {
 					if (child === undefined) continue
 					const following = adjacent[groupIndex] === true ? siblings[position + 1] : undefined
 					const escapeBang = following?.element === 'link'
+					// The list an item opens with takes the other bullet, or the markers read as a rule. An
+					// entry carries that bullet to it.
 					const alternate =
-						adjacent[groupIndex] !== true &&
-						child.element === 'list' &&
-						listState.previousOrdered === child.ordered
-							? !listState.previousAlternate
-							: false
+						current.element === 'list'
+							? !current.ordered && !frame.alternateList
+							: child.element === 'list' &&
+								(current.element === 'entry' && position === 0
+									? !child.ordered && frame.alternateList
+									: listState.previousOrdered === child.ordered && !listState.previousAlternate)
 					if (adjacent[groupIndex] !== true) {
 						if (child.element === 'list') {
 							listState.previousOrdered = child.ordered
@@ -3131,7 +3373,6 @@ export function renderMarkdown(node: MarkdownNode): string {
 					}
 					children.push(child)
 					escapeBangs.push(escapeBang)
-					escapeAngles.push(following !== undefined)
 					alternates.push(alternate)
 				}
 			}
@@ -3147,7 +3388,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 						count: 0,
 						escaped: '',
 						escapeBang: escapeBangs[index] === true && depth < MARKDOWN_MAX_DEPTH,
-						escapeAngle: escapeAngles[index] === true,
+						cell: frame.cell || current.element === 'table',
 						emphasis,
 						alternateList: alternates[index] === true,
 					})
@@ -3156,6 +3397,17 @@ export function renderMarkdown(node: MarkdownNode): string {
 		}
 		const children =
 			frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
+		const blocks =
+			(current.element === 'document' ||
+				current.element === 'blockquote' ||
+				current.element === 'entry') &&
+			frame.depth + 1 < MARKDOWN_MAX_DEPTH
+				? current.children.filter((child) => child !== undefined)
+				: []
+		// An indented block stays outside a list only when the content of each item starts past it.
+		for (let index = children.length - 2; index >= 0; index -= 1)
+			if (blocks[index]?.element === 'list' && children[index + 1]?.startsWith('  ') === true)
+				children[index] = children[index]?.replace(/(^|\n)(?!\n|$)/g, '$1   ') ?? ''
 		const value = renderMarkdownNode(
 			current,
 			children,
@@ -3235,15 +3487,67 @@ export function renderMarkdownNode(
 				const gap = info.startsWith('~') ? ' ' : ''
 				return `${tildes}${gap}${info}\n${current.code}\n${tildes}`
 			}
-			const pad = current.value.startsWith('`') || current.value.endsWith('`') ? ' ' : ''
+			const pad = /^`|`$|^ .*[^ ].* $/s.test(current.value) ? ' ' : ''
 			return `${fence}${pad}${current.value}${pad}${fence}`
 		}
 		case 'break':
 			return '  \n'
 		case 'document':
 			return children.join('\n\n')
-		case 'heading': {
-			const text = children.join('')
+		case 'heading':
+		case 'paragraph': {
+			const content = children.join('')
+			const text =
+				current.element === 'paragraph' || !content.includes('\n')
+					? content
+					: content
+							.split('\n')
+							.map((line, index, rows) => {
+								const next = rows[index + 1]
+								if (next === undefined) return line
+								// Two spaces before the line feed make it a hard break.
+								const referenced =
+									!line.endsWith('  ') &&
+									(current.level > 2 || isBlankLine(line) || isBlankLine(next))
+								return referenced ? `${line}&#10;` : `${line}\n`
+							})
+							.join('')
+			if (current.element === 'paragraph' || (current.level < 3 && text.includes('\n'))) {
+				const lines = text.split('\n')
+				// Four spaces keep a line of a raw tag from starting a block.
+				const body = !text.includes('<')
+					? text
+					: lines
+							.map((line, index) =>
+								(
+									index === 0
+										? extractHTMLCondition(line) !== undefined
+										: startsBlock([line], 0) ||
+											extractSetextLevel(line) !== undefined ||
+											isTableStart(lines[index - 1] ?? '', line)
+								)
+									? `    ${line}`
+									: line,
+							)
+							.join('\n')
+				if (current.element === 'paragraph') return body
+				if (current.level === 1) return `${body}\n===`
+				const last = body.lastIndexOf('\n') + 1
+				if (!isTableStart(body.slice(last), '---')) return `${body}\n---`
+				const { codes, tags } = collectInlineBounds(body, 0, body.length)
+				const held: ReadonlyArray<readonly [number, number]> = [
+					...Array.from(codes, ([from, code]) => [from, code.end] as const),
+					...tags,
+				]
+				const barred = body.replace(/\\[^\n]|\|/g, (match, offset: number) =>
+					offset < last ||
+					!match.endsWith('|') ||
+					held.some(([from, to]) => offset >= from && offset < to)
+						? match
+						: '&#124;',
+				)
+				return `${barred}\n---`
+			}
 			let start = text.length
 			for (let index = text.length - 1; text.charCodeAt(index) === 35; index -= 1) start = index
 			// A backslash before the run escapes its first marker, so the inserted one takes the next.
@@ -3251,8 +3555,9 @@ export function renderMarkdownNode(
 			const escaped = at < text.length ? `${text.slice(0, at)}\\${text.slice(at)}` : text
 			return `${'#'.repeat(current.level)} ${escaped}`
 		}
-		case 'paragraph':
-			return children.join('')
+		case 'html':
+		case 'tag':
+			return current.value
 		case 'rule':
 			return '---'
 		case 'blockquote':
@@ -3262,34 +3567,35 @@ export function renderMarkdownNode(
 				.map((line) => (line === '' ? '>' : `> ${line}`))
 				.join('\n')
 		case 'list': {
-			const items: string[] = []
-			children.entries().reduce((ordinal, [position, body]) => {
+			const items = children.map((content, position) => {
 				const marker = current.ordered
-					? alternateList
-						? `${ordinal}) `
-						: `${ordinal}. `
+					? `${Math.min(current.start + position, 999_999_999)}${alternateList ? ')' : '.'} `
 					: alternateList
 						? '* '
 						: '- '
 				const pad = ' '.repeat(marker.length)
-				if (current.items[position]?.children[0]?.element === 'table') {
-					items.push(
-						`${marker}\n${body
-							.split('\n')
-							.map((line) => pad + line)
-							.join('\n')}`,
-					)
-					return ordinal + 1
-				}
-				items.push(
-					body
-						.split('\n')
-						.map((line, index) => (index === 0 ? marker + line : line === '' ? '' : pad + line))
-						.join('\n'),
-				)
-				return ordinal + 1
-			}, current.start)
-			return items.join('\n')
+				const leading = current.items[position]?.children[0]?.element
+				// Underscores keep the rule of an item apart from the item's marker.
+				const body = leading === 'rule' ? content.replace(/^---/, '___') : content
+				const apart =
+					leading === 'table' ||
+					((leading === 'html' || leading === 'list') && body.startsWith(' '))
+				const opener = apart ? `${marker}\n${pad}` : marker
+				return body
+					.split('\n')
+					.map((line, index) => (index === 0 ? opener + line : line === '' ? '' : pad + line))
+					.join('\n')
+			})
+			// A blank line keeps the last line of one item and the marker of the next from a table.
+			return items
+				.map((item, index) => {
+					const next = items[index + 1]?.split('\n', 1)[0]
+					if (next === undefined) return item
+					return isTableStart(item.slice(item.lastIndexOf('\n') + 1), next)
+						? `${item}\n\n`
+						: `${item}\n`
+				})
+				.join('')
 		}
 		case 'entry':
 			return children.join('\n\n')
@@ -3346,7 +3652,7 @@ export function renderMarkdownNode(
 			return `${prefix}[${children.join('')}](${resource})`
 		}
 		case 'definition':
-			return `[${current.label}]: ${renderLinkResource(current) || '<>'}`
+			return `[${current.label.replaceAll('\n', '\n    ')}]: ${renderLinkResource(current) || '<>'}`
 		default:
 			return ''
 	}
@@ -3804,7 +4110,8 @@ export function isStandaloneSuffixCell(leftText: string, rightText: string): boo
  * `h1`-`h6` become headings; `p` a paragraph; `strong` / `b` and `em` / `i` emphasis;
  * `code` a code span; `pre` a code block, verbatim through a first `code` element child
  * (its `language-` class naming the language) and through `renderText` otherwise; `a`
- * and `img` a link and an image, each destination re-sanitized; `br` and `hr` a hard
+ * and `img` a link and an image, each destination re-sanitized, and an `a` around another `a`
+ * its content alone; `br` and `hr` a hard
  * break and a thematic break; `blockquote` and `li` their block content, with bare
  * inline runs wrapped in paragraphs; `ul` / `ol` a list, ordered from the tag and
  * numbered from `start`; `th` / `td`, `tr`, and `table` a GFM table whose column
@@ -3951,7 +4258,12 @@ export function projectHTMLNode(
 				inlines: [
 					{
 						element: 'link',
-						href: sanitizeURL(findAttribute(node, 'href') ?? '', SAFE_URL_SCHEMES),
+						href: sanitizeURL(
+							(findAttribute(node, 'href') ?? '')
+								.replace(/^[\t\n\f\r ]+|(?<![\t\n\f\r ])[\t\n\f\r ]+$/g, '')
+								.replaceAll(' ', '%20'),
+							SAFE_URL_SCHEMES,
+						),
 						...(isNonEmptyString(title) ? { title } : {}),
 						children: normalizeInlines(inlines, true),
 					},
@@ -3966,7 +4278,12 @@ export function projectHTMLNode(
 				inlines: [
 					{
 						element: 'image',
-						src: sanitizeURL(findAttribute(node, 'src') ?? '', SAFE_URL_SCHEMES),
+						src: sanitizeURL(
+							(findAttribute(node, 'src') ?? '')
+								.replace(/^[\t\n\f\r ]+|(?<![\t\n\f\r ])[\t\n\f\r ]+$/g, '')
+								.replaceAll(' ', '%20'),
+							SAFE_URL_SCHEMES,
+						),
 						...(isNonEmptyString(title) ? { title } : {}),
 						children: isEmptyString(alt) ? [] : [{ element: 'text', value: alt }],
 					},
@@ -4572,6 +4889,10 @@ export function foldMarkdownNode<T>(
 	switch (node.element) {
 		case 'definition':
 			return handlers.definition(node, children)
+		case 'html':
+			return handlers.html(node, children)
+		case 'tag':
+			return handlers.tag(node, children)
 		case 'document':
 			return handlers.document(node, children)
 		case 'heading':
@@ -4850,6 +5171,7 @@ export function acceptMarkdownNode(
 		case 'break':
 		case 'link':
 		case 'image':
+		case 'tag':
 			return isInlineNode(result) ? result : rebuilt
 		case 'heading':
 		case 'paragraph':
@@ -4859,6 +5181,7 @@ export function acceptMarkdownNode(
 		case 'blockquote':
 		case 'rule':
 		case 'definition':
+		case 'html':
 			return isBlockNode(result) ? result : rebuilt
 		case 'entry':
 			return result.element === 'entry' ? result : rebuilt
@@ -4868,7 +5191,7 @@ export function acceptMarkdownNode(
 
 /**
  * Concatenates the `value` / `code` content of every descendant text / code-span /
- * code-block node under `node`, including image alternative content, in walk order —
+ * code-block / raw HTML node under `node`, including image alternative content, in walk order —
  * the plain-text projection of an AST (search indexing, word counts, a text-only
  * preview).
  *
@@ -4890,8 +5213,14 @@ export function acceptMarkdownNode(
 export function flattenText(node: MarkdownNode): string {
 	const parts: string[] = []
 	for (const current of walkMarkdownNodes(node)) {
-		if (current.element === 'text' || current.element === 'code') parts.push(current.value)
-		else if (current.element === 'fence') parts.push(current.code)
+		if (current.element === 'fence') parts.push(current.code)
+		else if (
+			current.element === 'text' ||
+			current.element === 'code' ||
+			current.element === 'html' ||
+			current.element === 'tag'
+		)
+			parts.push(current.value)
 	}
 	return parts.join('')
 }
@@ -4976,10 +5305,14 @@ export function escapeMarkdownText(value: string, bang: boolean): string {
 			state.literalStart = state.index
 			continue
 		}
-		if (atLineStart && (character === '=' || character === '-')) {
+		if (atLineStart && '=-:|'.includes(character)) {
 			const lineEnd = value.indexOf('\n', state.index)
 			const line = lineEnd === -1 ? value.slice(state.index) : value.slice(state.index, lineEnd)
-			if (extractSetextLevel(line) !== undefined) {
+			if (
+				extractSetextLevel(line) !== undefined ||
+				isThematicBreak(line) ||
+				(line.includes('-') && !/[^|\-:\s]/.test(line))
+			) {
 				if (state.literalStart < state.index)
 					parts.push(value.slice(state.literalStart, state.index))
 				parts.push('\\' + character)
@@ -5088,14 +5421,20 @@ export function scanMarkdownInline(
 	bounds?: InlineBounds,
 ): MarkdownInlineScan | undefined {
 	const character = source.text[index] ?? ''
-	if (character === ' ') {
-		const end = index + countMarkdownRun(source.text, index, to)
-		if (end - index >= 2 && source.text[end] === '\n')
+	if (character === ' ' || character === '\t') {
+		const gap = /[ \t]+/y
+		gap.lastIndex = index
+		gap.test(source.text)
+		const end = Math.min(gap.lastIndex, to)
+		if (end - index >= 2 && source.text[end] === '\n' && source.text.startsWith('  ', end - 2))
 			return { node: { element: 'break' }, end: end + 1 }
 	}
 	const located = bounds ?? collectInlineBounds(source.text, index, to)
 	const code = located.codes.get(index)
 	if (code !== undefined) return { node: { element: 'code', value: code.value }, end: code.end }
+	const tag = located.tags.get(index)
+	if (tag !== undefined)
+		return { node: { element: 'tag', value: source.text.slice(index, tag) }, end: tag }
 	const link = located.links.get(index)
 	if (link !== undefined) {
 		const { href, title, close, end } = link

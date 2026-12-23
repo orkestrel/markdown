@@ -39,6 +39,7 @@ import {
 	deferInline,
 	drainInlines,
 	extractFence,
+	extractHTMLCondition,
 	extractHeading,
 	extractLayoutPair,
 	extractListItem,
@@ -53,6 +54,7 @@ import {
 	isThematicBreak,
 	joinSources,
 	listChildren,
+	matchesHTMLClose,
 	normalizeLinkLabel,
 	normalizeParagraphLine,
 	projectMarkdownSpan,
@@ -216,6 +218,32 @@ export function parseBlocks(
 			if (spans !== undefined && span !== undefined) spans.set(node, span)
 			blocks.push(node)
 			return next
+		}
+		const condition = extractHTMLCondition(line)
+		// A table can interrupt a paragraph, and a complete tag cannot.
+		const header =
+			condition === 'complete' &&
+			['paragraph', 'definition'].includes(blocks.at(-1)?.element ?? '') &&
+			!isBlankLine(text[index - 1] ?? '') &&
+			isTableStart(line, text[index + 1])
+		if (condition !== undefined && !header) {
+			const state = { last: index, next: index + 1, closed: matchesHTMLClose(line, condition) }
+			while (!state.closed && indices.value !== undefined) {
+				const cursor = indices.next().value
+				if (cursor === undefined) break
+				const current = text[cursor] ?? ''
+				state.next = cursor + 1
+				state.closed = matchesHTMLClose(current, condition)
+				if (!matchesHTMLClose(current, 'block')) state.last = cursor
+			}
+			const source = joinSources(lines.slice(index, state.last + 1), '\n')
+			const node: BlockNode = { element: 'html', value: source.text }
+			if (spans !== undefined) {
+				const span = projectMarkdownSpan(source, 0, source.text.length)
+				if (span !== undefined) spans.set(node, span)
+			}
+			blocks.push(node)
+			return state.next
 		}
 		if (isTableStart(line, text[index + 1])) {
 			const table = collectTable(lines, index, spans, resources, queue)

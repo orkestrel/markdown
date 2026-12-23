@@ -53,6 +53,94 @@ export const MARKDOWN_ESCAPE_PATTERN: RegExp = new RegExp(
 )
 
 /**
+ * Lists the element names that open an HTML block of condition `block`.
+ *
+ * @example
+ * ```ts
+ * HTML_BLOCK_NAMES.includes('div') // true
+ * ```
+ */
+export const HTML_BLOCK_NAMES: readonly string[] = Object.freeze([
+	'address',
+	'article',
+	'aside',
+	'base',
+	'basefont',
+	'blockquote',
+	'body',
+	'caption',
+	'center',
+	'col',
+	'colgroup',
+	'dd',
+	'details',
+	'dialog',
+	'dir',
+	'div',
+	'dl',
+	'dt',
+	'fieldset',
+	'figcaption',
+	'figure',
+	'footer',
+	'form',
+	'frame',
+	'frameset',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+	'head',
+	'header',
+	'hr',
+	'html',
+	'iframe',
+	'legend',
+	'li',
+	'link',
+	'main',
+	'menu',
+	'menuitem',
+	'nav',
+	'noframes',
+	'ol',
+	'optgroup',
+	'option',
+	'p',
+	'param',
+	'search',
+	'section',
+	'summary',
+	'table',
+	'tbody',
+	'td',
+	'tfoot',
+	'th',
+	'thead',
+	'title',
+	'tr',
+	'track',
+	'ul',
+])
+
+/**
+ * Lists the element names that open an HTML block of condition `literal`.
+ *
+ * @example
+ * ```ts
+ * HTML_LITERAL_NAMES.includes('pre') // true
+ * ```
+ */
+export const HTML_LITERAL_NAMES: readonly string[] = Object.freeze([
+	'pre',
+	'script',
+	'style',
+	'textarea',
+])
+
+/**
  * Caps how deep unescaped parentheses nest in a bare link address.
  *
  * @example

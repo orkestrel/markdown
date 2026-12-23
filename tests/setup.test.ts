@@ -68,7 +68,9 @@ import {
 	countNodes,
 	countQuoteDepth,
 	buildCyclicQuote,
+	buildItemList,
 	buildListChain,
+	buildParagraph,
 	buildQuoteChain,
 	createOrderHandlers,
 	createTextHandlers,
@@ -372,6 +374,16 @@ describe('deep node builders and traversal helpers', () => {
 	})
 })
 
+describe('buildParagraph and buildItemList', () => {
+	it('builds the nodes the parser returns for the same text', () => {
+		expect(buildParagraph('a')).toEqual(firstBlock('a'))
+		expect(buildItemList(buildParagraph('a'), buildParagraph('b'))).toEqual(
+			firstBlock('- a\n\n  b'),
+		)
+		expect(buildItemList()).toEqual(firstBlock('-'))
+	})
+})
+
 describe('collectNodes', () => {
 	it('returns every node of a chain deeper than the public walk cap', () => {
 		const quoted = firstBlock(buildDeepQuoteInput(64, 'end'))
@@ -490,10 +502,18 @@ describe('rewriters and fold handler tables', () => {
 			element: 'blockquote',
 			children: [{ element: 'blockquote', children: [leaf] }],
 		})
-		expect(renderMarkdown(buildListChain(leaf, 2))).toBe('- - x')
+		expect(renderMarkdown(buildListChain(leaf, 2))).toBe('- * x')
 		const cyclic = buildCyclicQuote('x')
 		expect(cyclic.children[0]).toEqual(leaf)
 		expect(cyclic.children[1]).toBe(cyclic)
+	})
+
+	it('reads "- - *" back to the same lists, which one bullet writes as the rule "- - -"', () => {
+		const lists = firstBlock('- - *')
+		expect(lists).toEqual(buildItemList(buildItemList(buildItemList())))
+		expect(firstBlock('- - -')).toEqual({ element: 'rule' })
+		expect(renderMarkdown(lists)).toBe('- * - ')
+		expect(firstBlock(renderMarkdown(lists))).toEqual(lists)
 	})
 
 	it('records ordered and table-text folds via handler factories', () => {

@@ -45,6 +45,9 @@ import {
 	collectBacktickRuns,
 	collectEmphasisBounds,
 	collectInlineBounds,
+	extractHTMLCondition,
+	HTML_BLOCK_NAMES,
+	HTML_LITERAL_NAMES,
 	LINK_LABEL_LIMIT,
 	LINK_PARENTHESES_LIMIT,
 	locateAutolink,
@@ -113,6 +116,7 @@ import {
 	joinSources,
 	locateEmphasis,
 	locateLink,
+	matchesHTMLClose,
 	matchesOuterPipeRow,
 	mergeProjections,
 	normalizeInlines,
@@ -156,6 +160,7 @@ import {
 	buildCyclicQuote,
 	buildDeepEmphasisInput,
 	buildDeepListInput,
+	buildListChain,
 	buildProjection,
 	buildQuoteChain,
 	cellHandlers,
@@ -502,15 +507,16 @@ describe('trimSource / normalizeParagraphLine', () => {
 		})
 	})
 
-	it('maps a normalized hard-break suffix to the whole trailing-space run', () => {
-		const source = splitLines('  text   \r\nnext')[0]
+	it('keeps the trailing run of an interior line as written and strips that of a last line', () => {
+		const source = splitLines('  text \t  \r\nnext')[0]
 		if (source === undefined) throw new Error('expected a source line')
 		expect(normalizeParagraphLine(source, true)).toEqual({
-			text: 'text  ',
-			segments: [
-				{ offset: 0, start: 2, end: 6 },
-				{ offset: 4, start: 6, end: 9 },
-			],
+			text: 'text \t  ',
+			segments: [{ offset: 0, start: 2, end: 10 }],
+		})
+		expect(normalizeParagraphLine(source, false)).toEqual({
+			text: 'text',
+			segments: [{ offset: 0, start: 2, end: 6 }],
 		})
 	})
 })
@@ -991,6 +997,29 @@ describe('splitBarePipeSources', () => {
 		if (uniform === undefined) throw new Error('expected uniform pipe row')
 		expect(matchesOuterPipeRow(uniform)).toBe(true)
 	})
+
+	it.each([
+		['<b c="`"> | \\`\\`', ['<b c="`"> ', ' \\`\\`']],
+		['<b c="\\|\\*`"> | `', ['<b c="|\\*`"> ', ' `']],
+		['<b c="d|e`"> | f', ['<b c="d', 'e`"> ', ' f']],
+		['\\<b c="`"> | `', ['\\<b c="`"> | `']],
+		['`<b c="`"> | `', ['`<b c="`"> ', ' `']],
+	])('steps over a raw tag of %j that holds no unescaped pipe', (row, cells) => {
+		const texts = splitBarePipeSources({ text: row, segments: [] }).map((cell) => cell.text)
+		expect(texts).toEqual(cells)
+	})
+
+	it.each(['<!-- ', '<!-- |', '<b c="`" d="|', '<b> \\| '])(
+		'splits repeated %j at a cost that grows with the length',
+		(part) => {
+			expect(
+				measureCostRatio(
+					(length) => part.repeat(Math.ceil(length / part.length)) + '|-->',
+					(text) => splitBarePipeSources({ text, segments: [] }),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
 })
 
 describe('startsBlock', () => {
@@ -1016,6 +1045,12 @@ describe('startsBlock', () => {
 
 	it('recognizes a table start (header + delimiter row)', () => {
 		expect(startsBlock(['a | b', '- | -'], 0)).toBe(true)
+	})
+
+	it('recognizes every HTML block start except a complete tag', () => {
+		for (const line of ['<pre>', '<!--', '<?', '<!a', '<![CDATA[', '</div'])
+			expect([line, startsBlock([line], 0)]).toEqual([line, true])
+		expect(startsBlock(['<b>'], 0)).toBe(false)
 	})
 
 	it('rejects a plain paragraph line', () => {
@@ -1473,6 +1508,89 @@ describe('locateHTMLTag', () => {
 	})
 })
 
+describe('extractHTMLCondition', () => {
+	it.each([
+		['<pre>', 'literal'],
+		['<SCRIPT src="a">b', 'literal'],
+		['<style', 'literal'],
+		['<textarea\tb', 'literal'],
+		['<!--', 'comment'],
+		['<!-->a', 'comment'],
+		['<?a', 'instruction'],
+		['<!a', 'declaration'],
+		['<!DOCTYPE html>', 'declaration'],
+		['<![CDATA[', 'cdata'],
+		['<div', 'block'],
+		['</DIV>a', 'block'],
+		['<hr/>a', 'block'],
+		['<h1 a', 'block'],
+		['   <td\t', 'block'],
+		['<b>', 'complete'],
+		['</b >\t ', 'complete'],
+		['<a-b c="d>" e/>', 'complete'],
+		['<div-a>', 'complete'],
+		['</pre>', 'complete'],
+	])('returns the condition %j starts', (line, condition) => {
+		expect(extractHTMLCondition(line)).toBe(condition)
+	})
+
+	it.each([
+		'',
+		'a <div>',
+		'    <div>',
+		'\t<div>',
+		'<',
+		'< div>',
+		'<div-a',
+		'<div/',
+		'<div_>',
+		'<divs',
+		'<pre/>',
+		'<pre-a',
+		'<pre_>',
+		'<b> a',
+		'<b',
+		'<b c=>',
+		'</b c>',
+		'<!1>',
+		'<![cdata[a]]>',
+		'<https://a.example>',
+		'\\<div>',
+	])('returns nothing for %j', (line) => {
+		expect(extractHTMLCondition(line)).toBeUndefined()
+	})
+
+	it('reads every listed name in any letter case', () => {
+		const names =
+			'address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul'
+		expect(HTML_BLOCK_NAMES).toEqual(names.split(' '))
+		for (const name of names.split(' '))
+			for (const line of [`<${name}`, `</${name.toUpperCase()}/>`])
+				expect([line, extractHTMLCondition(line)]).toEqual([line, 'block'])
+		for (const name of HTML_LITERAL_NAMES)
+			expect([name, extractHTMLCondition(`<${name.toUpperCase()} `)]).toEqual([name, 'literal'])
+	})
+})
+
+describe('matchesHTMLClose', () => {
+	it.each([
+		['literal', 'a</PRE>b', '</pre >'],
+		['literal', '</script>', '</b>'],
+		['literal', '</style>', '<style>'],
+		['literal', '</textarea>', ''],
+		['comment', 'a-->b', '-- >'],
+		['instruction', 'a?>b', '>'],
+		['declaration', 'a>b', 'a'],
+		['cdata', 'a]]>b', ']>'],
+		['block', ' \t', '</div>'],
+		['block', '', '\u00a0'],
+		['complete', '', '</b>'],
+	] as const)('ends the condition %s at %j and not at %j', (condition, end, line) => {
+		expect(matchesHTMLClose(end, condition)).toBe(true)
+		expect(matchesHTMLClose(line, condition)).toBe(false)
+	})
+})
+
 describe('collectBacktickRuns', () => {
 	it('maps each run length to the start of its last whole run in the window', () => {
 		expect([...collectBacktickRuns('`a``b`c```', 0, 10)]).toEqual([
@@ -1571,6 +1689,13 @@ describe('scanMarkdownInline — bounds', () => {
 		})
 		expect(collectEmphasisBounds('*a [b*](c)*', 0, 11).get(0)?.close).toBe(10)
 		expect(collectEmphasisBounds('*a <b c="*">*', 0, 13).get(0)?.close).toBe(12)
+	})
+
+	it('reads a run that ends in two spaces before a line break as a hard break', () => {
+		const rows = ['  \nb', '\t  \nb', '  \t\nb', ' \nb', '  b'].map(
+			(text) => scanMarkdownInline({ text, segments: [] }, 0, text.length, undefined, 0)?.end,
+		)
+		expect(rows).toEqual([3, 4, undefined, undefined, undefined])
 	})
 
 	it('pairs emphasis from the bounds it receives', () => {
@@ -2061,9 +2186,55 @@ describe('renderMarkdown — links and definitions', () => {
 		'\\+\tb',
 		'\\+\nb',
 		'1\\.\nb',
+		`${'- '.repeat(MAX_DEPTH / 2)}[x]: /b "c"`,
+		`${'> '.repeat(MAX_DEPTH - 2)}- [x]: /b`,
+		'\\-- -',
+		'\\--\t-',
+		'a \\| b\n-|-',
+		'a \\| b\n:-|-',
+		'a \\| b\n\\|-|-',
+		'a \\| b  \n- | -',
+		'| a |\n| - |\n| \\|- |',
+		'| a |\n| - |\n| *b*\\|-|',
 	])('reads back %j to the same tree', (input) => {
 		const document = parseMarkdown(input)
 		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('writes the words of a capped node before each definition it holds', () => {
+		const entry: BlockNode = {
+			element: 'list',
+			ordered: false,
+			start: 1,
+			items: [
+				{
+					element: 'entry',
+					children: [
+						{ element: 'definition', label: 'x', href: '/b' },
+						{ element: 'paragraph', children: [{ element: 'text', value: '*c*' }] },
+						{ element: 'definition', label: 'y', href: '/d', title: 'e' },
+					],
+				},
+			],
+		}
+		const document: MarkdownDocument = {
+			element: 'document',
+			children: [buildListChain(entry, MAX_DEPTH / 2 - 1)],
+		}
+		expect(renderMarkdown(document)).toBe(
+			`${'- * '.repeat(MAX_DEPTH / 4)}\\*c\\*\n\n${' '.repeat(MAX_DEPTH)}[x]: /b\n\n${' '.repeat(MAX_DEPTH)}[y]: /d "e"`,
+		)
+	})
+
+	it('escapes an angle bracket that ends the words of a capped node', () => {
+		const document = parseMarkdown(`${'> '.repeat(MAX_DEPTH - 2)}\\<*https://a.example*>`)
+		expect(flattenText(parseMarkdown(renderMarkdown(document)))).toBe(flattenText(document))
+	})
+
+	it('escapes the first character of a table delimiter line', () => {
+		expect(escapeMarkdownText('a | b\n:-|-', false)).toBe('a | b\n\\:-|-')
+		expect(escapeMarkdownText('|-|', false)).toBe('\\|-|')
+		expect(escapeMarkdownText(':', false)).toBe(':')
 	})
 
 	it('writes a definition that stands at the depth cap', () => {
@@ -3857,6 +4028,25 @@ describe('htmlToMarkdown — titles', () => {
 						title: 'e',
 						children: [{ element: 'text', value: 'f' }],
 					},
+				],
+			},
+		])
+	})
+
+	it.each([
+		{ value: '/my file.png', address: '/my%20file.png' },
+		{ value: ' \n/a \t', address: '/a' },
+		{ value: '/a\u00a0', address: '/a\u00a0' },
+		{ value: ' java\tscript:x', address: '' },
+		{ value: 'java script:x', address: 'java%20script:x' },
+	])('reads the address $value as $address', ({ value, address }) => {
+		const html = `<a href="${value}">t</a><img src="${value}">`
+		expect(projectHTML(html).children).toEqual([
+			{
+				element: 'paragraph',
+				children: [
+					{ element: 'link', href: address, children: [{ element: 'text', value: 't' }] },
+					{ element: 'image', src: address, children: [] },
 				],
 			},
 		])

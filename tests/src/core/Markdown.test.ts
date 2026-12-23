@@ -380,7 +380,7 @@ describe('Markdown — reduce', () => {
 })
 
 describe('Markdown — fold', () => {
-	it('reconstructs a total node count matching reduce from a 15-key handler table', () => {
+	it('reconstructs a total node count matching reduce from a total handler table', () => {
 		const markdown = new Markdown(
 			'# Title\n\npara with **bold** text, [a link](x), and ![an image](x.png).  \nNext.',
 		)

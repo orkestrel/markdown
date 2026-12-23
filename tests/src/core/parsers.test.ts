@@ -1,3 +1,4 @@
+import type { BlockNode } from '@src/core'
 import { blockCases, cases as malformedCases, verifyLayoutSpans } from '../../setup.js'
 import { describe, expect, it } from 'vitest'
 import {
@@ -17,16 +18,21 @@ import {
 	buildDeepEmphasisInput,
 	buildDeepListInput,
 	buildDeepQuoteInput,
+	buildItemList,
+	buildListChain,
+	buildParagraph,
 	firstBlock,
 	inlineText,
 	listUnmappedElements,
 	LINK_CASES,
 	PLAIN_CASES,
 	TAB_BLOCKS,
+	countHandlers,
 } from '../../setup.js'
 import {
 	flattenLayoutText,
 	flattenText,
+	foldMarkdownTree,
 	isLinkNode,
 	parseBlocks,
 	parseCSVLayout,
@@ -37,6 +43,8 @@ import {
 	parseInline,
 	parseMarkdownProvenance,
 	renderMarkdown,
+	renderMarkdownHTML,
+	rewriteMarkdownDocument,
 	splitLines,
 	walkMarkdownNodes,
 } from '@src/core'
@@ -395,10 +403,440 @@ describe('parseMarkdown — link reference definitions', () => {
 	})
 })
 
+describe('parseMarkdown — raw HTML blocks', () => {
+	it.each([
+		['literal', '  <pre a="b">\n*c*\n\n&amp; </script> d', '\n'],
+		['comment', '<!-- *a*\n\nb --> *c*', '\n'],
+		['comment', '<!-->', '\n'],
+		['instruction', '<?a\n\n*b* ?>', '\n'],
+		['declaration', '<!DOCTYPE\n\nhtml>', '\n'],
+		['cdata', '<![CDATA[\n\n*a* ]]>', '\n'],
+		['block', '   </div\n  *a*\n\u00a0', '\n \t\n'],
+		['complete', '<b c="d">\n*e*\n\t</b>', '\n\n'],
+	])('keeps a %s block %j verbatim', (_condition, value, gap) => {
+		for (const eol of ['\n', '\r\n']) {
+			const source = value.replaceAll('\n', eol)
+			const markdown = `x\n\n${source}${gap}*y*`
+			const [document, spans] = parseMarkdownProvenance(markdown)
+			expect(document.children).toEqual([
+				{ element: 'paragraph', children: [{ element: 'text', value: 'x' }] },
+				{ element: 'html', value },
+				{
+					element: 'paragraph',
+					children: [
+						{ element: 'emphasis', strong: false, children: [{ element: 'text', value: 'y' }] },
+					],
+				},
+			])
+			const block = document.children[1]
+			const span = block === undefined ? undefined : spans.get(block)
+			expect(span).toEqual({ start: 3, end: 3 + source.length })
+			expect(listUnmappedElements(document, spans)).toEqual([])
+		}
+	})
+
+	it.each(['<pre>', '<!-- ', '<?', '<!a', '<![CDATA['])(
+		'runs %j without its end to the end of the container',
+		(opener) => {
+			const value = `${opener}\n\n*a*\n# b`
+			expect(parseMarkdown(`${value}\n\n \n`).children).toEqual([{ element: 'html', value }])
+			const quoted = value.replaceAll('\n', '\n> ')
+			expect(parseMarkdown(`> ${quoted}\n\nc`).children).toEqual([
+				{ element: 'blockquote', children: [{ element: 'html', value }] },
+				{ element: 'paragraph', children: [{ element: 'text', value: 'c' }] },
+			])
+			const listed = value.replaceAll('\n', '\n  ')
+			expect(parseMarkdown(`- ${listed}\n- c`).children).toEqual([
+				{
+					element: 'list',
+					ordered: false,
+					start: 1,
+					items: [
+						{ element: 'entry', children: [{ element: 'html', value }] },
+						{
+							element: 'entry',
+							children: [{ element: 'paragraph', children: [{ element: 'text', value: 'c' }] }],
+						},
+					],
+				},
+			])
+		},
+	)
+
+	it.each(['<pre>', '<!-- b', '<?b', '<!b', '<![CDATA[', '</div>'])(
+		'lets %j interrupt a paragraph and a table',
+		(line) => {
+			expect(parseMarkdown(`a\n${line}`).children).toEqual([
+				{ element: 'paragraph', children: [{ element: 'text', value: 'a' }] },
+				{ element: 'html', value: line },
+			])
+			const table = parseMarkdown(`| a |\n| - |\n| b |\n${line} |\n| c |`)
+			expect(table.children.map((block) => block.element)).toEqual(['table', 'html'])
+		},
+	)
+
+	it('leaves a complete tag inside a paragraph', () => {
+		const document = parseMarkdown('a\n<b>\n# h\n[x]: /u\n\n[x]')
+		expect(document.children.map((block) => block.element)).toEqual([
+			'paragraph',
+			'heading',
+			'definition',
+			'paragraph',
+		])
+		expect(assertParagraphNode(document.children[0]).children).toEqual([
+			{ element: 'text', value: 'a\n' },
+			{ element: 'tag', value: '<b>' },
+		])
+	})
+
+	it('reads a complete tag before a delimiter line as a header only under a paragraph', () => {
+		const header = '<i d="|">\n-|-'
+		const elements = [`a\n${header}`, `a\n\n${header}`].map((input) =>
+			parseMarkdown(input).children.map((block) => block.element),
+		)
+		expect(elements).toEqual([
+			['paragraph', 'table'],
+			['paragraph', 'html'],
+		])
+	})
+
+	it('reads no definition inside an HTML block', () => {
+		expect(parseMarkdown('<div>\n[x]: /u\n\n[x]').children).toEqual([
+			{ element: 'html', value: '<div>\n[x]: /u' },
+			{ element: 'paragraph', children: [{ element: 'text', value: '[x]' }] },
+		])
+	})
+
+	it.each([
+		['- <div>\n**a**', ['list', 'paragraph']],
+		['- - <div>\n**a**', ['list', 'paragraph']],
+		['1. > <!-- b\n   > c\n**a**', ['list', 'paragraph']],
+		['- <!-- b\na', ['list', 'paragraph']],
+		['- b\n\n  <i>\na', ['list', 'paragraph']],
+		['- # b\n  <i>\na', ['list', 'paragraph']],
+		['- | b |\n  | - |\n  | c |\n  <i>\na', ['list', 'paragraph']],
+		['- | b |\n  | - |\n  <i d="|">\na', ['list', 'paragraph']],
+		['- <!-- b -->\na', ['list', 'paragraph']],
+		['- <pre>\n  </pre>\na', ['list', 'paragraph']],
+		['- - ```\na', ['list', 'paragraph']],
+		['- - ```\n  b\na', ['list']],
+		['- - # b\n  <i>\na', ['list', 'paragraph']],
+		['- <!-- b -->\n  c\na', ['list']],
+		['- b\nc\n  <i>\na', ['list']],
+		['- > <div>\n  b\na', ['list']],
+		['- - <div>\n  b\na', ['list']],
+		['- ```\n  <div>\n  ```\n  b\na', ['list']],
+		['- 1. b\n     <div>\n\n  c\na', ['list']],
+	])(
+		'continues an item of %j lazily only without an open HTML block or fence',
+		(input, elements) => {
+			expect(parseMarkdown(input).children.map((block) => block.element)).toEqual(elements)
+		},
+	)
+
+	const heading: BlockNode = {
+		element: 'heading',
+		level: 1,
+		children: [{ element: 'text', value: 'h' }],
+	}
+	const strong: BlockNode = {
+		element: 'paragraph',
+		children: [{ element: 'emphasis', strong: true, children: [{ element: 'text', value: 'a' }] }],
+	}
+	const table: BlockNode = {
+		element: 'table',
+		header: [[{ element: 'text', value: 'a' }]],
+		align: [null],
+		rows: [],
+	}
+	const bar: BlockNode = {
+		element: 'table',
+		header: [[{ element: 'text', value: '<i d="' }], [{ element: 'text', value: '">' }]],
+		align: [null, null],
+		rows: [],
+	}
+	const lazy: BlockNode = {
+		element: 'paragraph',
+		children: [
+			{ element: 'text', value: 'b\n' },
+			{ element: 'tag', value: '<i>' },
+			{ element: 'text', value: '\na' },
+		],
+	}
+	const ordered: BlockNode = {
+		element: 'list',
+		ordered: true,
+		start: 1,
+		items: [{ element: 'entry', children: [buildParagraph('b')] }],
+	}
+	const inner: BlockNode = {
+		element: 'paragraph',
+		children: [
+			{ element: 'text', value: 'c\n' },
+			{ element: 'tag', value: '<div>' },
+			{ element: 'text', value: '\na' },
+		],
+	}
+
+	it.each<readonly [string, readonly BlockNode[]]>([
+		['- <div>\n  \u00a0\n  *a*', [buildItemList({ element: 'html', value: '<div>\n\u00a0\n*a*' })]],
+		[
+			'- <pre>\n      \n  a\n  </pre>',
+			[buildItemList({ element: 'html', value: '<pre>\n    \na\n</pre>' })],
+		],
+		['[a]: /b\n<i d="|">\n-|-', [{ element: 'definition', label: 'a', href: '/b' }, bar]],
+		['# h\n<i d="|">\n-|-', [heading, { element: 'html', value: '<i d="|">\n-|-' }]],
+		['| a |\n| - |\n<i d="|">\nb', [table, { element: 'html', value: '<i d="|">\nb' }]],
+		['| a |\n| - |\n<i d="|">', [table, { element: 'html', value: '<i d="|">' }]],
+		['- # h\n<b>\n*a*', [buildItemList(heading), { element: 'html', value: '<b>\n*a*' }]],
+		['-\n<b>\n*a*', [buildItemList(), { element: 'html', value: '<b>\n*a*' }]],
+		['- ```\nb', [buildItemList({ element: 'fence', code: '' }), buildParagraph('b')]],
+		['- <div>\n**a**', [buildItemList({ element: 'html', value: '<div>' }), strong]],
+		['- - <div>\n**a**', [buildListChain({ element: 'html', value: '<div>' }, 2), strong]],
+		['- b\n  <i>\na', [buildItemList(lazy)]],
+		[
+			'- b\n  ===\n  <i>\na',
+			[
+				buildItemList(
+					{ element: 'heading', level: 1, children: [{ element: 'text', value: 'b' }] },
+					{ element: 'html', value: '<i>' },
+				),
+				buildParagraph('a'),
+			],
+		],
+		[`${'- '.repeat(MAX_DEPTH)}<div>\na`, [buildListChain(buildParagraph('<div>\na'), MAX_DEPTH)]],
+		['- 1. b\n\n  c\n        <div>\na', [buildItemList(ordered, inner)]],
+	])('reads every block of %j', (input, children) => {
+		expect(parseMarkdown(input).children).toEqual(children)
+	})
+})
+
+describe('parseInline — raw HTML tags', () => {
+	it.each([
+		'<a b=\'`\' c="[x](y)">',
+		'</b >',
+		'<!-- *a* `b -->',
+		'<!-->',
+		'<!--->',
+		'<?a *b* ?>',
+		'<!A &amp; \\*b*>',
+		'<![CDATA[*a* > ]]>',
+		'<a  \nb="c">',
+		'<!-- a  \nb -->',
+		'<a \nb="c">',
+		'<a\t\nb="c">',
+		'<a    \nb="c">',
+		'<!-- a \nb -->',
+		'<!-- a\t\nb -->',
+		'<!-- a    \nb -->',
+	])('reads %j as one tag', (value) => {
+		const [document, spans] = parseMarkdownProvenance(`x ${value} *y*`)
+		const children = assertParagraphNode(document.children[0]).children
+		expect(children).toEqual([
+			{ element: 'text', value: 'x ' },
+			{ element: 'tag', value },
+			{ element: 'text', value: ' ' },
+			{ element: 'emphasis', strong: false, children: [{ element: 'text', value: 'y' }] },
+		])
+		const tag = children[1]
+		expect(tag === undefined ? undefined : spans.get(tag)).toEqual({
+			start: 2,
+			end: 2 + value.length,
+		})
+	})
+
+	it.each(['a < b >', '<1>', '<b', '<a b="c"d>', '</a b>', '<!-- a', '<?a>', '\\<b>', '<\u00e9>'])(
+		'leaves %j as text',
+		(value) => {
+			expect(parseInline(value)).toEqual([
+				{ element: 'text', value: value.startsWith('\\') ? value.slice(1) : value },
+			])
+		},
+	)
+
+	it('reads a tag inside emphasis, a link, an image, a heading, and a cell', () => {
+		const tag = { element: 'tag', value: '<b>' }
+		const [emphasis, link, image] = parseInline('*<b>*[<b>](/c)![<b>](/d)')
+		expect(emphasis).toEqual({ element: 'emphasis', strong: false, children: [tag] })
+		expect(link).toEqual({ element: 'link', href: '/c', children: [tag] })
+		expect(image).toEqual({ element: 'image', src: '/d', children: [tag] })
+		expect(firstBlock('# <b>')).toEqual({ element: 'heading', level: 1, children: [tag] })
+		expect(assertTableNode(firstBlock('| <b> |\n| - |')).header).toEqual([[tag]])
+	})
+})
+
+describe('raw HTML — projections', () => {
+	const source = '<div>\n*a* &amp;\n</div>\n\nb <i c="&amp;"> d'
+
+	it.each([
+		'<a  \nb="c">',
+		'x <a  \nb="c"> y',
+		'x <!-- a  \nb -->',
+		source,
+		'<!-- a\n\n  b\n\n-->\nc',
+		'<pre>\n\n*a*',
+		'> <pre>\n>\n>  *a*\n\nb',
+		'- <pre>\n\n    a\n- b',
+		'-  <pre>\n   \ta\n   </pre>\n   b',
+		'- a\n\n   <pre>\n  b',
+		'-\n   <div>\n   a',
+		'- -\n      <div>\n     a',
+		'    <div>',
+		'    <b>\n    </b>',
+		'a\n    <div>',
+		'a\n    <div> *b*',
+		'-     <div>',
+		'10.      <!-- a\n          # b -->',
+		'> a *<!-- b\n>     - c -->*',
+		'x <!--\n    a|b\n    -|-\n-->',
+		'    <!--\na|b\n    -|-\n-->',
+		'x <a\n    >',
+		'x <!--\n    ===\n-->',
+		'-    a\n\n    <div>',
+		'-    a\n***\n    <div>',
+		'-    a\n\n   <pre>b</pre>',
+		'- a\n* b\n***\n    <div>',
+		'-    a\n+    b\n\n    <div>',
+		'> -    a\n>\n>     <!-- b\n> c -->',
+		'- -    a\n\n      <div> b',
+		'-    | a |\n     | - |\n\n    <div>',
+		' -\n  <pre>x</pre>',
+		'   -\n      <pre>x</pre>\n   <pre>y</pre>',
+		'   -     <div>\n   <pre>y</pre>',
+		'-    a\n\n    <!-- b\nc -->\n===',
+		'1.   a\n\n    <div>',
+		'-    a\n\n    <b>\nx\n===',
+		'-    a\n+    b\n-    c\n\n    <div>',
+		'- -    a\n\n       <div>\n\n  b',
+		'- a |\n\n-\n   <pre>x</pre>',
+		'- - *\n       <pre>x</pre>',
+		'- |\n\n-',
+		'- - *',
+		'1. - - *',
+		'# a&#10;',
+		'## a&#10;',
+		'### a&#10;b',
+		'# &#10;a',
+		'## a&#10;&#10;b',
+		'a  \n&#10;b\n===',
+		'a&#10;  \nb\n===',
+		'| a&#10;b |\n| - |\n| &#10;c |',
+		'a\nb &#124;\n---',
+		'x\n<b c="`"> | ``\n---',
+		'x\n<b>|-\n-',
+		'[a\n    <div>]: /u',
+		'[a\n    # b]: /u',
+		'- ***',
+		'1. ***\n   a',
+		'`  a  `',
+		'*a \\<*.b@c.dev>',
+		'999999999. a\n999999999. b',
+		'- a\n\n<b> c',
+		'x <a\nb="c">\n===',
+		'x <!-- a\n    # b -->\n---',
+		'<b>\n\n<i> a',
+		'| a |\n| - |\n| <b c="d\\|e"> `f` |',
+		'| a | b |\n| - | - |\n| <b c="`"> | ``d`` |',
+		'| a | b |\n| - | - |\n| <b c="`"> | `` |',
+		'| a | b |\n| - | - |\n| [m](/n "`") <b c="`"> | <i d="`"> |',
+		'| a | b |\n| - | - |\n| <b c="`"> | `d` |',
+		'*<b>*[<b>](/c)![<b>](/d)',
+		'\\<<b>',
+		'<b>\\-|-',
+	])('reads %j back to the same tree', (input) => {
+		const document = parseMarkdown(input)
+		const rendered = renderMarkdown(document)
+		expect(parseMarkdown(rendered)).toEqual(document)
+		expect(renderMarkdown(parseMarkdown(rendered))).toBe(rendered)
+	})
+
+	it.each([
+		['*a*_b_', '*a**b*'],
+		['*a **b**c*', '*a __b__c*'],
+		['***a***b', '*__a__*b'],
+		['&#32;&#32;- b', '  - b'],
+		['a&#10;&#10;b', 'a\n\nb'],
+		['x\n`a|b`|-\n---', 'x\n`a|b`&#124;-\n---'],
+	])('writes %j as a known limit of the round trip', (input, rendered) => {
+		const document = parseMarkdown(input)
+		expect(renderMarkdown(document)).toBe(rendered)
+		expect(parseMarkdown(rendered)).not.toEqual(document)
+	})
+
+	it('writes the value of a block and of a tag verbatim', () => {
+		expect(renderMarkdown(parseMarkdown(source))).toBe(source)
+	})
+
+	it('counts raw HTML as text and mounts no authored element', () => {
+		const document = parseMarkdown(source)
+		expect(flattenText(document)).toBe('<div>\n*a* &amp;\n</div>b <i c="&amp;"> d')
+		expect(renderMarkdownHTML(document)).toBe(
+			'<p>&lt;div&gt;\n*a* &amp;amp;\n&lt;/div&gt;</p><p>b &lt;i c="&amp;amp;"&gt; d</p>',
+		)
+	})
+
+	it('folds and rewrites both nodes', () => {
+		const document = parseMarkdown('<div>\n\na <i>')
+		expect(foldMarkdownTree(document, countHandlers)).toBe(5)
+		const [rewritten] = rewriteMarkdownDocument(document, (node) =>
+			node.element === 'html' || node.element === 'tag' ? { ...node, value: '<hr>' } : node,
+		)
+		expect(renderMarkdown(rewritten)).toBe('<hr>\n\na <hr>')
+		const [refused] = rewriteMarkdownDocument(document, (node) =>
+			node.element === 'html'
+				? { element: 'tag', value: '<b>' }
+				: node.element === 'tag'
+					? { element: 'html', value: '<b>' }
+					: node,
+		)
+		expect(refused).toEqual(document)
+	})
+})
+
 describe('parseMarkdown — white space at line ends', () => {
 	it('keeps a no-break space before a line break', () => {
 		expect(flattenText(parseMarkdown('a\u00a0\nb'))).toBe('a\u00a0\nb')
 		expect(flattenText(parseMarkdown('- a\nb\u00a0\nc'))).toBe('a\nb\u00a0\nc')
+	})
+
+	it('keeps the white space before a line break inside a code span', () => {
+		expect(parseMarkdown('x `a \nb`').children).toEqual([
+			{
+				element: 'paragraph',
+				children: [
+					{ element: 'text', value: 'x ' },
+					{ element: 'code', value: 'a  b' },
+				],
+			},
+		])
+	})
+
+	it.each([
+		['a \nb', 'a\nb'],
+		['a\t\nb', 'a\nb'],
+		['a  \t\nb', 'a\nb'],
+		['- a\nb \nc', 'a\nb\nc'],
+	])('drops the white space before the line break of %j', (input, text) => {
+		const [document, spans] = parseMarkdownProvenance(input)
+		expect(flattenText(document)).toBe(text)
+		expect([...walkMarkdownNodes(document)].map((node) => node.element)).not.toContain('break')
+		expect(listUnmappedElements(document, spans)).toEqual([])
+	})
+
+	it('spans the dropped run with the text after it', () => {
+		const [document, spans] = parseMarkdownProvenance('`a` \nb')
+		const [, text] = assertParagraphNode(document.children[0]).children
+		expect(text).toEqual({ element: 'text', value: '\nb' })
+		expect(text === undefined ? undefined : spans.get(text)).toEqual({ start: 3, end: 6 })
+	})
+
+	it('reads a run that ends in two spaces as a hard break that spans the whole run', () => {
+		for (const run of ['  ', '    ', '\t  ']) {
+			const [document, spans] = parseMarkdownProvenance(`a${run}\nb`)
+			const [text, line] = assertParagraphNode(document.children[0]).children
+			expect([text, line]).toEqual([{ element: 'text', value: 'a' }, { element: 'break' }])
+			expect(line === undefined ? undefined : spans.get(line)?.start).toBe(1)
+		}
 	})
 
 	it('strips no Unicode white space after a quote marker', () => {

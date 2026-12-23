@@ -6,6 +6,8 @@ import type {
 	CodeSpanNode,
 	DefinitionNode,
 	EmphasisNode,
+	HTMLBlockNode,
+	HTMLTagNode,
 	HeadingNode,
 	ImageNode,
 	InlineNode,
@@ -178,6 +180,21 @@ export function isDefinitionNode(node: MarkdownNode): node is DefinitionNode {
 	return node.element === 'definition'
 }
 
+/**
+ * Determines whether a node is a raw HTML block.
+ *
+ * @param node - The AST node to test
+ * @returns True if the node is an {@link HTMLBlockNode}; false otherwise
+ *
+ * @example
+ * ```ts
+ * isHTMLBlockNode({ element: 'html', value: '<div>' }) // true
+ * ```
+ */
+export function isHTMLBlockNode(node: MarkdownNode): node is HTMLBlockNode {
+	return node.element === 'html'
+}
+
 // === Inline guards
 
 /**
@@ -274,6 +291,21 @@ export function isImageNode(node: MarkdownNode): node is ImageNode {
 	return node.element === 'image'
 }
 
+/**
+ * Determines whether a node is a raw inline HTML tag.
+ *
+ * @param node - The AST node to test
+ * @returns True if the node is an {@link HTMLTagNode}; false otherwise
+ *
+ * @example
+ * ```ts
+ * isHTMLTagNode({ element: 'tag', value: '<b>' }) // true
+ * ```
+ */
+export function isHTMLTagNode(node: MarkdownNode): node is HTMLTagNode {
+	return node.element === 'tag'
+}
+
 // === From-unknown AST guards
 //
 // The preceding node guards narrow an already-parsed MarkdownNode by its `element`
@@ -292,7 +324,7 @@ export function isImageNode(node: MarkdownNode): node is ImageNode {
 
 /**
  * Determines whether an arbitrary value is a valid {@link InlineNode} — a text
- * run, emphasis, code span, hard break, link, or image, recursively validated.
+ * run, emphasis, code span, hard break, link, image, or raw HTML tag, recursively validated.
  *
  * @remarks
  * Total: never throws, even on cyclic or pathologically deep input — every
@@ -319,6 +351,7 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
 	}),
 	recordOf({ element: literalOf('code'), value: isString }),
 	recordOf({ element: literalOf('break') }),
+	recordOf({ element: literalOf('tag'), value: isString }),
 	recordOf(
 		{
 			element: literalOf('link'),
@@ -341,8 +374,8 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
 
 /**
  * Determines whether an arbitrary value is a valid {@link BlockNode} — a
- * heading, paragraph, list, table, code block, blockquote, thematic break, or
- * link reference definition, recursively validated.
+ * heading, paragraph, list, table, code block, blockquote, thematic break, link
+ * reference definition, or raw HTML block, recursively validated.
  *
  * @remarks
  * Total: never throws, even on cyclic or pathologically deep input — every
@@ -385,6 +418,7 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 	]),
 	recordOf({ element: literalOf('blockquote'), children: arrayOf(lazyOf(() => isBlockNode)) }),
 	recordOf({ element: literalOf('rule') }),
+	recordOf({ element: literalOf('html'), value: isString }),
 	recordOf({ element: literalOf('definition'), label: isString, href: isString, title: isString }, [
 		'title',
 	]),

@@ -52,6 +52,38 @@ export const codeSpanShape = objectShape({
 })
 
 /**
+ * Describes the shape of an {@link HTMLTagNode}.
+ *
+ * @example
+ * ```ts
+ * import { createContract } from '@orkestrel/contract'
+ * import { htmlTagShape } from '@src/core'
+ *
+ * createContract(htmlTagShape).is({ element: 'tag', value: '<b>' }) // true
+ * ```
+ */
+export const htmlTagShape = objectShape({
+	element: literalShape(['tag']),
+	value: stringShape(),
+})
+
+/**
+ * Describes the shape of an {@link HTMLBlockNode}.
+ *
+ * @example
+ * ```ts
+ * import { createContract } from '@orkestrel/contract'
+ * import { htmlBlockShape } from '@src/core'
+ *
+ * createContract(htmlBlockShape).is({ element: 'html', value: '<div>' }) // true
+ * ```
+ */
+export const htmlBlockShape = objectShape({
+	element: literalShape(['html']),
+	value: stringShape(),
+})
+
+/**
  * Describes the shape of a {@link LineBreakNode} — a GFM hard line-break leaf.
  *
  * @example

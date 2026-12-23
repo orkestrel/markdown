@@ -1,6 +1,8 @@
 import type {
 	CodeBlockNode,
 	CodeSpanNode,
+	HTMLBlockNode,
+	HTMLTagNode,
 	LineBreakNode,
 	ListItemMatch,
 	TableAlign,
@@ -11,6 +13,8 @@ import type { Infer } from '@orkestrel/contract'
 import {
 	codeBlockShape,
 	codeSpanShape,
+	htmlBlockShape,
+	htmlTagShape,
 	isBlockNode,
 	lineBreakShape,
 	listItemMatchShape,
@@ -120,6 +124,35 @@ describe('codeSpanShape', () => {
 	it('matches CodeSpanNode both ways in Infer<typeof codeSpanShape>', () => {
 		expectTypeOf<Infer<typeof codeSpanShape>>().toEqualTypeOf<CodeSpanNode>()
 		expectTypeOf<CodeSpanNode>().toEqualTypeOf<Infer<typeof codeSpanShape>>()
+	})
+})
+
+describe('htmlBlockShape and htmlTagShape', () => {
+	const block = createContract(htmlBlockShape)
+	const tag = createContract(htmlTagShape)
+
+	it('accepts its own node and rejects the other, a missing value, and an extra key', () => {
+		expect(block.is({ element: 'html', value: '<div>' })).toBe(true)
+		expect(tag.is({ element: 'tag', value: '<b>' })).toBe(true)
+		expect(block.is({ element: 'tag', value: '<b>' })).toBe(false)
+		expect(tag.is({ element: 'html', value: '<div>' })).toBe(false)
+		expect(block.is({ element: 'html' })).toBe(false)
+		expect(tag.is({ element: 'tag', value: 1 })).toBe(false)
+		expect(block.is({ element: 'html', value: '', extra: true })).toBe(false)
+	})
+
+	it('generates values the guard accepts and the parser rebuilds', () => {
+		const value = block.generate(seededRandom(TEST_SEED))
+		expect(block.is(value)).toBe(true)
+		expect(block.parse(value)).toEqual(value)
+		const other = tag.generate(seededRandom(TEST_SEED))
+		expect(tag.is(other)).toBe(true)
+		expect(tag.parse(other)).toEqual(other)
+	})
+
+	it('infers the two node types', () => {
+		expectTypeOf<Infer<typeof htmlBlockShape>>().toEqualTypeOf<HTMLBlockNode>()
+		expectTypeOf<Infer<typeof htmlTagShape>>().toEqualTypeOf<HTMLTagNode>()
 	})
 })
 

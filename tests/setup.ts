@@ -30,6 +30,8 @@ import {
 	isHeadingNode,
 	isThematicBreakNode,
 	isDefinitionNode,
+	isHTMLBlockNode,
+	isHTMLTagNode,
 	isLineBreakNode,
 	isImageNode,
 	isTextRun,
@@ -316,6 +318,16 @@ export function buildListChain(leaf: BlockNode, levels: number): BlockNode {
 	)
 }
 
+/** Builds a paragraph that holds one text node. */
+export function buildParagraph(value: string): BlockNode {
+	return { element: 'paragraph', children: [{ element: 'text', value }] }
+}
+
+/** Builds a bulleted list of one item that holds `children`. */
+export function buildItemList(...children: readonly BlockNode[]): BlockNode {
+	return { element: 'list', ordered: false, start: 1, items: [{ element: 'entry', children }] }
+}
+
 /** Builds a blockquote that holds one paragraph of `text` and then itself. */
 export function buildCyclicQuote(text: string): BlockquoteNode {
 	const children: BlockNode[] = [
@@ -359,6 +371,8 @@ export const countHandlers: MarkdownHandlerMap<number> = {
 	paragraph: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	rule: () => 1,
 	definition: () => 1,
+	html: () => 1,
+	tag: () => 1,
 	blockquote: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	fence: () => 1,
 	list: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
@@ -378,6 +392,8 @@ export const cellHandlers: MarkdownHandlerMap<string> = {
 	paragraph: (_node, children) => children.join(''),
 	rule: () => '',
 	definition: () => '',
+	html: () => '',
+	tag: () => '',
 	blockquote: (_node, children) => children.join(''),
 	fence: () => '',
 	list: (_node, children) => children.join(''),
@@ -397,6 +413,8 @@ export const htmlLikeHandlers: MarkdownHandlerMap<string> = {
 	paragraph: (_node, children) => `<p>${children.join('')}</p>`,
 	rule: () => '<hr>',
 	definition: () => '',
+	html: () => '',
+	tag: () => '',
 	blockquote: (_node, children) => children.join(''),
 	fence: () => '',
 	list: (_node, children) => children.join(''),
@@ -456,6 +474,14 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			order.push(node.element)
 			return node.element
 		},
+		html: (node) => {
+			order.push(node.element)
+			return node.element
+		},
+		tag: (node) => {
+			order.push(node.element)
+			return node.element
+		},
 		blockquote: (node) => {
 			order.push(node.element)
 			return node.element
@@ -510,6 +536,8 @@ export function createTextHandlers(cells: string[]): MarkdownHandlerMap<string> 
 		paragraph: (_, children) => children.join(''),
 		rule: () => '',
 		definition: () => '',
+		html: () => '',
+		tag: () => '',
 		blockquote: (_, children) => children.join(''),
 		fence: () => '',
 		list: (_, children) => children.join(''),
@@ -575,6 +603,8 @@ export const toHTML: MarkdownHandlerMap<string> = {
 	paragraph: (_, children) => `<p>${children.join('')}</p>`,
 	rule: () => '<hr>',
 	definition: () => '',
+	html: () => '',
+	tag: () => '',
 	blockquote: (_, children) => `<blockquote>${children.join('\n')}</blockquote>`,
 	fence: (node) => `<pre><code>${node.code}</code></pre>`,
 	list: (node, children) =>
@@ -596,6 +626,8 @@ export const guideCountHandlers: MarkdownHandlerMap<number> = {
 	paragraph: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	rule: () => 1,
 	definition: () => 1,
+	html: () => 1,
+	tag: () => 1,
 	blockquote: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	fence: () => 1,
 	list: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
@@ -933,6 +965,8 @@ export const samples: readonly Sample[] = [
 	{ name: 'blockquote', node: firstBlock('> q'), guard: isBlockquoteNode },
 	{ name: 'rule', node: firstBlock('---'), guard: isThematicBreakNode },
 	{ name: 'definition', node: firstBlock('[a]: /b "c"'), guard: isDefinitionNode },
+	{ name: 'html', node: firstBlock('<div>'), guard: isHTMLBlockNode },
+	{ name: 'tag', node: assertInlineNode('<b> a'), guard: isHTMLTagNode },
 	{ name: 'text', node: assertInlineNode('plain'), guard: isTextRun },
 	{ name: 'emphasis', node: assertInlineNode('*em*'), guard: isEmphasisNode },
 	{ name: 'code', node: assertInlineNode('`code`'), guard: isCodeSpanNode },
