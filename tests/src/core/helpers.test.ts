@@ -21,6 +21,12 @@ import {
 	createTextHandlers,
 	rewrite,
 	countQuoteDepth,
+	assertListNode,
+	measureCostRatio,
+	readListChain,
+	COST_RATIO_LIMIT,
+	MARKER_LOADS,
+	SPACE_LOADS,
 } from '../../setup.js'
 import {
 	projectMarkdownNode,
@@ -38,6 +44,7 @@ import {
 	scanMarkdownInline,
 	walkMarkdownLines,
 	EMPTY_PROJECTION,
+	LAYOUT_RATIO_PATTERN,
 	coalesceText,
 	splitTextRuns,
 	listChildren,
@@ -221,6 +228,19 @@ describe('sliceSource', () => {
 			segments: [{ offset: 0, start: 4, end: 8 }],
 		}
 		expect(sliceSource(source, 0, 4)).toEqual(source)
+	})
+
+	it('maps an empty range to its one original position', () => {
+		const source: MarkdownSource = {
+			text: 'a_b',
+			segments: [
+				{ offset: 0, start: 4, end: 5 },
+				{ offset: 2, start: 8, end: 9 },
+			],
+		}
+		expect(sliceSource(source, 0, 0).segments).toEqual([{ offset: 0, start: 4, end: 4 }])
+		expect(sliceSource(source, 2, 2).segments).toEqual([{ offset: 0, start: 8, end: 8 }])
+		expect(sliceSource(source, 3, 3).segments).toEqual([{ offset: 0, start: 9, end: 9 }])
 	})
 
 	it('keeps a fabricated blank source without inventing a segment', () => {
@@ -613,6 +633,41 @@ describe('extractHeading', () => {
 	it('locates trimmed heading text inside the original line', () => {
 		expect(extractHeading('  ##   Title ##  ')).toEqual({ level: 2, text: 'Title', offset: 7 })
 	})
+
+	it('drops only the last closing run and keeps a run that no white space precedes', () => {
+		expect(extractHeading('# a # #')).toEqual({ level: 1, text: 'a #', offset: 2 })
+		expect(extractHeading('# a#')).toEqual({ level: 1, text: 'a#', offset: 2 })
+		expect(extractHeading('# #')).toEqual({ level: 1, text: '#', offset: 2 })
+		expect(extractHeading('# a\u00a0#')).toEqual({ level: 1, text: 'a', offset: 2 })
+	})
+
+	it('keeps a line separator and a paragraph separator as heading text', () => {
+		expect(extractHeading('# a\u2028b')).toEqual({ level: 1, text: 'a\u2028b', offset: 2 })
+		expect(extractHeading('# a\u2029b #')).toEqual({ level: 1, text: 'a\u2029b', offset: 2 })
+	})
+
+	it('refuses a string that holds a line end', () => {
+		expect(extractHeading('# a\nb')).toBeUndefined()
+		expect(extractHeading('# a\rb')).toBeUndefined()
+	})
+
+	it.each(SPACE_LOADS)(
+		'reads a run of $name after the opening marker at a cost that grows with its length',
+		({ build }) => {
+			expect(measureCostRatio((length) => `# ${build(length)}`, extractHeading)).toBeLessThan(
+				COST_RATIO_LIMIT,
+			)
+		},
+	)
+
+	it.each(SPACE_LOADS)(
+		'reads a run of $name after the title at a cost that grows with its length',
+		({ build }) => {
+			expect(measureCostRatio((length) => `# a${build(length)}`, extractHeading)).toBeLessThan(
+				COST_RATIO_LIMIT,
+			)
+		},
+	)
 })
 
 describe('extractFence', () => {
@@ -647,6 +702,32 @@ describe('extractFence', () => {
 	it('rejects a non-fence line', () => {
 		expect(extractFence('plain')).toBeUndefined()
 	})
+
+	it('opens a fence whose info string holds a line separator', () => {
+		expect(extractFence('```js a\u2028b')).toEqual({ marker: '```', lang: 'js' })
+		expect(extractFence('~~~js\u2029b')).toEqual({ marker: '~~~', lang: 'js' })
+	})
+
+	it('refuses a string that holds a line end', () => {
+		expect(extractFence('```js\nb')).toBeUndefined()
+		expect(extractFence('```js\rb')).toBeUndefined()
+	})
+
+	it.each([...SPACE_LOADS, ...MARKER_LOADS])(
+		'reads a run of $name after the marker at a cost that grows with its length',
+		({ build }) => {
+			expect(measureCostRatio((length) => `~~~${build(length)}`, extractFence)).toBeLessThan(
+				COST_RATIO_LIMIT,
+			)
+		},
+	)
+
+	it.each(MARKER_LOADS)(
+		'reads a marker run of $name at a cost that grows with its length',
+		({ build }) => {
+			expect(measureCostRatio(build, extractFence)).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
 })
 
 describe('extractListItem', () => {
@@ -692,6 +773,25 @@ describe('extractListItem', () => {
 	it('rejects an ordinal over 9 digits (outside \\d{1,9})', () => {
 		expect(extractListItem('1234567890. x')).toBeUndefined()
 	})
+
+	it('keeps a line separator as item text', () => {
+		expect(extractListItem('- a\u2028b')?.content).toBe('a\u2028b')
+		expect(extractListItem('1. a\u2029b')?.content).toBe('a\u2029b')
+	})
+
+	it('refuses a string that holds a line end', () => {
+		expect(extractListItem('- a\nb')).toBeUndefined()
+		expect(extractListItem('- a\rb')).toBeUndefined()
+	})
+
+	it.each(SPACE_LOADS)(
+		'reads a run of $name after the marker at a cost that grows with its length',
+		({ build }) => {
+			expect(measureCostRatio((length) => `- ${build(length)}`, extractListItem)).toBeLessThan(
+				COST_RATIO_LIMIT,
+			)
+		},
+	)
 })
 
 describe('stripQuote', () => {
@@ -710,6 +810,13 @@ describe('stripQuote', () => {
 		expect(stripQuote({ text: '   > hi', segments: [{ offset: 0, start: 10, end: 17 }] })).toEqual({
 			text: 'hi',
 			segments: [{ offset: 0, start: 15, end: 17 }],
+		})
+	})
+
+	it('maps the empty content of a bare marker to the position after it', () => {
+		expect(stripQuote({ text: '>', segments: [{ offset: 0, start: 10, end: 11 }] })).toEqual({
+			text: '',
+			segments: [{ offset: 0, start: 11, end: 11 }],
 		})
 	})
 })
@@ -1153,6 +1260,32 @@ describe('collectList', () => {
 				},
 			],
 		})
+	})
+
+	it('keeps every residual character of a tab-indented list chain past the cap', () => {
+		const { node } = collectList(splitLines('- \n  - \n\t- \n\t  - leaf'), 0, MAX_DEPTH - 2)
+		const [leaf, depth] = readListChain(node)
+		expect(depth).toBe(2)
+		expect(leaf).toEqual({
+			element: 'paragraph',
+			children: [{ element: 'text', value: '\n- \n  - leaf' }],
+		})
+	})
+
+	it('records the span of each list and item of a capped chain from its own marker', () => {
+		const source = '- \n  - \n    - leaf'
+		const spans = new Map<MarkdownNode, MarkdownSpan>()
+		const { node } = collectList(splitLines(source), 0, MAX_DEPTH - 2, spans)
+		const inner = assertListNode(node.items[0]?.children[0])
+		const regions = [node, node.items[0], inner, inner.items[0]].map((item) =>
+			item === undefined ? undefined : spans.get(item),
+		)
+		expect(regions).toEqual([
+			{ start: 0, end: source.length },
+			{ start: 0, end: source.length },
+			{ start: 5, end: source.length },
+			{ start: 5, end: source.length },
+		])
 	})
 })
 
@@ -2479,6 +2612,29 @@ describe('projectHTMLNode', () => {
 		).toEqual([{ element: 'image', src: 'x.png', children: [{ element: 'text', value: 'a b' }] }])
 	})
 
+	it('collapses only the white space runs of inline code that hold a line feed', () => {
+		expect(
+			projectHTMLNode({ category: 'element', name: 'code', attributes: [], children: [] }, [
+				buildProjection({ text: 'a  b \r\n\t c\n\nd' }),
+			]).inlines,
+		).toEqual([{ element: 'code', value: 'a  b c d' }])
+	})
+
+	it.each(SPACE_LOADS)(
+		'projects inline code that holds a run of $name at a cost that grows with its length',
+		({ build }) => {
+			expect(
+				measureCostRatio(
+					(length) => `a${build(length)}`,
+					(text) =>
+						projectHTMLNode({ category: 'element', name: 'code', attributes: [], children: [] }, [
+							buildProjection({ text }),
+						]),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
+
 	it('suppresses ix:header, ix:hidden, hidden attributes, and display:none elements', () => {
 		const child = buildProjection({
 			inlines: [{ element: 'text', value: 'hidden' }],
@@ -3093,6 +3249,31 @@ describe('markdown node and scan operations', () => {
 		expect(foldMarkdownNode({ element: 'paragraph', children: [] }, countHandlers, [2, 3])).toBe(6)
 	})
 
+	it('inserts one backslash before a closing marker run', () => {
+		const heading: MarkdownNode = { element: 'heading', level: 1, children: [] }
+		const cases: ReadonlyArray<readonly [string, string]> = [
+			['a #', '# a \\#'],
+			['a ###', '# a \\###'],
+			['#', '# \\#'],
+			['\\#', '# \\#'],
+			['\\###', '# \\#\\##'],
+			['a', '# a'],
+			['', '# '],
+		]
+		for (const [text, rendered] of cases) {
+			expect(renderMarkdownNode(heading, [text], '', 0)).toBe(rendered)
+		}
+	})
+
+	it('renders a heading that holds a marker run at a cost that grows with its length', () => {
+		expect(
+			measureCostRatio(
+				(length) => `${'#'.repeat(length)}x`,
+				(text) => renderMarkdownNode({ element: 'heading', level: 1, children: [] }, [text], '', 0),
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
 	it('retains unchanged nodes and rejects a replacement outside its slot', () => {
 		const original: ParagraphNode = { element: 'paragraph', children: [] }
 		const text: InlineNode = { element: 'text', value: 'hi' }
@@ -3162,6 +3343,18 @@ describe('inline derivations', () => {
 		expect(trimLeading([{ element: 'text', value: ' ' }, node])).toEqual([node])
 		expect(trimTrailing([node, { element: 'text', value: ' ' }])).toEqual([node])
 	})
+
+	it.each(SPACE_LOADS)(
+		'trims after a run of $name at a cost that grows with its length',
+		({ build }) => {
+			expect(
+				measureCostRatio(
+					(length) => `a${build(length)}`,
+					(value) => trimTrailing([{ element: 'text', value }]),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
 
 	it('keeps leading text whitespace after a discarded leading break', () => {
 		expect(
@@ -3318,6 +3511,79 @@ describe('layout helpers', () => {
 			ordinal: 3,
 			indent: 4,
 		})
+	})
+
+	it('keeps the text before a line separator in outline content', () => {
+		for (const [text, content] of [
+			['- ab\u2028cd', 'ab\u2028cd'],
+			['(2) ab\u2028cd', 'ab\u2028cd'],
+			['iv. ab\u2029cd', 'ab\u2029cd'],
+		] as const) {
+			const source: MarkdownSource = {
+				text,
+				segments: [{ offset: 0, start: 0, end: text.length }],
+			}
+			expect(extractOutlineMarker(source)?.content.text).toBe(content)
+		}
+	})
+
+	it('reads the title of a division line with zero, one, and two trailing spaces', () => {
+		const titles = ['Part I', 'Part I ', 'Part I  ', 'Part I Harbor'].map(
+			(text) =>
+				extractSectionHeader({
+					text,
+					segments: [{ offset: 0, start: 0, end: text.length }],
+				})?.title.text,
+		)
+		expect(titles).toEqual(['Part I', undefined, '', 'Harbor'])
+	})
+
+	it('keeps a line separator in the title of a division and of a dotted line', () => {
+		for (const text of ['Part I a\u2028b', '2.1. a\u2029b']) {
+			const source: MarkdownSource = {
+				text,
+				segments: [{ offset: 0, start: 0, end: text.length }],
+			}
+			expect(extractSectionHeader(source)?.title.text).toBe(text.slice(-3))
+		}
+	})
+
+	it.each(SPACE_LOADS)(
+		'reads a division line that holds a run of $name at a cost that grows with its length',
+		({ build }) => {
+			expect(
+				measureCostRatio(
+					(length) => `Part I ${build(length)}`,
+					(text) => extractSectionHeader({ text, segments: [] }),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
+
+	it.each(SPACE_LOADS)(
+		'reads a dotted line that holds a run of $name at a cost that grows with its length',
+		({ build }) => {
+			expect(
+				measureCostRatio(
+					(length) => `2.1 ${build(length)}`,
+					(text) => extractSectionHeader({ text, segments: [] }),
+				),
+			).toBeLessThan(COST_RATIO_LIMIT)
+		},
+	)
+
+	it('matches a ratio in a digit run at a cost that grows with its length', () => {
+		expect(LAYOUT_RATIO_PATTERN.test('8 / 12')).toBe(true)
+		expect(LAYOUT_RATIO_PATTERN.test('a / 12')).toBe(true)
+		expect(LAYOUT_RATIO_PATTERN.test('8 / a')).toBe(true)
+		expect(LAYOUT_RATIO_PATTERN.test('a / b')).toBe(false)
+		expect(LAYOUT_RATIO_PATTERN.test('8/12')).toBe(false)
+		expect(
+			measureCostRatio(
+				(length) => '1'.repeat(length),
+				(text) => LAYOUT_RATIO_PATTERN.test(text),
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
 	})
 
 	it('extracts section headers, forward and rotated pairs, cards, stacked blocks, and tables', () => {

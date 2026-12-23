@@ -106,7 +106,7 @@ export const LAYOUT_CLAUSE_PATTERN: RegExp = /[.?!;]\s+\S/u
  * LAYOUT_RATIO_PATTERN.test('8 / 12 units') // true
  * ```
  */
-export const LAYOUT_RATIO_PATTERN: RegExp = /\d.*\s\/\s|\s\/\s.*\d/su
+export const LAYOUT_RATIO_PATTERN: RegExp = /^(?=\D*\d).*\s\/\s/su
 
 /**
  * Matches the opening character a delimited header cell can carry.
@@ -136,7 +136,7 @@ export const LAYOUT_LETTER_PATTERN: RegExp = /^\p{L}/u
  * OUTLINE_BULLET_PATTERN.exec('- item')?.[2] // 'item'
  * ```
  */
-export const OUTLINE_BULLET_PATTERN: RegExp = /^([-*+•])(?:[ \t]+(.*)|$)/
+export const OUTLINE_BULLET_PATTERN: RegExp = /^([-*+•])(?:[ \t]+([^\r\n]*)|$)/
 
 /**
  * Matches a parenthesized or bracketed outline marker and captures its token and content.
@@ -147,7 +147,7 @@ export const OUTLINE_BULLET_PATTERN: RegExp = /^([-*+•])(?:[ \t]+(.*)|$)/
  * ```
  */
 export const OUTLINE_WRAPPED_PATTERN: RegExp =
-	/^(?:\(([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\)|\[([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\])(?:[ \t]+(.*)|$)/
+	/^(?:\(([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\)|\[([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})\])(?:[ \t]+([^\r\n]*)|$)/
 
 /**
  * Matches an outline marker closed by a period or parenthesis and captures its parts.
@@ -158,7 +158,7 @@ export const OUTLINE_WRAPPED_PATTERN: RegExp =
  * ```
  */
 export const OUTLINE_SUFFIXED_PATTERN: RegExp =
-	/^([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})([.)])(?:[ \t]+(.*)|$)/
+	/^([0-9]{1,9}|[a-z]{1,8}|[A-Z]{1,8})([.)])(?:[ \t]+([^\r\n]*)|$)/
 
 /**
  * Matches a numbered part, chapter, section, or appendix line and captures its marker and title.
@@ -169,7 +169,7 @@ export const OUTLINE_SUFFIXED_PATTERN: RegExp =
  * ```
  */
 export const DIVISION_HEADER_PATTERN: RegExp =
-	/^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+(.+))?$/
+	/^[ \t]*((?:Part|Chapter|Section|Appendix)[ \t]+(?:[IVXLCDM]+|[0-9]+(?:\.[0-9]+)*|[A-Z])(?:[.:])?)(?:[ \t]+((?![ \t])[^\r\n]+|[ \t]))?$/
 
 /**
  * Matches a dotted-number header line and captures its marker and title.
@@ -179,4 +179,5 @@ export const DIVISION_HEADER_PATTERN: RegExp =
  * DOTTED_HEADER_PATTERN.exec('2.1 Overview')?.[1] // '2.1'
  * ```
  */
-export const DOTTED_HEADER_PATTERN: RegExp = /^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+(.+)$/
+export const DOTTED_HEADER_PATTERN: RegExp =
+	/^[ \t]*(\d+(?:\.\d+)+[.)]?)[ \t]+((?![ \t])[^\r\n]+|[ \t])$/

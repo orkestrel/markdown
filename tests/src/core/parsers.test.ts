@@ -19,6 +19,8 @@ import {
 	buildDeepQuoteInput,
 	firstBlock,
 	inlineText,
+	listUnmappedElements,
+	TAB_BLOCKS,
 } from '../../setup.js'
 import {
 	flattenLayoutText,
@@ -961,6 +963,107 @@ describe('parseMarkdownProvenance — original-source spans', () => {
 		for (const node of walkMarkdownNodes(document)) expect(spans.has(node)).toBe(true)
 		const nodes = new Set(walkMarkdownNodes(document))
 		expect([...spans.keys()].every((node) => nodes.has(node))).toBe(true)
+	})
+})
+
+describe('parseMarkdownProvenance — a span for every block', () => {
+	it.each(TAB_BLOCKS)(
+		'records a span for a tab-indented $name whose first line a list strip padded',
+		({ block }) => {
+			for (const opener of ['- a', '1. a']) {
+				const markdown = `${opener}\n\n${block}`
+				const [document, spans] = parseMarkdownProvenance(markdown)
+				const child = assertListNode(document.children[0]).items[0]?.children[1]
+				const span = child === undefined ? undefined : spans.get(child)
+				expect(span).toEqual({ start: opener.length + 2, end: markdown.length })
+				expect(listUnmappedElements(markdown)).toEqual([])
+			}
+		},
+	)
+
+	it('yields the same block from the lines of its span under the same container', () => {
+		for (const opener of ['- a', '1. a']) {
+			const markdown = [opener, ...TAB_BLOCKS.map((row) => row.block)].join('\n\n')
+			const [document, spans] = parseMarkdownProvenance(markdown)
+			const blocks = assertListNode(document.children[0]).items[0]?.children.slice(1) ?? []
+			expect(blocks).toHaveLength(TAB_BLOCKS.length)
+			for (const block of blocks) {
+				const span = spans.get(block)
+				const lines = span === undefined ? '' : markdown.slice(span.start, span.end)
+				const again = assertListNode(parseMarkdown(`${opener}\n\n${lines}`).children[0])
+				expect(again.items[0]?.children[1]).toEqual(block)
+			}
+		}
+	})
+
+	it('records a span for a block after a list marker and two tabs', () => {
+		const markdown = '-\t\tword'
+		const [document, spans] = parseMarkdownProvenance(markdown)
+		const paragraph = assertParagraphNode(
+			assertListNode(document.children[0]).items[0]?.children[0],
+		)
+		const text = paragraph.children[0]
+		expect(spans.get(paragraph)).toEqual({ start: 1, end: 7 })
+		expect(text).toEqual({ element: 'text', value: 'word' })
+		expect(text === undefined ? undefined : spans.get(text)).toEqual({ start: 3, end: 7 })
+	})
+
+	it('keeps the span of a block when a nested list strips part of the padding', () => {
+		const markdown = '100. - a\n\n\t\t```\n\t\tx\n\t\t```'
+		const [document, spans] = parseMarkdownProvenance(markdown)
+		const nested = assertListNode(assertListNode(document.children[0]).items[0]?.children[0])
+		const fence = assertCodeBlockNode(nested.items[0]?.children[1])
+		const span = spans.get(fence)
+		expect(fence.code).toBe(' x')
+		expect(span === undefined ? '' : markdown.slice(span.start, span.end)).toBe(
+			'\t```\n\t\tx\n\t\t```',
+		)
+	})
+
+	it('records a span for a tab-indented fence in a list item', () => {
+		const markdown = '- a\n\n\t```\n\tx\n\t```\n\nafter'
+		const [document, spans] = parseMarkdownProvenance(markdown)
+		const fence = assertCodeBlockNode(assertListNode(document.children[0]).items[0]?.children[1])
+		const span = spans.get(fence)
+		expect(span === undefined ? '' : markdown.slice(span.start, span.end)).toBe('\t```\n\tx\n\t```')
+	})
+
+	it('records a span for a tab-indented table in an ordered list item', () => {
+		const markdown = '1. a\n\n\t| h |\n\t| - |\n\t| x |\n\nafter'
+		const [document, spans] = parseMarkdownProvenance(markdown)
+		const table = assertTableNode(assertListNode(document.children[0]).items[0]?.children[1])
+		const span = spans.get(table)
+		expect(span === undefined ? '' : markdown.slice(span.start, span.end)).toBe(
+			'\t| h |\n\t| - |\n\t| x |',
+		)
+	})
+
+	it('records a span for a tab-indented block in a list inside a quote', () => {
+		const markdown = '> - a\n>\n> \t```\n> \tx\n> \t```'
+		const [document, spans] = parseMarkdownProvenance(markdown)
+		const list = assertListNode(assertBlockquoteNode(document.children[0]).children[0])
+		const fence = assertCodeBlockNode(list.items[0]?.children[1])
+		const span = spans.get(fence)
+		expect(span === undefined ? '' : markdown.slice(span.start, span.end)).toBe(
+			'\t```\n> \tx\n> \t```',
+		)
+	})
+
+	it('records a span for an open fence whose last quoted line is a bare marker', () => {
+		const markdown = '> ```\n> a\n>'
+		const [document, spans] = parseMarkdownProvenance(markdown)
+		const fence = assertCodeBlockNode(assertBlockquoteNode(document.children[0]).children[0])
+		expect(fence.code).toBe('a\n')
+		expect(spans.get(fence)).toEqual({ start: 2, end: markdown.length })
+	})
+
+	it('records a span for every node of a list chain past the cap', () => {
+		expect(listUnmappedElements(buildDeepListInput(MAX_DEPTH + 6, 'leaf'))).toEqual([])
+	})
+
+	it('records a span for an item at the cap whose first line is empty', () => {
+		const quote = '> '.repeat(MAX_DEPTH - 1)
+		expect(listUnmappedElements(`${quote}-\n${quote}  text`)).toEqual([])
 	})
 })
 

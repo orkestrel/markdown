@@ -189,6 +189,14 @@ export function sliceSource(source: MarkdownSource, from: number, to: number): M
 	const start = Math.max(0, Math.min(from, length))
 	const end = Math.max(start, Math.min(to, length))
 	const sourceSegments = source.segments
+	// An empty range keeps its one original position, so a join that opens or closes with it projects.
+	if (start === end) {
+		const position = projectMarkdownSpan(source, start, end)
+		return {
+			text: '',
+			segments: position === undefined ? [] : [{ offset: 0, ...position }],
+		}
+	}
 	// The full range reproduces a segment only if offset >= 0, limit <= length, and offset < limit or a zero-width run sits at limit.
 	if (
 		length > 0 &&
@@ -923,14 +931,18 @@ export function extractHeading(line: string): HeadingMatch | undefined {
 	}
 	const trimmed = line.slice(state.spaces)
 	if (trimmed.charCodeAt(0) !== 35) return undefined
-	const match = /^(#{1,6})(?:[ \t]+(.*))?$/.exec(trimmed)
+	// The lookahead refuses a shorter run in one step, so a failed match never reads the run again.
+	const match = /^(#{1,6})(?:[ \t]+(?![ \t])([^\r\n]*))?$/.exec(trimmed)
 	if (!match || match[1] === undefined) return undefined
 	const level = match[1].length
 	const raw = match[2] ?? ''
-	const withoutClosing = raw.replace(/\s+#+\s*$/, '')
+	const body = raw.trimEnd()
+	let end = body.length
+	for (let index = body.length - 1; body.charCodeAt(index) === 35; index -= 1) end = index
+	const lead = raw.slice(0, end).trimEnd()
+	const withoutClosing = end < body.length && lead.length < end ? lead : raw
 	const text = withoutClosing.trim()
-	const found = raw.length === 0 ? trimmed.length : trimmed.indexOf(raw, level)
-	const content = found < 0 ? trimmed.length : found
+	const content = trimmed.length - raw.length
 	const offset = state.spaces + content + withoutClosing.length - withoutClosing.trimStart().length
 	return { level, text, offset }
 }
@@ -948,12 +960,13 @@ export function extractHeading(line: string): HeadingMatch | undefined {
  * ```
  */
 export function extractFence(line: string): FenceMatch | undefined {
-	const match = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/.exec(line)
+	const match = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))[ \t]*(?![ \t])([^\r\n]*)$/.exec(line)
 	if (!match || match[1] === undefined) return undefined
 	const info = (match[2] ?? '').trim()
 	// A backtick in a backtick fence's info string is invalid (ambiguous with a span).
 	if (match[1].startsWith('`') && info.includes('`')) return undefined
-	const lang = isNonEmptyString(info) ? info.split(/\s+/)[0] : undefined
+	const gap = info.search(/\s/)
+	const lang = isNonEmptyString(info) ? info.slice(0, gap === -1 ? info.length : gap) : undefined
 	return { marker: match[1], lang }
 }
 
@@ -992,7 +1005,7 @@ export function extractListDelimiter(line: string): ListDelimiter | undefined {
  * ```
  */
 export function extractListItem(line: string): ListItemMatch | undefined {
-	const match = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))(?:([ \t]*)(.*))?$/.exec(line)
+	const match = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))(?:([ \t]*)(?![ \t])([^\r\n]*))?$/.exec(line)
 	if (!match || match[1] === undefined) return undefined
 	const bullet = match[2]
 	const digits = match[3]
@@ -2046,58 +2059,41 @@ export function collectList(
 		}
 		chain.push(parsed)
 	}
-	const remaining = MARKDOWN_MAX_DEPTH - depth
-	if (nestedState.isChain && remaining > 0 && chain.length > remaining) {
-		const terminal = chain[remaining - 1]
-		const terminalLine = lines[start + remaining - 1]
-		if (terminal !== undefined && terminalLine !== undefined) {
-			const sources: MarkdownSource[] = [
-				sliceSource(terminalLine, terminal.marker, terminalLine.text.length),
-			]
-			for (let cursor = start + remaining; cursor < lines.length; cursor += 1) {
-				const line = lines[cursor]
-				if (line !== undefined) sources.push(sliceSource(line, terminal.marker, line.text.length))
+	const remaining = Math.ceil(MARKDOWN_MAX_DEPTH - depth)
+	if (nestedState.isChain && remaining > 1 && chain.length > remaining) {
+		// The last admitted level collects its own residual lines, and each outer level wraps it.
+		const terminal = collectList(
+			lines,
+			start + remaining - 1,
+			MARKDOWN_MAX_DEPTH - 1,
+			spans,
+			end,
+			definitions,
+		)
+		const node = chain.slice(0, remaining).reduceRight<ListNode>((child, parsed, level) => {
+			const parent: ListNode = {
+				element: 'list',
+				ordered: parsed.ordered,
+				start: parsed.start,
+				items: level === remaining - 1 ? child.items : [{ element: 'entry', children: [child] }],
 			}
-			const source = joinSources(sources, '\n')
-			const textNode: InlineNode = { element: 'text', value: source.text }
-			const paragraph: BlockNode = { element: 'paragraph', children: [textNode] }
 			if (spans !== undefined) {
-				const residualSpan = projectMarkdownSpan(source, 0, source.text.length)
-				if (residualSpan !== undefined) {
-					spans.set(textNode, residualSpan)
-					spans.set(paragraph, residualSpan)
+				const region = joinSources(
+					lines
+						.slice(start + level)
+						.map((line, index) =>
+							index === 0 ? sliceSource(line, countIndent(line.text), line.text.length) : line,
+						),
+					'\n',
+				)
+				const span = projectMarkdownSpan(region, 0, region.text.length)
+				if (span !== undefined) {
+					for (const owner of [...parent.items, parent]) spans.set(owner, span)
 				}
 			}
-			const levels = Array.from({ length: Math.ceil(remaining) }, (_, step) => step)
-			const node = levels.reduce<ListNode | undefined>((child, step) => {
-				const cursor = remaining - 1 - step
-				const children: readonly BlockNode[] = child === undefined ? [paragraph] : [child]
-				const parsed = chain[cursor]
-				if (parsed === undefined) return child
-				const item: ListItemNode = { element: 'entry', children }
-				const parent: ListNode = {
-					element: 'list',
-					ordered: parsed.ordered,
-					start: parsed.start,
-					items: [item],
-				}
-				if (spans !== undefined) {
-					const region = joinSources(
-						lines
-							.slice(start + cursor)
-							.map((line) => sliceSource(line, parsed.indent, line.text.length)),
-						'\n',
-					)
-					const span = projectMarkdownSpan(region, 0, region.text.length)
-					if (span !== undefined) {
-						spans.set(item, span)
-						spans.set(parent, span)
-					}
-				}
-				return parent
-			}, undefined)
-			if (node !== undefined) return { node, next: lines.length }
-		}
+			return parent
+		}, terminal.node)
+		return { node, next: terminal.next }
 	}
 	const listCursor = { index: start, finish: start }
 	while (listCursor.index < lines.length) {
@@ -2133,19 +2129,14 @@ export function collectList(
 		const itemStart = listCursor.index
 		const itemLine = lines[itemStart]
 		if (itemLine === undefined) break
-		const contentOffset =
-			parsed.content.length === 0
-				? itemLine.text.length
-				: itemLine.text.endsWith(parsed.content)
-					? itemLine.text.length - parsed.content.length
-					: Math.min(parsed.marker, itemLine.text.length)
-		const firstContent: MarkdownSource =
-			parsed.content.length === 0
-				? sliceSource(itemLine, itemLine.text.length, itemLine.text.length)
-				: itemLine.text.endsWith(parsed.content)
-					? sliceSource(itemLine, contentOffset, itemLine.text.length)
-					: { text: parsed.content, segments: [] }
-		const entries: Array<readonly [number, MarkdownSource]> = [[itemStart, firstContent]]
+		// Content that is no suffix of its line begins with the rest of a tab the marker column splits.
+		const padded = !itemLine.text.endsWith(parsed.content)
+		const contentOffset = padded
+			? countIndent(itemLine.text) + parsed.marker - parsed.indent - 1
+			: itemLine.text.length - parsed.content.length
+		const entries: Array<readonly [line: number, source: MarkdownSource, columns: number]> = [
+			[itemStart, sliceSource(itemLine, contentOffset, itemLine.text.length), padded ? 1 : 0],
+		]
 		const continuation = parsed.marker
 		const innerCursor = { cursor: itemStart + 1 }
 		while (innerCursor.cursor < lines.length) {
@@ -2160,25 +2151,13 @@ export function collectList(
 				if (computeColumnIndent(afterLine) < continuation) break
 				for (let b = innerCursor.cursor; b < gap.probe; b += 1) {
 					const blankSource = lines[b]
-					if (blankSource !== undefined) entries.push([b, sliceSource(blankSource, 0, 0)])
+					if (blankSource !== undefined) entries.push([b, sliceSource(blankSource, 0, 0), 0])
 				}
 				innerCursor.cursor = gap.probe
 				continue
 			}
 			if (computeColumnIndent(nextLine) >= continuation) {
-				const stripped = stripColumnIndent(nextLine, continuation)
-				const rawSliceLength = nextLine.length - stripped.offset
-				const strippedSource =
-					stripped.text.length > rawSliceLength
-						? joinSources(
-								[
-									{ text: ' '.repeat(stripped.text.length - rawSliceLength), segments: [] },
-									sliceSource(nextSource, stripped.offset, nextLine.length),
-								],
-								'',
-							)
-						: sliceSource(nextSource, stripped.offset, nextLine.length)
-				entries.push([innerCursor.cursor, strippedSource])
+				entries.push([innerCursor.cursor, nextSource, continuation])
 				innerCursor.cursor += 1
 				continue
 			}
@@ -2188,11 +2167,21 @@ export function collectList(
 			) {
 				break
 			}
-			entries.push([innerCursor.cursor, trimSource(nextSource)])
+			entries.push([innerCursor.cursor, trimSource(nextSource), 0])
 			innerCursor.cursor += 1
 		}
 		const next = (entries.at(-1)?.[0] ?? itemStart) + 1
-		const itemLines = entries.map(([, line]) => line)
+		const itemLines = entries.map(([, line, columns]) => {
+			const stripped = stripColumnIndent(line.text, columns)
+			const content = sliceSource(line, stripped.offset, line.text.length)
+			const pad = stripped.text.length - content.text.length
+			if (pad === 0) return content
+			// Each space a split tab leaves behind maps to that tab, so a later strip keeps the rest mapped.
+			const tab = projectMarkdownSpan(line, stripped.offset - 1, stripped.offset)
+			const segments =
+				tab === undefined ? [] : Array.from({ length: pad }, (_, offset) => ({ offset, ...tab }))
+			return joinSources([{ text: ' '.repeat(pad), segments }, content], '')
+		})
 		const tail = itemLines[itemLines.length - 1]
 		const segment = tail?.segments[tail.segments.length - 1]
 		const itemEnd = next === lines.length && end !== undefined ? end : segment?.end
@@ -2727,10 +2716,11 @@ export function renderMarkdownNode(
 			return children.join('\n\n')
 		case 'heading': {
 			const text = children.join('')
-			const escaped = text.replace(/(^|[^\\])(#+)$/, (_match, before: string, hashes: string) => {
-				const first = hashes[0] ?? ''
-				return `${before}\\${first}${hashes.slice(1)}`
-			})
+			let start = text.length
+			for (let index = text.length - 1; text.charCodeAt(index) === 35; index -= 1) start = index
+			// A backslash before the run escapes its first marker, so the inserted one takes the next.
+			const at = start > 0 && text.charCodeAt(start - 1) === 92 ? start + 1 : start
+			const escaped = at < text.length ? `${text.slice(0, at)}\\${text.slice(at)}` : text
 			return `${'#'.repeat(current.level)} ${escaped}`
 		}
 		case 'paragraph':
@@ -3376,7 +3366,9 @@ export function projectHTMLNode(
 			return createProjection({ inlines, text: merged.text })
 		}
 		case 'code': {
-			const body = merged.text.replace(/\r\n?/g, '\n').replace(/\s*\n\s*/g, ' ')
+			const body = merged.text
+				.replace(/\r\n?/g, '\n')
+				.replace(/\s+/g, (run) => (run.includes('\n') ? ' ' : run))
 			// A span padded on both sides is exactly what the parser strips back off, so the
 			// canonical value is the stripped one.
 			const value =
@@ -4986,7 +4978,7 @@ export function trimTrailing(nodes: readonly InlineNode[]): readonly InlineNode[
 		.toArray()
 	const last = present.at(-1)
 	if (last?.element !== 'text') return present
-	const value = last.value.replace(/\s+$/, '')
+	const value = last.value.trimEnd()
 	return isEmptyString(value)
 		? present.slice(0, -1)
 		: [...present.slice(0, -1), { element: 'text', value }]

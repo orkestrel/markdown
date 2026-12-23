@@ -19,8 +19,19 @@ import {
 	countToken,
 	measureIndent,
 	drawStream,
+	buildCostLoads,
+	collectNodes,
+	listUnmappedElements,
+	measureCost,
+	measureCostRatio,
 	BLOCK_CASES,
+	COST_FLOOR,
+	COST_LENGTHS,
+	COST_RATIO_LIMIT,
 	INLINE_CASES,
+	MARKER_LOADS,
+	SPACE_LOADS,
+	TAB_BLOCKS,
 	OPTIONAL_CASES,
 	CHAIN_CASES,
 	PROJECTION_PARTS,
@@ -354,6 +365,89 @@ describe('deep node builders and traversal helpers', () => {
 		const wideHtml = buildWideHTML()
 		expect(wideHtml.length).toBe(20_000)
 		expect(wideHtml[0]?.category).toBe('element')
+	})
+})
+
+describe('collectNodes', () => {
+	it('returns every node of a chain deeper than the public walk cap', () => {
+		const quoted = firstBlock(buildDeepQuoteInput(64, 'end'))
+		expect(collectNodes(quoted).map((node) => node.element)).toEqual([
+			...Array.from({ length: 64 }, () => 'blockquote'),
+			'paragraph',
+			'text',
+		])
+	})
+})
+
+describe('listUnmappedElements', () => {
+	it('returns nothing for a document whose every node has a span', () => {
+		expect(listUnmappedElements('# Harbor\n\n- light')).toEqual([])
+	})
+})
+
+describe('TAB_BLOCKS', () => {
+	it('opens every line of every block with a tab and names each kind one time', () => {
+		expect(
+			TAB_BLOCKS.flatMap((row) => row.block.split('\n')).every((line) => line[0] === '\t'),
+		).toBe(true)
+		expect(new Set(TAB_BLOCKS.map((row) => row.name)).size).toBe(TAB_BLOCKS.length)
+	})
+})
+
+describe('buildCostLoads', () => {
+	it('repeats each run to the requested length before each follower', () => {
+		const loads = buildCostLoads([['pairs', 'ab']])
+		expect(loads.map((load) => load.build(4))).toEqual([
+			'abab',
+			'ababx',
+			'abab\u2028x',
+			'abab\u2029x',
+			'abab\nx',
+		])
+		expect(loads[0]?.name).toBe('pairs before the end')
+	})
+
+	it('names every shared load one time', () => {
+		const names = [...SPACE_LOADS, ...MARKER_LOADS].map((load) => load.name)
+		expect(new Set(names).size).toBe(names.length)
+	})
+})
+
+describe('measureCost', () => {
+	it('reads the text five times and never reports less than the floor', () => {
+		const reads: string[] = []
+		expect(measureCost('a', (text) => reads.push(text))).toBeGreaterThanOrEqual(COST_FLOOR)
+		expect(reads).toEqual(['a', 'a', 'a', 'a', 'a'])
+	})
+})
+
+describe('measureCostRatio', () => {
+	it('doubles the shorter load two times', () => {
+		const lengths = new Set<number>()
+		measureCostRatio(
+			(length) => 'a'.repeat(length),
+			(text) => lengths.add(text.length),
+		)
+		expect(COST_LENGTHS.every((length, step) => length === 1024 * 2 ** step)).toBe(true)
+		expect(Math.max(...lengths)).toBe(4 * Math.max(...COST_LENGTHS))
+	})
+
+	it('stays under COST_RATIO_LIMIT for a reader that reads each character one time', () => {
+		expect(
+			measureCostRatio(
+				(length) => `${' '.repeat(length)}x`,
+				(text) => /^ +$/.test(text),
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
+	it('passes COST_RATIO_LIMIT for a reader that starts again at each character', () => {
+		expect(
+			measureCostRatio(
+				(length) => `${' '.repeat(length)}x`,
+				(text) => /\s+$/.test(text),
+			),
+		).toBeGreaterThan(COST_RATIO_LIMIT)
 	})
 })
 

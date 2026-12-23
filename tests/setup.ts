@@ -40,6 +40,8 @@ import {
 	isEmphasisNode,
 	isCodeSpanNode,
 	isLinkNode,
+	listChildren,
+	parseMarkdownProvenance,
 } from '@src/core'
 import { MAX_DEPTH, parseDocument as parseHTML } from '@orkestrel/html'
 import { seededRandom } from '@orkestrel/contract'
@@ -866,6 +868,124 @@ export function verifyLayoutSpans(
 		}
 	}
 	return state.count
+}
+
+/** Collects every node below and including `root`, past any depth cap of the public walk. */
+export function collectNodes(root: MarkdownNode): readonly MarkdownNode[] {
+	const nodes: MarkdownNode[] = [root]
+	for (const node of nodes) nodes.push(...listChildren(node))
+	return nodes
+}
+
+/** Lists the elements of the nodes that carry no span, which is empty for a complete span map. */
+export function listUnmappedElements(markdown: string): readonly string[] {
+	const [document, spans] = parseMarkdownProvenance(markdown)
+	return collectNodes(document)
+		.filter((node) => !spans.has(node))
+		.map((node) => node.element)
+}
+
+/** Lists tab-indented blocks, one per block kind a list item can hold. */
+export const TAB_BLOCKS: ReadonlyArray<{ readonly name: string; readonly block: string }> = [
+	{ name: 'heading', block: '\t# Harbor' },
+	{ name: 'paragraph', block: '\tHarbor lights' },
+	{ name: 'fence', block: '\t```js\n\tlight()\n\t```' },
+	{ name: 'table', block: '\t| Light |\n\t| --- |\n\t| Red |' },
+	{ name: 'rule', block: '\t***' },
+	{ name: 'blockquote', block: '\t> Harbor lights' },
+	{ name: 'list', block: '\t- Harbor' },
+]
+
+// ── Cost proofs ───────────────────────────────────────────────────────────────
+// A cost proof compares two reads of one load kind, so it holds on a slow and on a fast
+// host. `measureCostRatio` doubles the shorter load two times: a linear reader costs about
+// 4 times as much on the longer load and a quadratic reader about 16 times as much.
+
+/** Separates a linear reader from a quadratic one: the geometric middle of 4 and 16. */
+export const COST_RATIO_LIMIT = 8
+
+/** Holds the shortest cost in milliseconds a measure reports, which clock noise cannot reach. */
+export const COST_FLOOR = 0.02
+
+/** Lists the load lengths a cost measure tries, each the double of the one before it. */
+export const COST_LENGTHS: readonly number[] = Array.from(
+	{ length: 8 },
+	(_, step) => 1024 * 2 ** step,
+)
+
+/** Pairs a load kind with the builder of its text at a requested run length. */
+export interface CostLoad {
+	readonly name: string
+	readonly build: (length: number) => string
+}
+
+/** Builds one load for each pair of a repeated run and the text that follows it. */
+export function buildCostLoads(
+	runs: ReadonlyArray<readonly [name: string, unit: string]>,
+): readonly CostLoad[] {
+	const ends = [
+		['the end', ''],
+		['a word', 'x'],
+		['a line separator', '\u2028x'],
+		['a paragraph separator', '\u2029x'],
+		['a line feed', '\nx'],
+	] as const
+	return runs.flatMap(([name, unit]) =>
+		ends.map(([follower, end]) => ({
+			name: `${name} before ${follower}`,
+			build: (length: number) => unit.repeat(length / unit.length) + end,
+		})),
+	)
+}
+
+/** Lists the white space loads a line reader meets. */
+export const SPACE_LOADS: readonly CostLoad[] = buildCostLoads([
+	['spaces', ' '],
+	['tabs', '\t'],
+	['alternating spaces and tabs', ' \t'],
+	['no-break spaces', '\u00a0'],
+	['line separators', '\u2028'],
+	['paragraph separators', '\u2029'],
+])
+
+/** Lists the fence marker loads a fence reader meets. */
+export const MARKER_LOADS: readonly CostLoad[] = buildCostLoads([
+	['backticks', '`'],
+	['tildes', '~'],
+])
+
+/** Measures the shortest of five timed reads of `text` in milliseconds, never under {@link COST_FLOOR}. */
+export function measureCost(text: string, read: (text: string) => unknown): number {
+	const costs = Array.from({ length: 5 }, () => {
+		const start = performance.now()
+		read(text)
+		return performance.now() - start
+	})
+	return Math.max(COST_FLOOR, Math.min(...costs))
+}
+
+/**
+ * Measures how many times more a read costs after its load doubles two times.
+ *
+ * The shorter load is the first length whose read takes 1 ms, or the longest length. The
+ * short and the long reads alternate, so a slow moment of the host reaches both.
+ */
+export function measureCostRatio(
+	build: (length: number) => string,
+	read: (text: string) => unknown,
+): number {
+	const length =
+		COST_LENGTHS.find((candidate) => measureCost(build(candidate), read) >= 1) ??
+		Math.max(...COST_LENGTHS)
+	const short = build(length)
+	const long = build(length * 4)
+	const rounds = Array.from({ length: 3 }, () => ({
+		short: measureCost(short, read),
+		long: measureCost(long, read),
+	}))
+	return (
+		Math.min(...rounds.map((round) => round.long)) / Math.min(...rounds.map((round) => round.short))
+	)
 }
 
 /** Builds a cyclic `LayoutSection` object to verify guard totality. */
