@@ -206,6 +206,55 @@ describe('parseInline — strike', () => {
 	})
 })
 
+describe('parseMarkdown — task items', () => {
+	it.each([
+		['- [ ] a', false, 'a', '- [ ] a'],
+		['* [\t] a', false, 'a', '- [ ] a'],
+		['2) [x]\t a', true, 'a', '2. [x] a'],
+		['- [X]\n  a', true, 'a', '- [x] a'],
+		['- [x] | a\n  | - |', true, '| a\n| - |', '- [x] | a\n  \\| - |'],
+		['- [x] [x]\n\n[x]: /b', true, 'x', '- [x] [x](/b)\n\n[x]: /b'],
+		['- [ ] [x] a', false, '[x] a', '- [ ] \\[x\\] a'],
+		['- [ ] <b> a', false, '<b> a', '- [ ] <b> a'],
+	])('reads the marker of %j', (source, checked, words, written) => {
+		const document = parseMarkdown(source)
+		const item = assertListNode(document.children[0]).items[0]
+		expect(item?.checked).toBe(checked)
+		expect(item === undefined ? '' : flattenText(item)).toBe(words)
+		expect(renderMarkdown(document)).toBe(written)
+		expect(parseMarkdown(written)).toEqual(document)
+	})
+
+	it.each([
+		'- [ ]',
+		'- [x] ',
+		'- [x]a',
+		'- [y] a',
+		'- [  ] a',
+		'- [] a',
+		'- \\[x] a',
+		'- [x](/b) a',
+		'- # [x] a',
+		'- [x] a\n  ===',
+		'- [x]: /b\n  [x] a',
+		'[x] a',
+		'> [x] a',
+	])('reads no marker in %j', (source) => {
+		const document = parseMarkdown(source)
+		for (const node of walkMarkdownNodes(document)) expect(node).not.toHaveProperty('checked')
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it('covers the marker with the span of the item and not with the span of the paragraph', () => {
+		const [document, spans] = parseMarkdownProvenance('- [x] a *b*\n\n  c')
+		const item = assertListNode(document.children[0]).items[0]
+		const paragraph = assertParagraphNode(item?.children[0])
+		expect(item === undefined ? undefined : spans.get(item)).toEqual({ start: 0, end: 16 })
+		expect(spans.get(paragraph)).toEqual({ start: 6, end: 11 })
+		expect(spans.get(assertEmphasisNode(paragraph.children[1]))).toEqual({ start: 8, end: 11 })
+	})
+})
+
 describe('parseInline — inline code', () => {
 	it('parses `code` to a codeSpan with no inner markdown', () => {
 		expect(assertCodeSpanNode(parseInline('use `const x = *1*` here')[1]).value).toBe(

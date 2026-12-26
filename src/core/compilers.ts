@@ -1,5 +1,10 @@
 import type { MarkdownNode } from './types.js'
-import { HTML, SAFE_ATTRIBUTES, renderHTML as renderHTMLDocument } from '@orkestrel/html'
+import {
+	HTML,
+	SAFE_ATTRIBUTES,
+	SAFE_ELEMENTS,
+	renderHTML as renderHTMLDocument,
+} from '@orkestrel/html'
 import { markdownToHTML } from './helpers.js'
 
 // The class-driving half of the outbound direction. `helpers.ts` owns the pure
@@ -16,7 +21,9 @@ import { markdownToHTML } from './helpers.js'
  *
  * Markdown widens `@orkestrel/html`'s attribute floor by exactly `src`, because image
  * syntax is meaningless without its source. `src` is still a URL attribute, so the
- * floor refuses `javascript:`, `data:`, `vbscript:`, and `file:` values. A stricter
+ * floor refuses `javascript:`, `data:`, `vbscript:`, and `file:` values. It widens the element
+ * floor by exactly `input`, for the box of a task item: `@orkestrel/html` keeps only a checkbox,
+ * written disabled. Raw HTML of the source is text, so it gives no `input`. A stricter
  * consumer can compose {@link markdownToHTML} with `@orkestrel/html`'s `HTML` class
  * directly.
  *
@@ -36,5 +43,13 @@ export function renderMarkdownHTML(node: MarkdownNode): string {
 	}
 	const cached: unknown = Reflect.get(renderMarkdownHTML, slot)
 	const attributes = Array.isArray(cached) ? cached : [...SAFE_ATTRIBUTES, 'src']
-	return renderHTMLDocument(new HTML(markdownToHTML(node)).sanitize({ attributes }).document)
+	const place = Symbol.for('@orkestrel/markdown:safeHTMLElements')
+	if (!Array.isArray(Reflect.get(renderMarkdownHTML, place))) {
+		Reflect.set(renderMarkdownHTML, place, Object.freeze([...SAFE_ELEMENTS, 'input']))
+	}
+	const held: unknown = Reflect.get(renderMarkdownHTML, place)
+	const elements = Array.isArray(held) ? held : [...SAFE_ELEMENTS, 'input']
+	return renderHTMLDocument(
+		new HTML(markdownToHTML(node)).sanitize({ attributes, elements }).document,
+	)
 }

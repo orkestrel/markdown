@@ -895,6 +895,143 @@ export function collectAddressCases(): readonly MatrixCase[] {
 		})
 }
 
+/** Lists the values of every condition axis of the first table of `tests/fixtures/matrices/task.md`. */
+export const TASK_AXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	door: Object.freeze(['markdown', 'html']),
+	marker: Object.freeze(['open', 'checked', 'upper', 'empty', 'glued', 'escaped']),
+	list: Object.freeze(['bulleted', 'ordered']),
+	first: Object.freeze(['paragraph', 'heading', 'fence', 'list']),
+	shape: Object.freeze(['tight', 'loose', 'nested']),
+})
+
+/** Lists the values of every condition axis of the raw HTML table of `tests/fixtures/matrices/task.md`. */
+export const TASK_RAW_AXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	door: Object.freeze(['raw']),
+	raw: Object.freeze(['checkbox', 'text', 'form']),
+	stand: Object.freeze(['line', 'paragraph', 'item', 'task']),
+})
+
+/** Pairs the first words of an item with each `marker` value, for Markdown and for HTML. */
+export const TASK_WORDS: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.freeze(
+	{
+		markdown: Object.freeze({
+			open: '[ ] Weigh',
+			checked: '[x] Weigh',
+			upper: '[X] Weigh',
+			empty: '[x]',
+			glued: '[x]Weigh',
+			escaped: '\\[x\\] Weigh',
+		}),
+		html: Object.freeze({
+			open: '<input type="checkbox" disabled> Weigh',
+			checked: '<input type="checkbox" checked disabled> Weigh',
+			upper: '<INPUT class="box" CHECKED TYPE="CheckBox"> Weigh',
+			empty: '<input type="checkbox" checked>',
+			glued: '<input type="checkbox" checked>Weigh',
+			escaped: '[x] Weigh',
+		}),
+	},
+)
+
+/** Lists the raw HTML that each `raw` value of `tests/fixtures/matrices/task.md` writes. */
+export const TASK_RAW_PARTS: Readonly<Record<string, string>> = Object.freeze({
+	checkbox: '<input type=checkbox>',
+	text: '<input type=text autofocus>',
+	form: '<form action="/x"><input type="checkbox" checked>',
+})
+
+/** Builds the source text of one subject of `tests/fixtures/matrices/task.md`. */
+export function buildTaskSource(subject: MatrixSubject): string {
+	if (subject.door === 'raw') {
+		const raw = TASK_RAW_PARTS[String(subject.raw)] ?? ''
+		if (subject.stand === 'line') return raw
+		if (subject.stand === 'paragraph') return `Weigh ${raw} Load`
+		return subject.stand === 'item' ? `- ${raw} Load` : `- [x] ${raw} Load`
+	}
+	const words = TASK_WORDS[String(subject.door)]?.[String(subject.marker)] ?? ''
+	const { first, shape } = subject
+	if (subject.door === 'html') {
+		const block =
+			first === 'heading'
+				? `<h1>${words}</h1>`
+				: first === 'fence'
+					? `<pre>${words}</pre>`
+					: first === 'list'
+						? `<ul><li>${words}</li></ul>`
+						: shape === 'loose'
+							? `<p>${words}</p>`
+							: words
+		const after =
+			shape === 'loose' ? '<p>Due</p>' : shape === 'nested' ? '<ol><li>Load</li></ol>' : ''
+		const name = subject.list === 'ordered' ? 'ol' : 'ul'
+		return `<${name}><li>${block}${after}</li></${name}>`
+	}
+	const block =
+		first === 'heading'
+			? `# ${words}`
+			: first === 'fence'
+				? `\`\`\`\n${words}\n\`\`\``
+				: first === 'list'
+					? `- ${words}`
+					: words
+	const after = shape === 'loose' ? '\n\nDue' : shape === 'nested' ? '\n\n1. Load' : ''
+	const marker = subject.list === 'ordered' ? '1. ' : '- '
+	return `${marker}${`${block}${after}`.replace(/\n(?!\n)/g, `\n${' '.repeat(marker.length)}`)}`
+}
+
+/** Observes task items over {@link TASK_AXES} and raw HTML over {@link TASK_RAW_AXES}. */
+export function collectTaskCases(): readonly MatrixCase[] {
+	return [...buildMatrixSubjects(TASK_AXES), ...buildMatrixSubjects(TASK_RAW_AXES)].map(
+		(subject) => {
+			const source = buildTaskSource(subject)
+			const document =
+				subject.door === 'html' ? htmlToMarkdown(parseHTML(source)) : parseMarkdown(source)
+			const page = renderMarkdownHTML(document)
+			const written = renderMarkdown(document)
+			const states = Array.from(walkMarkdownNodes(document))
+				.map((node): unknown => Reflect.get(node, 'checked'))
+				.filter((checked) => checked !== undefined)
+			const boxes = page.match(/<input[^>]*>/g) ?? []
+			const [box = 'absent'] = boxes
+			const observed = {
+				checked:
+					states.length > 1
+						? 'several'
+						: states[0] === undefined
+							? 'absent'
+							: states[0] === true
+								? 'yes'
+								: 'no',
+				html:
+					boxes.length > 1
+						? 'several'
+						: box === '<input type="checkbox" disabled>'
+							? 'open'
+							: box === '<input type="checkbox" checked disabled>'
+								? 'marked'
+								: box,
+				equal: matchesRoundTrip(document) ? 'yes' : 'no',
+			}
+			return {
+				label: `${Object.values(subject).join('/')} ${JSON.stringify(source)}`,
+				subject,
+				observed:
+					subject.door === 'raw'
+						? { ...observed, escaped: page.includes('&lt;input type=') ? 'yes' : 'no' }
+						: {
+								...observed,
+								inside: /<(li|p)><input[^>]*> (?=Weigh)/.exec(page)?.[1] ?? 'absent',
+								written: /(?:[-*]|\d\.) \[ \] Weigh/.test(written)
+									? 'open'
+									: /(?:[-*]|\d\.) \[x\] Weigh/.test(written)
+										? 'marked'
+										: 'absent',
+							},
+			}
+		},
+	)
+}
+
 /**
  * Lists the matrices that hold over a product of their axes, with the size of that product and one
  * planted control: a row to drop or change, and a value whose absence leaves the listed rows idle.
@@ -939,6 +1076,20 @@ export const PRODUCT_MATRICES: ReadonlyArray<{
 			column: 'before',
 			absent: 'marker',
 			idle: ['address-17', 'address-24'],
+		},
+	},
+	{
+		name: 'task',
+		axes: { ...TASK_AXES, ...TASK_RAW_AXES, door: ['markdown', 'html', 'raw'] },
+		collect: collectTaskCases,
+		size: 300,
+		control: {
+			row: 'task-1',
+			outcome: 'checked',
+			value: 'yes',
+			column: 'marker',
+			absent: 'open',
+			idle: ['task-1'],
 		},
 	},
 ]

@@ -420,7 +420,14 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 		ordered: isBoolean,
 		start: isNumber,
 		items: arrayOf(
-			recordOf({ element: literalOf('entry'), children: arrayOf(lazyOf(() => isBlockNode)) }),
+			recordOf(
+				{
+					element: literalOf('entry'),
+					checked: isBoolean,
+					children: arrayOf(lazyOf(() => isBlockNode)),
+				},
+				['checked'],
+			),
 		),
 	}),
 	recordOf({
@@ -467,7 +474,14 @@ export const isBlockNode: Guard<BlockNode> = unionOf(
 export const isMarkdownNode: Guard<MarkdownNode> = unionOf(
 	lazyOf(() => isMarkdownDocument),
 	lazyOf(() => isBlockNode),
-	recordOf({ element: literalOf('entry'), children: arrayOf(lazyOf(() => isBlockNode)) }),
+	recordOf(
+		{
+			element: literalOf('entry'),
+			checked: isBoolean,
+			children: arrayOf(lazyOf(() => isBlockNode)),
+		},
+		['checked'],
+	),
 	lazyOf(() => isInlineNode),
 )
 

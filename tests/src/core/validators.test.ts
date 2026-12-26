@@ -334,6 +334,20 @@ describe('from-unknown AST guards: near-miss rejection', () => {
 		expect(isMarkdownDocument({ element: 'document', children: 'nope' })).toBe(false)
 	})
 
+	it('accepts a boolean `checked` on an item and refuses any other type', () => {
+		const list = { element: 'list', ordered: false, start: 1 }
+		for (const checked of [true, false]) {
+			const item = { element: 'entry', checked, children: [] }
+			expect(isMarkdownNode(item)).toBe(true)
+			expect(isBlockNode({ ...list, items: [item] })).toBe(true)
+		}
+		for (const checked of ['true', 1, null]) {
+			const item = { element: 'entry', checked, children: [] }
+			expect(isMarkdownNode(item)).toBe(false)
+			expect(isBlockNode({ ...list, items: [item] })).toBe(false)
+		}
+	})
+
 	it('`isMarkdownNode` rejects a nested corruption: valid emphasis whose deep child is malformed', () => {
 		const corrupted = {
 			element: 'emphasis',

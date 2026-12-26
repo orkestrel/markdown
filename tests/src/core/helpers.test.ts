@@ -45,6 +45,9 @@ import {
 	collectBacktickRuns,
 	collectEmphasisBounds,
 	matchesMarkerEdge,
+	extractTaskMarker,
+	extractCheckedState,
+	isTaskItem,
 	matchesAddressStart,
 	findAddressEnd,
 	findDomainEnd,
@@ -1816,6 +1819,84 @@ describe('scanMarkdownInline — bounds', () => {
 		const bounds = collectInlineBounds(text, 0, 11, new Map([['r', { href: '/r' }]]))
 		const source: MarkdownSource = { text, segments: [] }
 		expect(scanMarkdownInline(source, 0, 11, undefined, 0, undefined, bounds)?.end).toBe(11)
+	})
+})
+
+describe('task item helpers', () => {
+	const paragraph: BlockNode = {
+		element: 'paragraph',
+		children: [{ element: 'text', value: 'a' }],
+	}
+
+	it('extracts a marker and the start of its content', () => {
+		expect(extractTaskMarker('[ ]\n a')).toEqual({ checked: false, end: 5 })
+		expect(extractTaskMarker('[X] a')).toEqual({ checked: true, end: 4 })
+		expect(extractTaskMarker('[x] \u00a0a')).toEqual({ checked: true, end: 4 })
+		for (const text of ['[x]', '[x] ', '[x]a', ' [x] a', '[\n] a', '[x]\u00a0a'])
+			expect(extractTaskMarker(text)).toBeUndefined()
+	})
+
+	it('determines a task item by its state and its first block', () => {
+		expect(isTaskItem({ element: 'entry', checked: false, children: [paragraph] })).toBe(true)
+		expect(isTaskItem({ element: 'entry', children: [paragraph] })).toBe(false)
+		expect(isTaskItem({ element: 'entry', checked: true, children: [] })).toBe(false)
+		expect(
+			isTaskItem({ element: 'entry', checked: true, children: [{ element: 'rule' }, paragraph] }),
+		).toBe(false)
+		expect(
+			isTaskItem({
+				element: 'entry',
+				checked: true,
+				children: [{ element: 'paragraph', children: [] }],
+			}),
+		).toBe(false)
+	})
+
+	it.each([
+		['<input type=checkbox> a', false],
+		[' <!-- b --><input type=CHECKBOX checked> a', true],
+		['<p><input type=checkbox checked> a</p><p>b</p>', true],
+		['<label><input type=checkbox checked></label><p>a</p>', true],
+		['<input type=checkbox checked><p>a</p>', true],
+		['<p><input type=checkbox checked></p><p>a</p>', undefined],
+		['a <input type=checkbox checked>', undefined],
+		['<b><input type=checkbox checked></b> a', undefined],
+		['<input type=radio checked> a', undefined],
+		['<input checked> a', undefined],
+		['', undefined],
+	])('extracts the state of the box of %j', (source, checked) => {
+		const list = parseHTMLDocument(`<ul><li>${source}</li></ul>`).children[0]
+		const item = list?.category === 'element' ? list.children[0] : undefined
+		if (item?.category !== 'element') throw new Error('expected an li')
+		expect(extractCheckedState(item)).toBe(checked)
+		const items = [...walkMarkdownNodes(projectHTML(`<ul><li>${source}</li></ul>`))]
+		expect(
+			items.map((node) => Reflect.get(node, 'checked')).find((held) => held !== undefined),
+		).toBe(checked)
+	})
+
+	it('ends on an li whose labels hold each other', () => {
+		const label: ElementNode = { category: 'element', name: 'label', attributes: [], children: [] }
+		Reflect.set(label, 'children', [label])
+		expect(extractCheckedState(label)).toBeUndefined()
+	})
+
+	it('writes no box and no marker for an item that opens with no paragraph', () => {
+		const list: BlockNode = {
+			element: 'list',
+			ordered: false,
+			start: 1,
+			items: [{ element: 'entry', checked: true, children: [{ element: 'rule' }] }],
+		}
+		expect(renderMarkdown(list)).toBe('- ___')
+		expect(JSON.stringify(markdownToHTML(list))).not.toContain('input')
+	})
+
+	it('keeps the state of an item whose content a rewrite changes', () => {
+		const [document] = rewriteMarkdownDocument(parseMarkdown('- [x] a\n- b'), (node) =>
+			node.element === 'text' ? { ...node, value: `${node.value}c` } : node,
+		)
+		expect(renderMarkdown(document)).toBe('- [x] ac\n- bc')
 	})
 })
 

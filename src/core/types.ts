@@ -129,6 +129,14 @@ export interface LinkBounds extends LinkResourceMatch {
 	readonly close: number
 }
 
+/** Represents the marker of a task item read from the start of a paragraph. */
+export interface TaskMarkerMatch {
+	/** Holds `true` for `[x]` or `[X]`, `false` for `[ ]`. */
+	readonly checked: boolean
+	/** Holds the index of the first content character after the marker. */
+	readonly end: number
+}
+
 /** Represents one place where a bare address can stand inside open brackets. */
 export interface AddressCandidate {
 	/** Holds the index of the first character of a scheme or of `www.`, or of the `@` of a mailbox. */
@@ -430,6 +438,8 @@ export interface ParagraphNode {
 /** Represents one item of a {@link ListNode} — `children` the block content of the item (typically one paragraph, plus any nested list). */
 export interface ListItemNode {
 	readonly element: 'entry'
+	/** Holds whether the box of a task item is checked, which is absent for any other item. */
+	readonly checked?: boolean
 	/** Holds the block content of the list item (its text as a paragraph, plus any nested list). */
 	readonly children: readonly BlockNode[]
 }

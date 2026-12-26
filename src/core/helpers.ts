@@ -57,6 +57,7 @@ import type {
 	TableAlign,
 	TableCollection,
 	TableNode,
+	TaskMarkerMatch,
 } from './types.js'
 import {
 	DEFAULT_LAYOUT_TAB,
@@ -3200,9 +3201,22 @@ export function collectList(
 		const tail = itemLines[itemLines.length - 1]
 		const segment = tail?.segments[tail.segments.length - 1]
 		const itemEnd = next === lines.length && end !== undefined ? end : segment?.end
+		const children = parseBlocks(itemLines, depth + 1, spans, itemEnd, resources, queue)
+		const opening = children[0]
+		const sources: Map<readonly InlineNode[], MarkdownSource> = queue
+		const content = opening?.element === 'paragraph' ? sources.get(opening.children) : undefined
+		const task = content === undefined ? undefined : extractTaskMarker(content.text)
+		if (opening?.element === 'paragraph' && content !== undefined && task !== undefined) {
+			const words = sliceSource(content, task.end, content.text.length)
+			sources.set(opening.children, words)
+			const from = projectMarkdownSpan(words, 0, words.text.length)?.start
+			const to = spans?.get(opening)?.end
+			if (from !== undefined && to !== undefined) spans?.set(opening, { start: from, end: to })
+		}
 		const item: ListItemNode = {
 			element: 'entry',
-			children: parseBlocks(itemLines, depth + 1, spans, itemEnd, resources, queue),
+			...pickDefined({ checked: task?.checked }),
+			children,
 		}
 		if (spans !== undefined) {
 			const source = joinSources(lines.slice(itemStart, next), '\n')
@@ -3404,8 +3418,29 @@ export function projectMarkdownNode(
 						: [],
 				children: projected,
 			}
-		case 'entry':
-			return { category: 'element', name: 'li', attributes: [], children: projected }
+		case 'entry': {
+			if (!isTaskItem(current))
+				return { category: 'element', name: 'li', attributes: [], children: projected }
+			const box: readonly HTMLNode[] = [
+				{
+					category: 'element',
+					name: 'input',
+					attributes: [
+						{ name: 'type', value: 'checkbox' },
+						...(current.checked === true ? [{ name: 'checked' }] : []),
+						{ name: 'disabled' },
+					],
+					children: [],
+				},
+				{ category: 'text', value: ' ' },
+			]
+			const [first, ...rest] = projected
+			const inside =
+				first?.category === 'element' && first.name === 'p'
+					? [{ ...first, children: [...box, ...first.children] }, ...rest]
+					: [...box, ...projected]
+			return { category: 'element', name: 'li', attributes: [], children: inside }
+		}
 		case 'table': {
 			const outputs = children.values()
 			const header: HTMLNode[] = []
@@ -4076,8 +4111,10 @@ export function renderMarkdownNode(
 				})
 				.join('')
 		}
-		case 'entry':
-			return children.join('\n\n')
+		case 'entry': {
+			const marker = isTaskItem(current) ? `[${current.checked === true ? 'x' : ' '}] ` : ''
+			return marker + children.join('\n\n')
+		}
 		case 'table': {
 			const outputs = children.values()
 			const header: string[] = []
@@ -4412,6 +4449,90 @@ export function projectionToInlines(projection: MarkdownProjection): readonly In
 	}
 	const value = collapseSpace(projectionToBlocks(projection).map(flattenText).join(' '))
 	return isEmptyString(value) ? [] : [{ element: 'text', value }]
+}
+
+/**
+ * Extracts the marker of a task item — `[ ]`, `[x]`, or `[X]`, then white space — from the start
+ * of a paragraph's text.
+ *
+ * @param text - The paragraph text
+ * @returns The state and the start of the content, or `undefined` without a marker or content
+ *
+ * @example
+ * ```ts
+ * extractTaskMarker('[x] Weigh') // { checked: true, end: 4 }
+ * extractTaskMarker('[x]') // undefined
+ * ```
+ */
+export function extractTaskMarker(text: string): TaskMarkerMatch | undefined {
+	const match = /^\[([ \txX])\][\t-\r ]+(?=[^\t-\r ])/.exec(text)
+	if (match === null) return undefined
+	return { checked: match[1] === 'x' || match[1] === 'X', end: match[0].length }
+}
+
+/**
+ * Determines whether an item is written as a task item — it holds `checked`, and its first block
+ * is a paragraph with content.
+ *
+ * @param item - The list item to test
+ * @returns True if a box stands before the content of the item; false otherwise
+ *
+ * @example
+ * ```ts
+ * const words: ParagraphNode = { element: 'paragraph', children: [{ element: 'text', value: 'a' }] }
+ * isTaskItem({ element: 'entry', checked: false, children: [words] }) // true
+ * isTaskItem({ element: 'entry', checked: false, children: [] }) // false
+ * ```
+ */
+export function isTaskItem(item: ListItemNode): boolean {
+	const first = item.children[0]
+	return (
+		item.checked !== undefined &&
+		first?.element === 'paragraph' &&
+		first.children.some(
+			(child) => child !== undefined && (child.element !== 'text' || child.value !== ''),
+		)
+	)
+}
+
+/**
+ * Extracts the state of the checkbox that opens an `li` — directly, in its first `p`, or in a
+ * `label`.
+ *
+ * @param item - The `li` element to read
+ * @returns True or false by the `checked` attribute, or `undefined` when no checkbox opens it
+ *
+ * @example
+ * ```ts
+ * const box: ElementNode = {
+ * 	category: 'element',
+ * 	name: 'input',
+ * 	attributes: [{ name: 'type', value: 'checkbox' }],
+ * 	children: [],
+ * }
+ * extractCheckedState({ category: 'element', name: 'li', attributes: [], children: [box] }) // false
+ * ```
+ */
+export function extractCheckedState(item: ElementNode): boolean | undefined {
+	const state: { element: ElementNode; depth: number } = { element: item, depth: 0 }
+	for (; state.depth < MARKDOWN_MAX_DEPTH; state.depth += 1) {
+		const [first, ...rest] = state.element.children.filter(
+			(child) =>
+				child !== undefined &&
+				(child.category === 'element' || (child.category === 'text' && !isBlankLine(child.value))),
+		)
+		if (first?.category !== 'element') return undefined
+		const name = lowercaseASCII(first.name)
+		if (name === 'input') {
+			const type = lowercaseASCII(findAttribute(first, 'type') ?? '')
+			// The box of a paragraph with no words marks no later paragraph.
+			if (type !== 'checkbox' || (state.element.name === 'p' && rest.length === 0)) return undefined
+			return first.attributes.some((attribute) => lowercaseASCII(attribute.name) === 'checked')
+		}
+		if (name !== 'p' && name !== 'label') return undefined
+		state.element = first
+	}
+	return undefined
 }
 
 /**
@@ -4835,7 +4956,13 @@ export function projectHTMLNode(
 				const source = node.children[index]
 				const blocks = projectionToBlocks(child)
 				if (source?.category === 'element' && source.name === 'li') {
-					items.push({ element: 'entry', children: blocks })
+					const checked = extractCheckedState(source)
+					const item: ListItemNode = {
+						element: 'entry',
+						...pickDefined({ checked }),
+						children: blocks,
+					}
+					items.push(isTaskItem(item) ? item : { element: 'entry', children: blocks })
 					continue
 				}
 				if (isNonEmptyArray(blocks)) items.push({ element: 'entry', children: blocks })
@@ -5575,9 +5702,7 @@ export function rebuildMarkdownNode(
 				.toArray()
 			if (!pairs.some(([input, output]) => input !== output)) return current
 			const blocks = pairs.map(([, output]) => output)
-			return current.element === 'blockquote'
-				? { ...current, children: blocks }
-				: { element: current.element, children: blocks }
+			return { ...current, children: blocks }
 		}
 		case 'heading':
 		case 'paragraph':

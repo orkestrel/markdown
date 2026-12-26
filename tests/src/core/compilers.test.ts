@@ -92,6 +92,30 @@ describe('renderMarkdownHTML — escaping & sanitization (no XSS)', () => {
 	})
 })
 
+describe('renderMarkdownHTML — task items', () => {
+	it.each([
+		['- [ ] a', '<ul><li><input type="checkbox" disabled> a</li></ul>'],
+		['1. [X] *a*', '<ol><li><input type="checkbox" checked disabled> <em>a</em></li></ol>'],
+		[
+			'- [x] a\n\n  b',
+			'<ul><li><p><input type="checkbox" checked disabled> a</p><p>b</p></li></ul>',
+		],
+	])('writes the box of %j', (source, html) => {
+		expect(renderMarkdownHTML(parseMarkdown(source))).toBe(html)
+	})
+
+	it.each([
+		'<input type=checkbox checked>',
+		'a <input type="text" autofocus> b',
+		'- <input type=checkbox> a',
+		'<form action="/a"><input type=checkbox>\n</form>',
+	])('keeps the raw HTML of %j as text', (source) => {
+		const html = renderMarkdownHTML(parseMarkdown(source))
+		expect(html).toContain('&lt;input type=')
+		expect(html).not.toMatch(/<(?:input|form)/)
+	})
+})
+
 describe('renderMarkdownHTML — titles and definitions', () => {
 	it('writes the title attribute of a link and an image', () => {
 		expect(renderMarkdownHTML(parseMarkdown('[a](/b "c \\"d\\"") ![e](/f (g))'))).toBe(
