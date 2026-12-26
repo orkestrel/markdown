@@ -26,6 +26,7 @@ import {
 	firstBlock,
 	inlineText,
 	listUnmappedElements,
+	ADDRESS_CASES,
 	BLOCK_LOADS,
 	COST_RATIO_LIMIT,
 	INLINE_LOADS,
@@ -285,6 +286,18 @@ describe('parseMarkdown — links as CommonMark reads them', () => {
 		const document = parseMarkdown(input)
 		expect([...walkMarkdownNodes(document)].filter(isLinkNode)).toEqual([])
 		expect(flattenText(document)).toBe(text)
+	})
+
+	it.each(ADDRESS_CASES)('reads the bare addresses of $input', ({ input, links }) => {
+		const [document, spans] = parseMarkdownProvenance(input)
+		const found = [...walkMarkdownNodes(document)].filter(isLinkNode)
+		expect(found.map((link) => [link.href, flattenText(link)])).toEqual(links)
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+		for (const link of found.filter(({ href }) => !href.startsWith('/'))) {
+			const span = spans.get(link)
+			expect(span).toEqual(spans.get(link.children[0] ?? link))
+			expect(input.slice(span?.start, span?.end)).toBe(flattenText(link))
+		}
 	})
 
 	it('keeps the text around an inner link and the image inside a link', () => {

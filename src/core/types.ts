@@ -121,12 +121,20 @@ export interface LinkResourceMatch extends LinkResource {
 }
 
 /**
- * Represents the located syntax bounds and the resource of one link, image, or autolink — the
- * value the inline phase's link locators return.
+ * Represents the located syntax bounds and the resource of one link, image, autolink, or bare
+ * address — the value the inline phase's link locators return.
  */
 export interface LinkBounds extends LinkResourceMatch {
-	/** Holds the index of the label's closing `]`, or of an autolink's `>`. */
+	/** Holds the index of the label's closing `]`, of an autolink's `>`, or one past a bare address. */
 	readonly close: number
+}
+
+/** Represents one place where a bare address can stand inside open brackets. */
+export interface AddressCandidate {
+	/** Holds the index of the first character of a scheme or of `www.`, or of the `@` of a mailbox. */
+	readonly index: number
+	/** Holds the first index that the local part of a mailbox can take. */
+	readonly from: number
 }
 
 /** Represents one link reference definition read from the start of a text. */
@@ -143,6 +151,8 @@ export interface InlineBounds {
 	readonly links: ReadonlyMap<number, LinkBounds>
 	/** Holds the index one past each raw HTML tag, exclusive. */
 	readonly tags: ReadonlyMap<number, number>
+	/** Holds each bare address outside link text and outside the alternative content of an image. */
+	readonly addresses: ReadonlyMap<number, LinkBounds>
 }
 
 /**

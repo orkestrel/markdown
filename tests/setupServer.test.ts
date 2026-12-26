@@ -1,6 +1,6 @@
 import type { HTMLDocument } from '@orkestrel/html'
 import type { MarkdownDocument } from '@src/core'
-import { Markdown } from '@src/core'
+import { Markdown, parseMarkdown } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import { buildProjection } from './setup.js'
 import {
@@ -15,6 +15,9 @@ import {
 	SURFACE_CASES,
 	WORKSPACE_ROOT,
 	adopt,
+	buildAddressSource,
+	buildStrikeSource,
+	matchesRoundTrip,
 	buildElement,
 	buildMarkdownIteratorContext,
 	buildMarkdownSubject,
@@ -138,6 +141,35 @@ describe('markdown matrix and iterator server helpers', () => {
 		const defaultSubject = buildMarkdownSubject({ condition: 'sevenHashes' })
 		expect(defaultSubject.condition).toBe('sevenHashes')
 		expect(defaultSubject.from).toBe('na')
+	})
+
+	it('builds the source of a strike subject for each door', () => {
+		const subject = { run: 'uneven', flank: 'spaced', beside: 'crossed' }
+		expect(buildStrikeSource({ ...subject, door: 'markdown' })).toBe('A ~~ late *load ~ due* B')
+		expect(buildStrikeSource({ ...subject, door: 'html' })).toBe(
+			'A <del><s> late <em>load </s></del> due</em> B',
+		)
+	})
+
+	it('builds the source of an address subject for its place', () => {
+		const subject = { kind: 'www', before: 'line', domain: 'short', end: 'paired' }
+		expect(buildAddressSource({ ...subject, place: 'item' })).toBe(
+			'- late\n  www.harborline/(x) due',
+		)
+		expect(buildAddressSource({ ...subject, place: 'loose' })).toBe(
+			'[ late\nwww.harborline/(x) due ]',
+		)
+	})
+
+	it('tells a document that its Markdown gives back from one that it does not', () => {
+		const text = { element: 'text', value: 'a' } as const
+		expect(matchesRoundTrip(parseMarkdown('a *b*'))).toBe(true)
+		expect(
+			matchesRoundTrip({
+				element: 'document',
+				children: [{ element: 'paragraph', children: [text, text] }],
+			}),
+		).toBe(false)
 	})
 
 	it('collects markdown parser/renderer/iterator cases and iterator contexts', async () => {

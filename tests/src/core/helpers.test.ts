@@ -44,7 +44,13 @@ import {
 	escapeMarkdownText,
 	collectBacktickRuns,
 	collectEmphasisBounds,
-	matchesStruckEdge,
+	matchesMarkerEdge,
+	matchesAddressStart,
+	findAddressEnd,
+	findDomainEnd,
+	locateAddress,
+	locateMailbox,
+	collectHeldAddresses,
 	collectInlineBounds,
 	extractHTMLCondition,
 	HTML_BLOCK_NAMES,
@@ -1428,6 +1434,96 @@ describe('deferInline and drainInlines', () => {
 	})
 })
 
+describe('bare address scanners', () => {
+	it('matches a scheme or www. only after a character that lets an address start', () => {
+		for (const before of ['', ' ', '\t', '\n', '\v', '\f', '\r', '*', '_', '~', '('])
+			expect(matchesAddressStart(`${before}www.a`, before.length)).toBe(true)
+		for (const before of ['a', '"', '[', '.', '/', '\u00a0'])
+			expect(matchesAddressStart(`${before}www.a`, 1)).toBe(false)
+		expect(matchesAddressStart('Www.a', 0)).toBe(false)
+		expect(matchesAddressStart('HttpS://', 0)).toBe(true)
+	})
+
+	it('finds the first white space or angle bracket, or the window end', () => {
+		expect(findAddressEnd('a.b c', 0, 5)).toBe(3)
+		expect(findAddressEnd('a.b<c', 0, 5)).toBe(3)
+		expect(findAddressEnd('a.b\u00a0c', 0, 4)).toBe(4)
+	})
+
+	it('finds the end of a run of domain characters and periods', () => {
+		expect(findDomainEnd('www.a_b-c.ö/d', 0)).toBe(11)
+		expect(findDomainEnd('/a', 0)).toBe(0)
+	})
+
+	it('locates an address inside its window and refuses a cut domain', () => {
+		expect(locateAddress('see www.a.example/b, c', 4, 22)).toEqual({
+			href: 'http://www.a.example/b',
+			close: 19,
+			end: 19,
+		})
+		expect(locateAddress('http://a.example', 0, 10)?.end).toBe(10)
+		expect(locateAddress('http://a.example', 0, 9)).toBeUndefined()
+		expect(locateAddress('http://a.example', 0, 3)).toBeUndefined()
+		expect(locateAddress('a.example', 0, 9)).toBeUndefined()
+	})
+
+	it('locates a mailbox by its at sign and refuses one without a local part', () => {
+		const bounds = { href: 'mailto:b@c.example', close: 13, end: 13 }
+		expect(locateMailbox('a_ b@c.example', 4, 0, 14)).toEqual({ ...bounds, close: 14, end: 14 })
+		expect(locateMailbox('a_b@c.example', 3, 2, 13)).toEqual(bounds)
+		expect(locateMailbox('@c.example', 0, 0, 10)).toBeUndefined()
+		expect(locateMailbox('a@c.example', 0, 0, 11)).toBeUndefined()
+		expect(locateMailbox('a@c.example', 1, 0, 4)).toBeUndefined()
+	})
+
+	it('refuses a mailbox whose last label starts with a digit', () => {
+		expect(locateMailbox('a@8.4.6', 1, 0, 7)).toBeUndefined()
+		expect(locateMailbox('a@b.6 c', 1, 0, 7)).toBeUndefined()
+		expect(locateMailbox('a@8.4b', 1, 0, 6)).toBeUndefined()
+		expect(locateMailbox('a@8.b4', 1, 0, 6)?.href).toBe('mailto:a@8.b4')
+	})
+
+	it.each([
+		'Use @orkestrel/html@0.0.30 for vite@8.4.6.',
+		'Use vite@8.4.6',
+		'Use vite@1.0.0-beta, x@1.2.3rc. *x@1.2.3rc*',
+		'x@1.0.0-beta',
+		'**vite@8.4.6** ~~x@0.0.30~~',
+		'a@1.2*b*',
+		'a@1.2`b`',
+		'# a@1.2',
+		'- a@1.2',
+		'| a@1.2 |\n| --- |\n| a@1.2 |',
+	])('writes %j with no backslash', (source) => {
+		expect(renderMarkdown(parseMarkdown(source))).toBe(source)
+	})
+
+	it.each([
+		['<em>a@1.2<em>x (b)</em></em>', '*a\\@1.2_x (b)_*'],
+		['<em>x <em>a@1.2</em>.b</em>', '*x _a\\@1.2_.b*'],
+		['a@b.c.6<del>`</del>', 'a\\@b.c.&#54;~~\\`~~'],
+		['<em>a@1.2b<em>.x (b)</em></em>', '*a\\@1.2b_.x (b)_*'],
+		['a@depot.a1 b', 'a\\@depot.a1 b'],
+		['a@b.example', 'a\\@b.example'],
+		['<em>x <em>a@7</em>.b</em>', '*x _a\\@7_.b*'],
+		['<em>https://a<em>.b</em></em>', '*https\\://a_.b_*'],
+	])('keeps %j free of links with a backslash', (source, written) => {
+		const document = projectHTML(source)
+		expect(renderMarkdown(document)).toBe(written)
+		const nodes = [...walkMarkdownNodes(parseMarkdown(written))]
+		expect(nodes.filter((node) => node.element === 'link')).toEqual([])
+	})
+
+	it('collects the held candidates that no construct holds or meets', () => {
+		const text = '[ www.a.b `www.c.d` www.e.f/`g` h@i.j'
+		const bounds = collectInlineBounds(text, 0, text.length)
+		const candidates = [2, 11, 20, 33].map((index) => ({ index, from: 0 }))
+		const found = collectHeldAddresses(text, candidates, bounds, text.length)
+		expect(Array.from(found.keys())).toEqual([2, 32])
+		expect(bounds.addresses).toEqual(found)
+	})
+})
+
 describe('locateAutolink', () => {
 	it('locates an absolute URI and keeps its text verbatim', () => {
 		expect(locateAutolink('<https://a.example/\\[&amp;>x', 0, 28)).toEqual({
@@ -1723,27 +1819,31 @@ describe('scanMarkdownInline — bounds', () => {
 	})
 })
 
-describe('matchesStruckEdge', () => {
+describe('matchesMarkerEdge', () => {
 	const text: InlineNode = { element: 'text', value: 'late.' }
 	const code: InlineNode = { element: 'code', value: 'late' }
 
 	it('reads the end or the start of a struck run', () => {
-		expect(matchesStruckEdge({ element: 'strike', children: [text] }, true)).toBe(true)
-		expect(matchesStruckEdge({ element: 'strike', children: [text] }, false)).toBe(false)
-		expect(matchesStruckEdge({ element: 'strike', children: [code, text] }, false)).toBe(true)
+		expect(matchesMarkerEdge({ element: 'strike', children: [text] }, true)).toBe(true)
+		expect(matchesMarkerEdge({ element: 'strike', children: [text] }, false)).toBe(false)
+		expect(matchesMarkerEdge({ element: 'strike', children: [code, text] }, false)).toBe(true)
 	})
 
-	it('reads an emphasis only where a strike stands at its edge', () => {
+	it('reads an emphasis only where a strike or a link stands at its edge', () => {
 		const strike: InlineNode = { element: 'strike', children: [text] }
-		const outer: InlineNode = { element: 'emphasis', strong: false, children: [strike, text] }
-		expect(matchesStruckEdge(outer, false)).toBe(true)
-		expect(matchesStruckEdge(outer, true)).toBe(false)
+		const link: InlineNode = { element: 'link', href: '/x', children: [text] }
+		const inner: InlineNode = { element: 'emphasis', strong: true, children: [text, link] }
+		const outer: InlineNode = { element: 'emphasis', strong: false, children: [strike, inner] }
+		expect(matchesMarkerEdge(outer, false)).toBe(true)
+		expect(matchesMarkerEdge(outer, true)).toBe(true)
+		expect(matchesMarkerEdge(inner, false)).toBe(false)
 	})
 
-	it('refuses another node, an empty strike, and a missing node', () => {
-		expect(matchesStruckEdge(code, true)).toBe(false)
-		expect(matchesStruckEdge({ element: 'strike', children: [] }, true)).toBe(false)
-		expect(matchesStruckEdge(undefined, true)).toBe(false)
+	it('refuses another node, an empty run, and a missing node', () => {
+		expect(matchesMarkerEdge(code, true)).toBe(false)
+		expect(matchesMarkerEdge({ element: 'strike', children: [] }, true)).toBe(false)
+		expect(matchesMarkerEdge({ element: 'emphasis', strong: true, children: [] }, true)).toBe(false)
+		expect(matchesMarkerEdge(undefined, true)).toBe(false)
 	})
 })
 
@@ -2381,7 +2481,13 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		['*a ~b _c_~*', '*a ~~b _c_~~*'],
 		['a \\~b\\~ 5~', 'a \\~b\\~ 5\\~'],
 		['[a ~~b~~](/c)', '[a ~~b~~](/c)'],
-	])('writes struck text and literal tildes of %j as %j', (source, rendered) => {
+		['b**c@d.example**', '&#98;**[c@d.example](mailto:c@d.example)**'],
+		['see www\\.a.example', 'see www\\.a.example'],
+		['a\\@b.example 5@6 http\\://a.example', 'a\\@b.example 5@6 http\\://a.example'],
+		['[www.a.example](/c)', '[www.a.example](/c)'],
+		['www.a.example/b_c', '[www.a.example/b\\_c](http://www.a.example/b_c)'],
+		['"www.a.example" @a/b.c', '"www.a.example" @a/b.c'],
+	])('writes %j as %j and reads an equal tree back', (source, rendered) => {
 		expect(renderMarkdown(parseMarkdown(source))).toBe(rendered)
 		expect(parseMarkdown(rendered)).toEqual(parseMarkdown(source))
 	})

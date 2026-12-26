@@ -13,6 +13,7 @@ import {
 	delimiterToAlignments,
 	flattenText,
 	htmlToMarkdown,
+	isLinkNode,
 	isMarkdownDocument,
 	isTableNode,
 	mergeProjections,
@@ -780,6 +781,167 @@ export function collectStrikeCases(): readonly MatrixCase[] {
 		}
 	})
 }
+
+/** Lists the values of every condition axis of `tests/fixtures/matrices/address.md`. */
+export const ADDRESS_AXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	kind: Object.freeze(['http', 'https', 'www', 'mailbox']),
+	before: Object.freeze(['start', 'line', 'space', 'marker', 'parenthesis', 'letter', 'quote']),
+	domain: Object.freeze(['valid', 'numbered', 'release', 'mixed', 'short', 'underscored']),
+	end: Object.freeze(['plain', 'period', 'parenthesis', 'paired', 'entity', 'quote', 'marker']),
+	place: Object.freeze([
+		'paragraph',
+		'heading',
+		'cell',
+		'item',
+		'loose',
+		'link',
+		'image',
+		'code',
+		'tag',
+	]),
+})
+
+/** Gives the source text of each value that `tests/fixtures/matrices/address.md` writes literally. */
+export const ADDRESS_PARTS: Readonly<Record<string, Readonly<Record<string, string>>>> =
+	Object.freeze({
+		kind: Object.freeze({ http: 'http://', https: 'https://', www: 'www.', mailbox: 'dock@' }),
+		before: Object.freeze({
+			start: '',
+			line: 'late\n',
+			space: 'late ',
+			marker: '*',
+			parenthesis: '(',
+			letter: 'é',
+			quote: '"',
+		}),
+		domain: Object.freeze({
+			valid: 'harbor.example',
+			numbered: '8.4.6',
+			release: '1.0.0-beta',
+			mixed: '8.depot7',
+			short: 'harborline',
+			underscored: 'harbor_line.example',
+		}),
+		end: Object.freeze({
+			plain: '',
+			period: '.',
+			parenthesis: ')',
+			paired: '/(x)',
+			entity: '&copy;',
+			quote: '"',
+			marker: '*',
+		}),
+	})
+
+/** Builds the source text of one subject of `tests/fixtures/matrices/address.md`. */
+export function buildAddressSource(subject: MatrixSubject): string {
+	const [kind, before, domain, end] = ['kind', 'before', 'domain', 'end'].map(
+		(column) => ADDRESS_PARTS[column]?.[String(subject[column])] ?? '',
+	)
+	const words = `${before}${kind}${domain}${end} due`
+	switch (subject.place) {
+		case 'heading':
+			return `${words}\n===`
+		case 'cell':
+			return `| h |\n| - |\n| ${words} |`
+		case 'item':
+			return `- ${words.replaceAll('\n', '\n  ')}`
+		case 'loose':
+			return `[ ${words} ]`
+		case 'link':
+			return `[${words}](/x)`
+		case 'image':
+			return `![${words}](/x)`
+		case 'code':
+			return `\`${words}\``
+		case 'tag':
+			return `A <i title='${words}'>`
+		default:
+			return words
+	}
+}
+
+/** Observes bare addresses over the product of {@link ADDRESS_AXES}, less a line ending in a cell. */
+export function collectAddressCases(): readonly MatrixCase[] {
+	return buildMatrixSubjects(ADDRESS_AXES)
+		.filter((subject) => subject.place !== 'cell' || subject.before !== 'line')
+		.map((subject) => {
+			const source = buildAddressSource(subject)
+			const document = parseMarkdown(source)
+			const link = Array.from(walkMarkdownNodes(document))
+				.filter(isLinkNode)
+				.find((node) => node.href !== '/x')
+			const text = link === undefined ? '' : flattenText(link)
+			const words = flattenText(document)
+			const [after = ''] = words.slice(words.indexOf(text) + text.length).split(' due')
+			const added = link === undefined ? '' : link.href.slice(0, link.href.length - text.length)
+			const domain = ADDRESS_PARTS.domain?.[String(subject.domain)] ?? ''
+			return {
+				label: `${Object.values(subject).join('/')} ${JSON.stringify(source)}`,
+				subject,
+				observed: {
+					href:
+						link === undefined ? 'absent' : added === '' ? 'verbatim' : added.replace(/:.*$/, ''),
+					text: link === undefined ? 'absent' : text.endsWith(domain) ? 'domain' : 'path',
+					after:
+						link === undefined
+							? 'absent'
+							: after === ''
+								? 'nothing'
+								: after.replace('"', 'quotation'),
+					equal: matchesRoundTrip(document) ? 'yes' : 'no',
+				},
+			}
+		})
+}
+
+/**
+ * Lists the matrices that hold over a product of their axes, with the size of that product and one
+ * planted control: a row to drop or change, and a value whose absence leaves the listed rows idle.
+ */
+export const PRODUCT_MATRICES: ReadonlyArray<{
+	readonly name: string
+	readonly axes: Readonly<Record<string, readonly string[]>>
+	readonly collect: () => readonly MatrixCase[]
+	readonly size: number
+	readonly control: {
+		readonly row: string
+		readonly outcome: string
+		readonly value: string
+		readonly column: string
+		readonly absent: string
+		readonly idle: readonly string[]
+	}
+}> = [
+	{
+		name: 'strike',
+		axes: STRIKE_AXES,
+		collect: collectStrikeCases,
+		size: 224,
+		control: {
+			row: 'strike-5',
+			outcome: 'element',
+			value: 'text',
+			column: 'beside',
+			absent: 'crossed',
+			idle: ['strike-7', 'strike-10'],
+		},
+	},
+	{
+		name: 'address',
+		axes: ADDRESS_AXES,
+		collect: collectAddressCases,
+		size: 10416,
+		control: {
+			row: 'address-5',
+			outcome: 'href',
+			value: 'absent',
+			column: 'before',
+			absent: 'marker',
+			idle: ['address-17', 'address-24'],
+		},
+	},
+]
 
 /** Builds a fresh {@link MarkdownIteratorContext} seeded for one statechart scenario. */
 export function buildMarkdownIteratorContext(

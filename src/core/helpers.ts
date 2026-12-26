@@ -9,6 +9,7 @@ import type {
 } from '@orkestrel/html'
 import type { ResolvedParseOptions } from '@orkestrel/csv'
 import type {
+	AddressCandidate,
 	BlockNode,
 	CSVLayoutOptions,
 	CodeSpanMatch,
@@ -1770,6 +1771,222 @@ export function locateAutolink(source: string, start: number, to: number): LinkB
 }
 
 /**
+ * Checks whether `http://`, `https://`, or `www.` stands at `start`, at the start of the text or
+ * after white space, `*`, `_`, `~`, or `(`.
+ *
+ * @param source - The inline source text
+ * @param start - The index to test
+ * @returns True if a bare address can start there; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesAddressStart('(www.x.dev)', 1) // true
+ * matchesAddressStart('"www.x.dev"', 1) // false
+ * ```
+ */
+export function matchesAddressStart(source: string, start: number): boolean {
+	if (start > 0 && !/[\t-\r *_~(]/.test(source[start - 1] ?? '')) return false
+	const opening = /[Hh][Tt][Tt][Pp][Ss]?:\/\/|www\./y
+	opening.lastIndex = start
+	return opening.test(source)
+}
+
+/**
+ * Finds the end of a bare address before its trailing punctuation leaves it — the first white
+ * space or `<` of `[start, to)`, or `to`.
+ *
+ * @param source - The inline source text
+ * @param start - The inclusive scan start
+ * @param to - The exclusive scan end
+ * @returns The index of that character, or `to`
+ *
+ * @example
+ * ```ts
+ * findAddressEnd('www.x.dev/a. b', 0, 14) // 12
+ * ```
+ */
+export function findAddressEnd(source: string, start: number, to: number): number {
+	const state = { index: start }
+	for (; state.index < to; state.index += 1) {
+		const code = source.charCodeAt(state.index)
+		if (code === 32 || code === 60 || (code >= 9 && code <= 13)) break
+	}
+	return state.index
+}
+
+/**
+ * Locates a bare address that opens with `http://`, `https://`, or `www.` at `start`.
+ *
+ * @remarks
+ * The address needs a domain of two or more segments whose last two hold no `_`. It runs to white
+ * space or `<`, less its trailing punctuation, a `)` with no partner inside it, and a trailing
+ * character reference. It is verbatim: neither a backslash escape nor a reference is resolved.
+ *
+ * @param source - The inline source text
+ * @param start - The index of the first character of the address
+ * @param to - The exclusive end of the scan window
+ * @returns The address and syntax bounds, or `undefined`
+ *
+ * @example
+ * ```ts
+ * locateAddress('www.x.dev.', 0, 10) // { href: 'http://www.x.dev', close: 9, end: 9 }
+ * ```
+ */
+export function locateAddress(source: string, start: number, to: number): LinkBounds | undefined {
+	if (!matchesAddressStart(source, start)) return undefined
+	const bare = source.startsWith('www.', start)
+	const from = bare ? start + 4 : source.indexOf('/', start) + 2
+	const domain = /[\p{L}\p{N}\p{M}_-]+(?:\.[\p{L}\p{N}\p{M}_-]+)*/uy
+	domain.lastIndex = from
+	const segments = (domain.exec(source)?.[0] ?? '').slice(0, Math.max(0, to - from)).split('.')
+	if (segments.length < 2 || segments.slice(-2).some((part) => part === '' || part.includes('_')))
+		return undefined
+	const state = { end: findAddressEnd(source, from, to), surplus: 0 }
+	for (let index = from; index < state.end; index += 1) {
+		const code = source.charCodeAt(index)
+		if (code === 41) state.surplus += 1
+		if (code === 40) state.surplus -= 1
+	}
+	while (state.end > from) {
+		const character = source[state.end - 1] ?? ''
+		if (character === ')') {
+			if (state.surplus <= 0) break
+			state.surplus -= 1
+			state.end -= 1
+		} else if (character === ';') {
+			const name = { index: state.end - 1 }
+			while (/[A-Za-z0-9]/.test(source[name.index - 1] ?? '')) name.index -= 1
+			if (name.index === state.end - 1 || source[name.index - 1] !== '&') break
+			state.end = name.index - 1
+		} else if ('?!.,:*_~"\''.includes(character)) state.end -= 1
+		else break
+	}
+	const text = source.slice(start, state.end)
+	return { href: bare ? `http://${text}` : text, close: state.end, end: state.end }
+}
+
+/**
+ * Locates a bare electronic mail address by the `@` at `at`.
+ *
+ * @remarks
+ * The local part takes ASCII letters, digits, `.`, `-`, `_`, and `+` back to `from`, and stands at
+ * the start of the text or after white space, `*`, `_`, `~`, or `(`. The domain needs two or more
+ * segments, ends in neither `-` nor `_`, and its last segment starts with no digit. The address
+ * starts at `end` less the length of the address in `href`.
+ *
+ * @param source - The inline source text
+ * @param at - The index of the `@`
+ * @param from - The first index that the local part can take
+ * @param to - The exclusive end of the scan window
+ * @returns The address and syntax bounds, or `undefined`
+ *
+ * @example
+ * ```ts
+ * locateMailbox('a@x.dev.', 1, 0, 8) // { href: 'mailto:a@x.dev', close: 7, end: 7 }
+ * ```
+ */
+export function locateMailbox(
+	source: string,
+	at: number,
+	from: number,
+	to: number,
+): LinkBounds | undefined {
+	if (source[at] !== '@') return undefined
+	const state = { start: at }
+	while (state.start > from && /[A-Za-z0-9._+-]/.test(source[state.start - 1] ?? ''))
+		state.start -= 1
+	if (state.start === at) return undefined
+	if (state.start > 0 && !/[\t-\r *_~(]/.test(source[state.start - 1] ?? '')) return undefined
+	const domain = /[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/y
+	domain.lastIndex = at + 1
+	const name = (domain.exec(source)?.[0] ?? '').slice(0, Math.max(0, to - at - 1))
+	// No top-level domain starts with a digit, so a package with its version is text.
+	if (!name.includes('.') || !/[A-Za-z0-9]$/.test(name) || /\.[0-9][^.]*$/.test(name))
+		return undefined
+	const end = at + 1 + name.length
+	return { href: `mailto:${source.slice(state.start, end)}`, close: end, end }
+}
+
+/**
+ * Collects the bare addresses among the candidates that the inline phase met inside open brackets,
+ * after every bracket is resolved.
+ *
+ * @remarks
+ * A candidate inside a code span, a link, an image, or a tag gives none, and neither does an
+ * address that runs into one.
+ *
+ * @param source - The inline source text
+ * @param candidates - The candidates in source order
+ * @param bounds - The located constructs of the window
+ * @param to - The exclusive end of the scan window
+ * @returns The addresses by start index
+ *
+ * @example
+ * ```ts
+ * const bounds = collectInlineBounds('[ www.x.dev', 0, 11)
+ * collectHeldAddresses('[ www.x.dev', [{ index: 2, from: 0 }], bounds, 11).get(2)?.end // 11
+ * ```
+ */
+export function collectHeldAddresses(
+	source: string,
+	candidates: readonly AddressCandidate[],
+	bounds: Pick<InlineBounds, 'codes' | 'links' | 'tags'>,
+	to: number,
+): ReadonlyMap<number, LinkBounds> {
+	const addresses = new Map<number, LinkBounds>()
+	const regions = [
+		...Array.from(bounds.codes, ([start, { end }]) => ({ start, end })),
+		...Array.from(bounds.links, ([start, { end }]) => ({ start, end })),
+		...Array.from(bounds.tags, ([start, end]) => ({ start, end })),
+	].sort((first, second) => first.start - second.start)
+	const state = { index: 0, region: 0, refused: 0 }
+	for (const { index, from } of candidates) {
+		if (index < state.index) continue
+		while ((regions[state.region]?.end ?? to) <= index && state.region < regions.length)
+			state.region += 1
+		const open = regions[state.region]?.start ?? to
+		if (open <= index) continue
+		if (source[index] === '@') {
+			const mailbox = locateMailbox(source, index, Math.max(from, state.index), open)
+			if (mailbox === undefined) continue
+			addresses.set(mailbox.end - mailbox.href.length + 'mailto:'.length, mailbox)
+			state.index = mailbox.end
+			continue
+		}
+		if (index < state.refused) continue
+		const address = locateAddress(source, index, open)
+		if (address === undefined) {
+			state.refused = findDomainEnd(source, index)
+			continue
+		}
+		const whole = source[open] === '<' || findAddressEnd(source, address.end, open) < open
+		if (whole || open === to) addresses.set(index, address)
+		state.index = whole || open === to ? address.end : open
+	}
+	return addresses
+}
+
+/**
+ * Finds the end of the run of domain characters and periods at `start`. After a domain is refused
+ * no later address of that run has a valid one, because its last two segments are the same.
+ *
+ * @param source - The inline source text
+ * @param start - The inclusive scan start
+ * @returns The index one past the run
+ *
+ * @example
+ * ```ts
+ * findDomainEnd('www.a_b.c d', 0) // 9
+ * ```
+ */
+export function findDomainEnd(source: string, start: number): number {
+	const run = /[\p{L}\p{N}\p{M}_.-]*/uy
+	run.lastIndex = start
+	run.test(source)
+	return run.lastIndex
+}
+
+/**
  * Locates the end of a raw HTML tag, comment, processing instruction, declaration, or CDATA
  * section at `start`.
  *
@@ -1844,12 +2061,13 @@ export function collectBacktickRuns(
 }
 
 /**
- * Collects every code span, link, image, autolink, and raw HTML tag of `[from, to)` in one pass
- * over a stack of open brackets.
+ * Collects every code span, link, image, autolink, bare address, and raw HTML tag of `[from, to)`
+ * in one pass over a stack of open brackets.
  *
  * @remarks
  * A link holds no other link, an autolink included: the inner one is the link and the brackets
- * around it are text.
+ * around it are text. A bare address inside brackets waits until they close, because link text
+ * and the alternative content of an image keep it as text.
  *
  * @param source - The inline source text
  * @param from - The inclusive scan start
@@ -1873,11 +2091,21 @@ export function collectInlineBounds(
 	const links = new Map<number, LinkBounds>()
 	const tags = new Map<number, number>()
 	const missing = new Set<string>()
+	const addresses = new Map<number, LinkBounds>()
+	const held: AddressCandidate[] = []
 	const openers: Array<{ readonly index: number; readonly image: boolean }> = []
 	// A link opener at a stack position under `floor` stands around a link, so it opens none.
-	const state: { index: number; floor: number; runs: ReadonlyMap<number, number> | undefined } = {
+	const state: {
+		index: number
+		floor: number
+		local: number
+		refused: number
+		runs: ReadonlyMap<number, number> | undefined
+	} = {
 		index: from,
 		floor: 0,
+		local: from,
+		refused: from,
 		runs: undefined,
 	}
 	while (state.index < to) {
@@ -1885,6 +2113,28 @@ export function collectInlineBounds(
 		const code = source.charCodeAt(start)
 		if (code === 92) {
 			state.index += 2
+			state.local = state.index
+			continue
+		}
+		if (code === 64 || code === 72 || code === 104 || code === 119) {
+			state.index += 1
+			if (code !== 64 && (start < state.refused || !matchesAddressStart(source, start))) continue
+			if (isNonEmptyArray(openers)) {
+				held.push({ index: start, from: state.local })
+				continue
+			}
+			const address =
+				code === 64
+					? locateMailbox(source, start, state.local, to)
+					: locateAddress(source, start, to)
+			if (address !== undefined) {
+				addresses.set(
+					code === 64 ? address.end - address.href.length + 'mailto:'.length : start,
+					address,
+				)
+				state.index = address.end
+				state.local = address.end
+			} else if (code !== 64) state.refused = findDomainEnd(source, start)
 			continue
 		}
 		if (code === 96) {
@@ -1938,7 +2188,10 @@ export function collectInlineBounds(
 		if (!opener.image) state.floor = openers.length
 		state.index = end
 	}
-	return { codes, links, tags }
+	if (isNonEmptyArray(held))
+		for (const [start, address] of collectHeldAddresses(source, held, { codes, links, tags }, to))
+			addresses.set(start, address)
+	return { codes, links, tags, addresses }
 }
 
 /**
@@ -1980,10 +2233,21 @@ export function scanLink(
 	to: number,
 	depth = 0,
 ): LinkScan | undefined {
-	const located = locateLink(source, start, to)
+	if (source[start] !== '[') return undefined
+	const bounds = collectInlineBounds(source, start, to)
+	const located = bounds.links.get(start)
 	if (located === undefined) return undefined
 	const { href, title, close, end } = located
-	const children = scanInline(source, start + 1, close, depth + 1)
+	const children = scanInlineSource(
+		{ text: source, segments: [] },
+		start + 1,
+		close,
+		undefined,
+		depth + 1,
+		undefined,
+		undefined,
+		bounds,
+	)
 	return { node: { element: 'link', href, ...pickDefined({ title }), children }, end }
 }
 
@@ -2025,7 +2289,13 @@ export function collectEmphasisBounds(
 	}> = []
 	const openersBottom: Record<string, number> = {}
 	const cursor = { index: from }
+	const addressed = located.addresses.size > 0
 	while (cursor.index < to) {
+		const address = addressed ? located.addresses.get(cursor.index) : undefined
+		if (address !== undefined) {
+			cursor.index = address.end
+			continue
+		}
 		const code = source.charCodeAt(cursor.index)
 		if (code === 92) {
 			cursor.index += 2
@@ -2268,6 +2538,7 @@ export function scanInlineSource(
 	const nodes: InlineNode[] = []
 	const parts: string[] = []
 	const gap = /[ \t]+/y
+	const addressed = located.addresses.size > 0
 	const state = {
 		index: from,
 		literalStart: from,
@@ -2321,7 +2592,8 @@ export function scanInlineSource(
 			code === 91 ||
 			code === 42 ||
 			code === 95 ||
-			code === 126
+			code === 126 ||
+			(addressed && located.addresses.has(state.index))
 		) {
 			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, pairs, located)
 			if (scanned !== undefined) {
@@ -3308,6 +3580,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly follows: boolean
 		readonly precedes: boolean
 		readonly cell: boolean
+		readonly linked: boolean
+		readonly closed: boolean
 		readonly emphasis: number
 		readonly strike: number
 		readonly alternateList: boolean
@@ -3324,6 +3598,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 			follows: false,
 			precedes: false,
 			cell: false,
+			linked: false,
+			closed: false,
 			emphasis: 0,
 			strike: 0,
 			alternateList: false,
@@ -3337,9 +3613,9 @@ export function renderMarkdown(node: MarkdownNode): string {
 		if (!frame.expanded) {
 			const capped = frame.depth >= MARKDOWN_MAX_DEPTH
 			const literal = capped
-				? escapeMarkdownText(flattenText(current), false)
+				? escapeMarkdownText(flattenText(current), false, frame.linked)
 				: current.element === 'text' && isString(current.value)
-					? escapeMarkdownText(current.value, frame.escapeBang)
+					? escapeMarkdownText(current.value, frame.escapeBang, frame.linked, frame.closed)
 					: ''
 			// The text after this node can complete a tag or an autolink.
 			const angled = literal.endsWith('<') ? `${literal.slice(0, -1)}\\<` : literal
@@ -3372,7 +3648,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 					: frame.cell
 						? barred.replaceAll('\n', '&#10;')
 						: barred
-			// A letter beside a struck run that faces punctuation leaves the marker unpaired.
+			// A letter beside a marker that faces punctuation leaves the marker unpaired.
 			const headed =
 				frame.follows && !capped
 					? spaced.replace(
@@ -3437,6 +3713,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 			}
 			const children: MarkdownNode[] = []
 			const escapeBangs: boolean[] = []
+			const closings: boolean[] = []
+			const emphasis = current.element === 'emphasis' ? frame.emphasis + 1 : frame.emphasis
 			const edges: Array<
 				readonly [
 					opens: ((character: string) => boolean) | undefined,
@@ -3489,6 +3767,14 @@ export function renderMarkdown(node: MarkdownNode): string {
 					children.push(child)
 					escapeBangs.push(escapeBang)
 					const [before, after] = [siblings[position - 1], siblings[position + 1]]
+					// A text, or an emphasis marker `_`, continues the domain that the end of a text cuts.
+					const continued =
+						after === undefined
+							? current.element === 'emphasis' && frame.emphasis % 2 === 1
+							: after.element === 'text' ||
+								(after.element === 'emphasis' && emphasis % 2 === 1) ||
+								matchesMarkerEdge(after, false)
+					closings.push(!continued)
 					edges.push([
 						before === undefined
 							? bound
@@ -3500,14 +3786,13 @@ export function renderMarkdown(node: MarkdownNode): string {
 							: after.element === 'break'
 								? isFlankingWhitespace
 								: undefined,
-						matchesStruckEdge(before, true),
-						matchesStruckEdge(after, false),
+						matchesMarkerEdge(before, true),
+						matchesMarkerEdge(after, false),
 					])
 					alternates.push(alternate)
 				}
 			}
 			stack.push({ ...frame, expanded: true, count: children.length, escaped })
-			const emphasis = current.element === 'emphasis' ? frame.emphasis + 1 : frame.emphasis
 			const strike = current.element === 'strike' ? frame.strike + 1 : frame.strike
 			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
@@ -3524,6 +3809,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 						follows: edges[index]?.[2] === true,
 						precedes: edges[index]?.[3] === true,
 						cell: frame.cell || current.element === 'table',
+						linked: frame.linked || current.element === 'link' || current.element === 'image',
+						closed: closings[index] === true,
 						emphasis,
 						strike,
 						alternateList: alternates[index] === true,
@@ -3559,27 +3846,38 @@ export function renderMarkdown(node: MarkdownNode): string {
 }
 
 /**
- * Checks whether the marker at one end of a struck run faces anything but a letter or a digit,
- * so a letter or a digit on its other side keeps it from pairing.
+ * Checks whether the written marker at one end of struck text or of an emphasis faces punctuation
+ * that a parsed document can put there, so a letter on its other side keeps it from pairing.
  *
  * @param node - The node beside a text, or `undefined` when none stands there
  * @param last - If `true`, reads the end of the node; if `false`, reads its start
- * @returns True for such a strike and for an emphasis that a strike opens or closes; false otherwise
+ * @returns True for a strike whose edge is no letter, and for an emphasis whose edge is a strike
+ *   or a link; false otherwise
  *
  * @example
  * ```ts
- * matchesStruckEdge({ element: 'strike', children: [{ element: 'code', value: 'a' }] }, false) // true
- * matchesStruckEdge({ element: 'strike', children: [{ element: 'text', value: 'a' }] }, false) // false
+ * matchesMarkerEdge({ element: 'strike', children: [{ element: 'code', value: 'a' }] }, false) // true
+ * matchesMarkerEdge({ element: 'strike', children: [{ element: 'text', value: 'a' }] }, false) // false
  * ```
  */
-export function matchesStruckEdge(node: MarkdownNode | undefined, last: boolean): boolean {
+export function matchesMarkerEdge(node: MarkdownNode | undefined, last: boolean): boolean {
 	if (node?.element !== 'strike' && node?.element !== 'emphasis') return false
-	const edge = listChildren(node).at(last ? -1 : 0)
-	if (edge === undefined || node.element === 'emphasis') return edge?.element === 'strike'
+	const at = last ? -1 : 0
+	const state: { edge: MarkdownNode | undefined; depth: number } = {
+		edge: listChildren(node).at(at),
+		depth: 1,
+	}
+	if (node.element === 'emphasis') {
+		while (state.edge?.element === 'emphasis' && state.depth < MARKDOWN_MAX_DEPTH) {
+			state.edge = listChildren(state.edge).at(at)
+			state.depth += 1
+		}
+		return state.edge?.element === 'strike' || state.edge?.element === 'link'
+	}
+	const { edge } = state
+	if (edge === undefined) return false
 	if (edge.element !== 'text') return true
-	const character = Array.from(last ? edge.value.slice(-2) : edge.value.slice(0, 2)).at(
-		last ? -1 : 0,
-	)
+	const character = Array.from(last ? edge.value.slice(-2) : edge.value.slice(0, 2)).at(at)
 	return isCommonMarkWhitespace(character) || isCommonMarkPunctuation(character)
 }
 
@@ -5495,16 +5793,60 @@ export function findFollowingNode(
 /**
  * Escapes literal text so markdown syntax remains literal when rendered.
  *
+ * @remarks
+ * Text that reads as a bare address gains a backslash before the `:` of its scheme, the `.` of its
+ * `www.`, or its `@`, unless `linked` is true, because a link and an image keep an address as text.
+ * An `@` before a domain whose last segment starts with a digit gains none. Where that domain ends
+ * the text, this holds only when `closed` is true, because the text written next can continue it.
+ *
  * @example
  * ```ts
  * escapeMarkdownText('*hi*', false) // '\\*hi\\*'
+ * escapeMarkdownText('see www.x.dev', false) // 'see www\\.x.dev'
  * ```
  */
-export function escapeMarkdownText(value: string, bang: boolean): string {
+export function escapeMarkdownText(
+	value: string,
+	bang: boolean,
+	linked = false,
+	closed = false,
+): string {
 	const parts: string[] = []
 	const state = { index: 0, literalStart: 0 }
+	// Each `_` gains a backslash of its own, so a written domain ends before it. A sibling can
+	// continue a domain that the end of this text cuts.
+	const domain = closed
+		? /[\p{L}\p{N}\p{M}-]+\.(?:[\p{L}\p{N}\p{M}-]|$)|$/uy
+		: /[\p{L}\p{N}\p{M}-]+\.(?:[\p{L}\p{N}\p{M}-]|$)|[\p{L}\p{N}\p{M}-]*$/uy
+	const mailbox = closed
+		? /[A-Za-z0-9-]+\.(?:[A-Za-z0-9-]|$)|$/y
+		: /[A-Za-z0-9-]+\.(?:[A-Za-z0-9-]|$)|[A-Za-z0-9-]*$/y
+	const numbered = closed
+		? /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[0-9][A-Za-z0-9-]*(?![A-Za-z0-9-]|\.[A-Za-z0-9-])/y
+		: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[0-9][A-Za-z0-9-]*(?![A-Za-z0-9-]|\.[A-Za-z0-9-]|\.?$)/y
 	while (state.index < value.length) {
 		const character = value[state.index] ?? ''
+		if (!linked && 'hHw'.includes(character) && matchesAddressStart(value, state.index)) {
+			const bare = character === 'w'
+			const mark = value.indexOf(bare ? '.' : ':', state.index)
+			domain.lastIndex = mark + (bare ? 1 : 3)
+			if (domain.test(value)) {
+				parts.push(value.slice(state.literalStart, mark), `\\${value[mark] ?? ''}`)
+				state.index = mark + 1
+				state.literalStart = state.index
+				continue
+			}
+		}
+		if (!linked && character === '@' && /^[A-Za-z0-9._+-]?$/.test(value[state.index - 1] ?? '')) {
+			mailbox.lastIndex = state.index + 1
+			numbered.lastIndex = state.index + 1
+			if (mailbox.test(value) && !numbered.test(value)) {
+				parts.push(value.slice(state.literalStart, state.index), '\\@')
+				state.index += 1
+				state.literalStart = state.index
+				continue
+			}
+		}
 		const atLineStart = state.index === 0 || value[state.index - 1] === '\n'
 		if (character === '!' && state.index === value.length - 1 && bang) {
 			if (state.literalStart < state.index) parts.push(value.slice(state.literalStart, state.index))
@@ -5638,6 +5980,14 @@ export function scanMarkdownInline(
 			return { node: { element: 'break' }, end: end + 1 }
 	}
 	const located = bounds ?? collectInlineBounds(source.text, index, to)
+	const address = located.addresses.get(index)
+	if (address !== undefined) {
+		const { href, end } = address
+		const child: InlineNode = { element: 'text', value: source.text.slice(index, end) }
+		const span = spans === undefined ? undefined : projectMarkdownSpan(source, index, end)
+		if (span !== undefined) spans?.set(child, span)
+		return { node: { element: 'link', href, children: [child] }, end }
+	}
 	const code = located.codes.get(index)
 	if (code !== undefined) return { node: { element: 'code', value: code.value }, end: code.end }
 	const tag = located.tags.get(index)

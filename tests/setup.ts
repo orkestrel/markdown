@@ -904,8 +904,8 @@ export const PLAIN_CASES: ReadonlyArray<{ readonly input: string; readonly text:
 	{ input: '[m](<https://a.example/b\nc> "T")', text: '[m](<https://a.example/b\nc> "T")' },
 	{ input: '[manual](/b “The manual”)', text: '[manual](/b “The manual”)' },
 	{
-		input: '[https://example.com\n.test.example](https://example.com\n.test.example)',
-		text: '[https://example.com\n.test.example](https://example.com\n.test.example)',
+		input: '[ftp://example.com\n.test.example](ftp://example.com\n.test.example)',
+		text: '[ftp://example.com\n.test.example](ftp://example.com\n.test.example)',
 	},
 	{ input: '> [m](/b\n>\u00a0"T")', text: '[m](/b\n\u00a0"T")' },
 	{ input: '[foo <bar attr="](/b)">', text: '[foo <bar attr="](/b)">' },
@@ -917,6 +917,82 @@ export const PLAIN_CASES: ReadonlyArray<{ readonly input: string; readonly text:
 	{ input: '[x]:', text: '[x]:' },
 	{ input: '[ ]: /b', text: '[ ]: /b' },
 	{ input: '[x\n\ny]: /b', text: '[xy]: /b' },
+]
+
+/** Lists inline sources and the destination and the text of each link that a bare address gives. */
+export const ADDRESS_CASES: ReadonlyArray<{
+	readonly input: string
+	readonly links: ReadonlyArray<readonly [href: string, text: string]>
+}> = [
+	{ input: 'HTTPS://A.Example/B', links: [['HTTPS://A.Example/B', 'HTTPS://A.Example/B']] },
+	{ input: 'WWW.a.example', links: [] },
+	{ input: 'www.a', links: [] },
+	{ input: 'http://localhost', links: [] },
+	{ input: 'ftp://a.example', links: [] },
+	{ input: 'www.a_b.c.example', links: [['http://www.a_b.c.example', 'www.a_b.c.example']] },
+	{ input: 'www.a_.b.example', links: [['http://www.a_.b.example', 'www.a_.b.example']] },
+	{ input: 'www.a.b_.example', links: [] },
+	{
+		input: 'www.hafen-köln.example',
+		links: [['http://www.hafen-köln.example', 'www.hafen-köln.example']],
+	},
+	{ input: 'www.a.example/b)))', links: [['http://www.a.example/b', 'www.a.example/b']] },
+	{ input: 'www.a.example/(b))', links: [['http://www.a.example/(b)', 'www.a.example/(b)']] },
+	{ input: 'www.a.example/)b', links: [['http://www.a.example/)b', 'www.a.example/)b']] },
+	{ input: 'www.a.example/b&amp;&c;', links: [['http://www.a.example/b', 'www.a.example/b']] },
+	{ input: 'www.a.example/b;', links: [['http://www.a.example/b;', 'www.a.example/b;']] },
+	{ input: 'www.a.example/b&c', links: [['http://www.a.example/b&c', 'www.a.example/b&c']] },
+	{ input: 'www.a.example/b<c', links: [['http://www.a.example/b', 'www.a.example/b']] },
+	{ input: 'www.a.example/b?!."\'*_~', links: [['http://www.a.example/b', 'www.a.example/b']] },
+	{
+		input: 'www.a.example/_b_*c*`d`[e](/f)',
+		links: [['http://www.a.example/_b_*c*`d`[e](/f)', 'www.a.example/_b_*c*`d`[e](/f)']],
+	},
+	{ input: '**www.a.example/b**', links: [['http://www.a.example/b', 'www.a.example/b']] },
+	{ input: '~~a.b@c.example~~', links: [['mailto:a.b@c.example', 'a.b@c.example']] },
+	{ input: '\\*www.a.example', links: [['http://www.a.example', 'www.a.example']] },
+	{ input: 'https\\://a.example www\\.b.example c\\@d.example', links: [] },
+	{
+		input: 'a+b-c_d@e-f_g.example',
+		links: [['mailto:a+b-c_d@e-f_g.example', 'a+b-c_d@e-f_g.example']],
+	},
+	{ input: 'a@b+c.example', links: [] },
+	{ input: 'a@b.example_ a@b.example-', links: [] },
+	{ input: 'a@b', links: [] },
+	{ input: '@orkestrel/a@1.2.3', links: [] },
+	{ input: 'Use @orkestrel/html@0.0.30 here.', links: [] },
+	{ input: 'Use @orkestrel/html@0.0.30', links: [] },
+	{ input: '| a |\n| - |\n| @orkestrel/html@0.0.30 |', links: [] },
+	{ input: '- @orkestrel/html@0.0.30', links: [] },
+	{ input: 'vite@8.4.6 x@0.0.30, (a@1.2) **vite@8.4.6** vite@8.4.6.', links: [] },
+	{ input: 'crew@depot7.example', links: [['mailto:crew@depot7.example', 'crew@depot7.example']] },
+	{ input: 'crew@8.example', links: [['mailto:crew@8.example', 'crew@8.example']] },
+	{ input: 'crew@depot.a1', links: [['mailto:crew@depot.a1', 'crew@depot.a1']] },
+	{ input: 'vite@1.0.0-beta x@1.2.3rc, crew@a.7b crew@a.7_b', links: [] },
+	{ input: '[ crew@8.4 b@c.example', links: [['mailto:b@c.example', 'b@c.example']] },
+	{ input: 'https://127.0.0.1', links: [['https://127.0.0.1', 'https://127.0.0.1']] },
+	{ input: 'www.8.4.6', links: [['http://www.8.4.6', 'www.8.4.6']] },
+	{ input: 'mailto:a@b.example', links: [] },
+	{ input: '\\_a@b.example', links: [['mailto:a@b.example', 'a@b.example']] },
+	{ input: '`www.a.example` <b c="www.a.example">', links: [] },
+	{ input: '[a www.b.example](/c)', links: [['/c', 'a www.b.example']] },
+	{ input: '![a www.b.example](/c)', links: [] },
+	{ input: '[a www.b.example', links: [['http://www.b.example', 'www.b.example']] },
+	{ input: '[a www.b.example `c`]', links: [['http://www.b.example', 'www.b.example']] },
+	{ input: '[a www.b.example/`c`]', links: [] },
+	{ input: '[a www.b.example<i>c@d.example]', links: [['http://www.b.example', 'www.b.example']] },
+	{
+		input: '[a www.b.example [c](/d) e@f.example',
+		links: [
+			['http://www.b.example', 'www.b.example'],
+			['/d', 'c'],
+			['mailto:e@f.example', 'e@f.example'],
+		],
+	},
+	{
+		input: '[https://example.com\n.test.example](https://example.com\n.test.example)',
+		links: [['https://example.com', 'https://example.com']],
+	},
 ]
 
 /** Lists narrowers that accept a missing node. */
@@ -1252,6 +1328,10 @@ export const INLINE_LOADS: readonly CostLoad[] = [
 	buildRepeatedLoad('asterisks between open underscores', '*a _b '),
 	buildRepeatedLoad('one asterisk run', '*', 'a'),
 	buildRepeatedLoad('tildes with no partner', '~a ', 'a '),
+	buildRepeatedLoad('mailboxes with no domain', 'a@'),
+	buildRepeatedLoad('closing parentheses after an address', ')', 'https://a.example/'),
+	buildRepeatedLoad('refused domains in one run', '_www.a'),
+	buildRepeatedLoad('addresses inside open brackets', '[https://a.example '),
 	buildRepeatedLoad('double tilde openers before single closers', '~~a~ '),
 	{
 		name: 'nested emphasis',
