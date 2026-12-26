@@ -146,11 +146,11 @@ export interface InlineBounds {
 }
 
 /**
- * Represents the located content and syntax bounds of one emphasis run — the value the inline
- * phase's emphasis locator returns for a matched marker run.
+ * Represents the located content and syntax bounds of one emphasis or struck run — the value the
+ * inline phase's emphasis locator returns for a matched marker run.
  */
 export interface EmphasisBounds {
-	/** Holds `true` for a doubled marker (`**strong**`), `false` for a single one (`*em*`). */
+	/** Holds `true` for a doubled marker (`**strong**`, `~~struck~~`), `false` for a single one. */
 	readonly strong: boolean
 	/** Holds the index of the run's first content character. */
 	readonly open: number
@@ -323,6 +323,16 @@ export interface EmphasisNode {
 }
 
 /**
+ * Represents struck inline content — `~struck~` or `~~struck~~`, rendered as a `del` element.
+ * `children` are the nested inline nodes.
+ */
+export interface StrikeNode {
+	readonly element: 'strike'
+	/** Holds the struck inline content. */
+	readonly children: readonly InlineNode[]
+}
+
+/**
  * Represents an inline code span — `` `code` ``. `value` is the verbatim span text; no inner
  * markdown is parsed (code is literal), and the renderer HTML-escapes it inside a
  * `<code>` element.
@@ -381,6 +391,7 @@ export interface HTMLTagNode {
 export type InlineNode =
 	| TextRun
 	| EmphasisNode
+	| StrikeNode
 	| CodeSpanNode
 	| LineBreakNode
 	| LinkNode
@@ -627,6 +638,8 @@ export interface MarkdownHandlerMap<T> {
 	readonly text: MarkdownHandler<TextRun, T>
 	/** Folds an {@link EmphasisNode} from its already-folded inline children. */
 	readonly emphasis: MarkdownHandler<EmphasisNode, T>
+	/** Folds a {@link StrikeNode} from its already-folded inline children. */
+	readonly strike: MarkdownHandler<StrikeNode, T>
 	/** Folds a {@link CodeSpanNode} (leaf — always called with an empty children list). */
 	readonly code: MarkdownHandler<CodeSpanNode, T>
 	/** Folds a {@link LineBreakNode} (leaf — always called with an empty children list). */

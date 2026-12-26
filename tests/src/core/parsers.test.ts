@@ -14,6 +14,7 @@ import {
 	assertLinkNode,
 	assertListNode,
 	assertParagraphNode,
+	assertStrikeNode,
 	assertTableNode,
 	buildDeepEmphasisInput,
 	buildDeepListInput,
@@ -164,6 +165,43 @@ describe('parseInline — emphasis', () => {
 	it('refuses emphasis on a marker followed by whitespace (* x *)', () => {
 		expect(inlineText(parseInline('a * b * c'))).toBe('a * b * c')
 		expect(parseInline('a * b * c').every((node) => node.element === 'text')).toBe(true)
+	})
+})
+
+describe('parseInline — strike', () => {
+	it.each([
+		['~late~', '<del>late</del>'],
+		['~~late~~', '<del>late</del>'],
+		['a~~late~~b', 'a<del>late</del>b'],
+		['No ~mismatch~~', 'No ~mismatch~~'],
+		['No ~~mismatch~', 'No ~~mismatch~'],
+		['~~~late~~~ x', '~~~late~~~ x'],
+		['~is ~ legit~', '<del>is ~ legit</del>'],
+		['~~due ~soon~ again~~', '<del>due <del>soon</del> again</del>'],
+		['**bold ~~late~~**', '<strong>bold <del>late</del></strong>'],
+		['~~late **load~~ due**', '<del>late **load</del> due**'],
+		['**late ~~load** due~~', '<strong>late ~~load</strong> due~~'],
+		['~~`~~`~~', '<del><code>~~</code></del>'],
+		['~~a [b~~](/c)', '~~a <a href="/c">b~~</a>'],
+		['[a ~~b~~](/c)', '<a href="/c">a <del>b</del></a>'],
+		['\\~~late~~', '~~late~~'],
+		['~~late', '~~late'],
+	])('reads %j', (source, html) => {
+		expect(renderMarkdownHTML(parseMarkdown(`x ${source}`))).toBe(`<p>x ${html}</p>`)
+	})
+
+	it('ends struck text at the end of its paragraph', () => {
+		expect(renderMarkdownHTML(parseMarkdown('This ~~has a\n\nnew paragraph~~.'))).toBe(
+			'<p>This ~~has a</p><p>new paragraph~~.</p>',
+		)
+	})
+
+	it('records a span over the markers and the struck words', () => {
+		const [document, spans] = parseMarkdownProvenance('due ~~late *load*~~ B')
+		const paragraph = assertParagraphNode(document.children[0])
+		const strike = assertStrikeNode(paragraph.children[1])
+		expect(spans.get(strike)).toEqual({ start: 4, end: 19 })
+		expect(spans.get(assertEmphasisNode(strike.children[1]))).toEqual({ start: 11, end: 17 })
 	})
 })
 

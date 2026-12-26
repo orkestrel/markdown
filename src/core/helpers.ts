@@ -1988,8 +1988,13 @@ export function scanLink(
 }
 
 /**
- * Computes CommonMark emphasis pairing bounds across `[from, to)` in linear time using
- * delimiter flanking, intraword `_` refusal, mod-3 rule, and `openersBottom` memoization.
+ * Computes CommonMark emphasis and GitHub Flavored Markdown strikethrough pairing bounds across
+ * `[from, to)` in linear time using delimiter flanking, intraword `_` refusal, mod-3 rule, and
+ * `openersBottom` memoization.
+ *
+ * @remarks
+ * A run of one or two `~` pairs with the nearest open run of the same length, and a longer run is
+ * text. All three markers share one stack, so the first closer wins between them.
  *
  * @param source - The inline source text
  * @param from - The inclusive scan start
@@ -2011,7 +2016,7 @@ export function collectEmphasisBounds(
 	const located = bounds ?? collectInlineBounds(source, from, to)
 	const pairs = new Map<number, EmphasisBounds>()
 	const stack: Array<{
-		readonly marker: '*' | '_'
+		readonly marker: '*' | '_' | '~'
 		readonly start: number
 		readonly origLen: number
 		curLen: number
@@ -2034,12 +2039,17 @@ export function collectEmphasisBounds(
 				cursor.index + 1
 			continue
 		}
-		if (code !== 42 && code !== 95) {
+		if (code !== 42 && code !== 95 && code !== 126) {
 			cursor.index += 1
 			continue
 		}
-		const marker: '*' | '_' = code === 42 ? '*' : '_'
+		const marker = code === 42 ? '*' : code === 95 ? '_' : '~'
+		const struck = marker === '~'
 		const run = countMarkdownRun(source, cursor.index, to)
+		if (struck && run > 2) {
+			cursor.index += run
+			continue
+		}
 		const runStart = cursor.index
 		const runEnd = runStart + run
 		// A character outside the Basic Multilingual Plane takes two units.
@@ -2051,8 +2061,8 @@ export function collectEmphasisBounds(
 		const afterPunct = isCommonMarkPunctuation(after)
 		const leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct)
 		const rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct)
-		const canOpen = marker === '*' ? leftFlanking : leftFlanking && (!rightFlanking || beforePunct)
-		const canClose = marker === '*' ? rightFlanking : rightFlanking && (!leftFlanking || afterPunct)
+		const canOpen = leftFlanking && (marker !== '_' || !rightFlanking || beforePunct)
+		const canClose = rightFlanking && (marker !== '_' || !leftFlanking || afterPunct)
 		const closeState = { remaining: canClose ? run : 0, pos: runStart }
 		while (closeState.remaining > 0) {
 			const bottomKey = marker + ':' + String(run % 3) + ':' + (canOpen ? '1' : '0')
@@ -2063,7 +2073,9 @@ export function collectEmphasisBounds(
 				if (candidate === undefined) continue
 				if (candidate.start <= bottomPos) break
 				if (candidate.marker !== marker || !candidate.canOpen || candidate.curLen === 0) continue
+				if (struck && candidate.origLen !== run) continue
 				if (
+					!struck &&
 					(canOpen || candidate.canClose) &&
 					(run + candidate.origLen) % 3 === 0 &&
 					(run % 3 !== 0 || candidate.origLen % 3 !== 0)
@@ -2169,7 +2181,7 @@ export function scanEmphasis(
 
 /**
  * Scans the window `[from, to)` of `source` into inline nodes — linear worst-case runtime
- * across emphasis, links, images, hard breaks, and code spans.
+ * across emphasis, struck text, links, images, hard breaks, and code spans.
  *
  * @param source - The inline source text
  * @param from - The inclusive start of the scan window
@@ -2250,7 +2262,7 @@ export function scanInlineSource(
 	const pairs =
 		emphasisBounds !== undefined
 			? emphasisBounds
-			: windowSlice.includes('*') || windowSlice.includes('_')
+			: /[*_~]/.test(windowSlice)
 				? collectEmphasisBounds(text, from, to, located)
 				: undefined
 	const nodes: InlineNode[] = []
@@ -2308,7 +2320,8 @@ export function scanInlineSource(
 			code === 60 ||
 			code === 91 ||
 			code === 42 ||
-			code === 95
+			code === 95 ||
+			code === 126
 		) {
 			const scanned = scanMarkdownInline(source, state.index, to, spans, depth, pairs, located)
 			if (scanned !== undefined) {
@@ -3012,6 +3025,7 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 					break
 				}
 				case 'emphasis':
+				case 'strike':
 				case 'link':
 					for (const child of current.children) if (child !== undefined) children.push(child)
 					break
@@ -3213,6 +3227,8 @@ export function projectMarkdownNode(
 				attributes: [],
 				children: projected,
 			}
+		case 'strike':
+			return { category: 'element', name: 'del', attributes: [], children: projected }
 		case 'code':
 			return {
 				category: 'element',
@@ -3252,10 +3268,11 @@ export function projectMarkdownNode(
  * Renders a {@link MarkdownNode} to its canonical markdown source — the inverse
  * projection of `renderMarkdownHTML`. It is the serializer a `parse(renderMarkdown(doc))`
  * round-trip is built on. Canonical forms: `*` / `**` emphasis at even emphasis
- * nesting depths and `_` / `__` at odd depths, `- ` or `* ` bullets, `N. ` sequential
- * ordinals (from the list's `start`), `---` or `___` thematic breaks, fenced code blocks
- * (backtick run widened past any 3+ backtick run inside the body), ATX headings (an underline
- * under a level 1 or 2 heading of several lines),
+ * nesting depths and `_` / `__` at odd depths, `~~` around struck text and `~` around struck
+ * text inside it, `- ` or `* ` bullets, `N. ` sequential ordinals (from the list's `start`),
+ * `---` or `___` thematic breaks, fenced code blocks (backtick run widened past any 3+
+ * backtick run inside the body), ATX headings (an underline under a level 1 or 2 heading of
+ * several lines),
  * `> `-prefixed blockquote lines, GFM tables (1-space-padded cells, a backslash
  * before each literal pipe, an alignment delimiter row), `[text](href)` links,
  * `![alt](src)` images, and two-space hard breaks. A `text` node's literal content is backslash-escaped
@@ -3288,8 +3305,11 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly escapeBang: boolean
 		readonly opens: ((character: string) => boolean) | undefined
 		readonly closes: ((character: string) => boolean) | undefined
+		readonly follows: boolean
+		readonly precedes: boolean
 		readonly cell: boolean
 		readonly emphasis: number
+		readonly strike: number
 		readonly alternateList: boolean
 	}> = [
 		{
@@ -3301,8 +3321,11 @@ export function renderMarkdown(node: MarkdownNode): string {
 			escapeBang: false,
 			opens: undefined,
 			closes: undefined,
+			follows: false,
+			precedes: false,
 			cell: false,
 			emphasis: 0,
+			strike: 0,
 			alternateList: false,
 		},
 	]
@@ -3323,7 +3346,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			// The table arm escapes every pipe of a cell itself.
 			const barred = frame.cell ? angled.replace(/(^|\n)\\\|/g, '$1|') : angled
 			// A character is a reference only where the reader does not return the bare one.
-			const escaped =
+			const spaced =
 				current.element === 'text'
 					? barred.replace(/\s+/g, (run, offset: number) => {
 							const edge = { start: 0, end: run.length }
@@ -3349,6 +3372,21 @@ export function renderMarkdown(node: MarkdownNode): string {
 					: frame.cell
 						? barred.replaceAll('\n', '&#10;')
 						: barred
+			// A letter beside a struck run that faces punctuation leaves the marker unpaired.
+			const headed =
+				frame.follows && !capped
+					? spaced.replace(
+							/^[^\s\p{P}\p{S}]/u,
+							(character) => `&#${character.codePointAt(0) ?? 0};`,
+						)
+					: spaced
+			const escaped =
+				frame.precedes && !capped
+					? headed.replace(
+							/[^\s\p{P}\p{S}]$/u,
+							(character) => `&#${character.codePointAt(0) ?? 0};`,
+						)
+					: headed
 			if (capped) {
 				const definitions = walkMarkdownNodes(current)
 					.filter(isDefinitionNode)
@@ -3369,6 +3407,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 				case 'heading':
 				case 'paragraph':
 				case 'emphasis':
+				case 'strike':
 				case 'link':
 				case 'image':
 					groups.push(current.children)
@@ -3402,6 +3441,8 @@ export function renderMarkdown(node: MarkdownNode): string {
 				readonly [
 					opens: ((character: string) => boolean) | undefined,
 					closes: ((character: string) => boolean) | undefined,
+					follows: boolean,
+					precedes: boolean,
 				]
 			> = []
 			const alternates: boolean[] = []
@@ -3409,7 +3450,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			const bound =
 				current.element === 'link' || current.element === 'image'
 					? undefined
-					: current.element === 'emphasis'
+					: current.element === 'emphasis' || current.element === 'strike'
 						? isCommonMarkWhitespace
 						: current.element === 'table'
 							? isBlankLine
@@ -3459,12 +3500,15 @@ export function renderMarkdown(node: MarkdownNode): string {
 							: after.element === 'break'
 								? isFlankingWhitespace
 								: undefined,
+						matchesStruckEdge(before, true),
+						matchesStruckEdge(after, false),
 					])
 					alternates.push(alternate)
 				}
 			}
 			stack.push({ ...frame, expanded: true, count: children.length, escaped })
 			const emphasis = current.element === 'emphasis' ? frame.emphasis + 1 : frame.emphasis
+			const strike = current.element === 'strike' ? frame.strike + 1 : frame.strike
 			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
 				if (child !== undefined)
@@ -3477,8 +3521,11 @@ export function renderMarkdown(node: MarkdownNode): string {
 						escapeBang: escapeBangs[index] === true && depth < MARKDOWN_MAX_DEPTH,
 						opens: edges[index]?.[0],
 						closes: edges[index]?.[1],
+						follows: edges[index]?.[2] === true,
+						precedes: edges[index]?.[3] === true,
 						cell: frame.cell || current.element === 'table',
 						emphasis,
+						strike,
 						alternateList: alternates[index] === true,
 					})
 			}
@@ -3503,11 +3550,37 @@ export function renderMarkdown(node: MarkdownNode): string {
 			frame.escaped,
 			frame.emphasis,
 			frame.alternateList,
+			frame.strike,
 		)
 		if (stack.length === 0) return value
 		values.push(value)
 	}
 	return ''
+}
+
+/**
+ * Checks whether the marker at one end of a struck run faces anything but a letter or a digit,
+ * so a letter or a digit on its other side keeps it from pairing.
+ *
+ * @param node - The node beside a text, or `undefined` when none stands there
+ * @param last - If `true`, reads the end of the node; if `false`, reads its start
+ * @returns True for such a strike and for an emphasis that a strike opens or closes; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesStruckEdge({ element: 'strike', children: [{ element: 'code', value: 'a' }] }, false) // true
+ * matchesStruckEdge({ element: 'strike', children: [{ element: 'text', value: 'a' }] }, false) // false
+ * ```
+ */
+export function matchesStruckEdge(node: MarkdownNode | undefined, last: boolean): boolean {
+	if (node?.element !== 'strike' && node?.element !== 'emphasis') return false
+	const edge = listChildren(node).at(last ? -1 : 0)
+	if (edge === undefined || node.element === 'emphasis') return edge?.element === 'strike'
+	if (edge.element !== 'text') return true
+	const character = Array.from(last ? edge.value.slice(-2) : edge.value.slice(0, 2)).at(
+		last ? -1 : 0,
+	)
+	return isCommonMarkWhitespace(character) || isCommonMarkPunctuation(character)
 }
 
 /**
@@ -3551,6 +3624,7 @@ export function renderMarkdownNode(
 	literal: string,
 	emphasis: number,
 	alternateList = false,
+	strike = 0,
 ): string {
 	switch (current.element) {
 		case 'fence':
@@ -3749,6 +3823,10 @@ export function renderMarkdownNode(
 		case 'emphasis': {
 			const marker =
 				emphasis % 2 === 0 ? (current.strong ? '**' : '*') : current.strong ? '__' : '_'
+			return `${marker}${children.join('')}${marker}`
+		}
+		case 'strike': {
+			const marker = strike % 2 === 0 ? '~~' : '~'
 			return `${marker}${children.join('')}${marker}`
 		}
 		case 'link':
@@ -4215,6 +4293,7 @@ export function isStandaloneSuffixCell(leftText: string, rightText: string): boo
  *
  * @remarks
  * `h1`-`h6` become headings; `p` a paragraph; `strong` / `b` and `em` / `i` emphasis;
+ * `del` / `s` / `strike` struck text around inline content, and their content alone around a block;
  * `code` a code span; `pre` a code block, verbatim through a first `code` element child
  * (its `language-` class naming the language) and through `renderText` otherwise; `a`
  * and `img` a link and an image, each destination re-sanitized, and an `a` around another `a`
@@ -4289,7 +4368,14 @@ export function projectHTMLNode(
 		case 'strong':
 		case 'b':
 		case 'em':
-		case 'i': {
+		case 'i':
+		case 'del':
+		case 's':
+		case 'strike': {
+			const struck = node.name === 'del' || node.name === 's' || node.name === 'strike'
+			// Struck text is inline, so a struck block keeps its shape and loses the strike.
+			if (struck && [merged.blocks, merged.cells, merged.rows].some((part) => part.length > 0))
+				return merged
 			const content = projectionToInlines(merged)
 			const inner = trimInlines(normalizeInlines(content, true))
 			if (!isNonEmptyArray(inner)) return createProjection({ text: merged.text })
@@ -4300,11 +4386,21 @@ export function projectHTMLNode(
 			const inlines: InlineNode[] = []
 			if (first?.element === 'text' && /^\s/.test(first.value))
 				inlines.push({ element: 'text', value: ' ' })
-			inlines.push({
-				element: 'emphasis',
-				strong: node.name === 'strong' || node.name === 'b',
-				children: inner,
-			})
+			inlines.push(
+				struck
+					? {
+							element: 'strike',
+							// The tildes of a strike directly inside another would join into one run.
+							children: coalesceText(
+								inner.flatMap((child) => (child.element === 'strike' ? child.children : [child])),
+							),
+						}
+					: {
+							element: 'emphasis',
+							strong: node.name === 'strong' || node.name === 'b',
+							children: inner,
+						},
+			)
 			if (last?.element === 'text' && /\s$/.test(last.value))
 				inlines.push({ element: 'text', value: ' ' })
 			return createProjection({ inlines, text: merged.text })
@@ -5022,6 +5118,8 @@ export function foldMarkdownNode<T>(
 			return handlers.text(node, children)
 		case 'emphasis':
 			return handlers.emphasis(node, children)
+		case 'strike':
+			return handlers.strike(node, children)
 		case 'code':
 			return handlers.code(node, children)
 		case 'break':
@@ -5095,6 +5193,7 @@ export function rewriteMarkdownDocument(
 				case 'blockquote':
 				case 'entry':
 				case 'emphasis':
+				case 'strike':
 				case 'link':
 				case 'image':
 					for (const child of current.children) if (child !== undefined) children.push(child)
@@ -5185,6 +5284,7 @@ export function rebuildMarkdownNode(
 		case 'heading':
 		case 'paragraph':
 		case 'emphasis':
+		case 'strike':
 		case 'link':
 		case 'image': {
 			const pairs = Iterator.from(current.children)
@@ -5274,6 +5374,7 @@ export function acceptMarkdownNode(
 	switch (current.element) {
 		case 'text':
 		case 'emphasis':
+		case 'strike':
 		case 'code':
 		case 'break':
 		case 'link':
@@ -5429,13 +5530,13 @@ export function escapeMarkdownText(value: string, bang: boolean): string {
 			}
 		}
 		if (
-			'\\*_`[]'.includes(character) ||
+			'\\*_~`[]'.includes(character) ||
 			(character === '<' && !isCommonMarkWhitespace(value[state.index + 1])) ||
 			(character === '&' &&
 				MARKDOWN_ENTITY_PATTERN.exec(value.slice(state.index, state.index + 36))?.index === 0) ||
 			(atLineStart && (character === '#' || character === '>')) ||
 			(atLineStart &&
-				(character === '-' || character === '~') &&
+				character === '-' &&
 				value[state.index + 1] === character &&
 				value[state.index + 2] === character) ||
 			(atLineStart &&
@@ -5561,31 +5662,20 @@ export function scanMarkdownInline(
 			? { node: { element: 'image', src: href, ...rest }, end }
 			: { node: { element: 'link', href, ...rest }, end }
 	}
-	if (character === '*' || character === '_') {
+	if (character === '*' || character === '_' || character === '~') {
 		const emphasis = (emphasisBounds ?? collectEmphasisBounds(source.text, index, to, located)).get(
 			index,
 		)
-		if (emphasis !== undefined)
-			return {
-				node: {
-					element: 'emphasis',
-					strong: emphasis.strong,
-					children: coalesceText(
-						scanInlineSource(
-							source,
-							emphasis.open,
-							emphasis.close,
-							spans,
-							depth + 1,
-							emphasisBounds,
-							undefined,
-							located,
-						),
-						spans,
-					),
-				},
-				end: emphasis.end,
-			}
+		if (emphasis !== undefined) {
+			const { strong, open, close, end } = emphasis
+			const children = coalesceText(
+				scanInlineSource(source, open, close, spans, depth + 1, emphasisBounds, undefined, located),
+				spans,
+			)
+			return character === '~'
+				? { node: { element: 'strike', children }, end }
+				: { node: { element: 'emphasis', strong, children }, end }
+		}
 	}
 	return undefined
 }
@@ -5650,6 +5740,7 @@ export function listChildren(node: MarkdownNode): readonly MarkdownNode[] {
 		case 'blockquote':
 		case 'entry':
 		case 'emphasis':
+		case 'strike':
 		case 'link':
 		case 'image':
 			return Iterator.from<MarkdownNode>(node.children)

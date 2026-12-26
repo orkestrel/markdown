@@ -44,6 +44,7 @@ import {
 	escapeMarkdownText,
 	collectBacktickRuns,
 	collectEmphasisBounds,
+	matchesStruckEdge,
 	collectInlineBounds,
 	extractHTMLCondition,
 	HTML_BLOCK_NAMES,
@@ -1696,6 +1697,17 @@ describe('scanMarkdownInline — bounds', () => {
 		expect(collectEmphasisBounds('*a <b c="*">*', 0, 13).get(0)?.close).toBe(12)
 	})
 
+	it('pairs tilde runs of one length and leaves a run of three', () => {
+		expect(collectEmphasisBounds('~a ~~b~~ c~', 0, 11)).toEqual(
+			new Map([
+				[0, { strong: false, open: 1, close: 10, end: 11 }],
+				[3, { strong: true, open: 5, close: 6, end: 8 }],
+			]),
+		)
+		expect(collectEmphasisBounds('~~~a~~~', 0, 7).size).toBe(0)
+		expect(locateEmphasis('~a~', 0, 3)).toBeUndefined()
+	})
+
 	it('reads a run that ends in two spaces before a line break as a hard break', () => {
 		const rows = ['  \nb', '\t  \nb', '  \t\nb', ' \nb', '  b'].map(
 			(text) => scanMarkdownInline({ text, segments: [] }, 0, text.length, undefined, 0)?.end,
@@ -1708,6 +1720,30 @@ describe('scanMarkdownInline — bounds', () => {
 		const bounds = collectInlineBounds(text, 0, 11, new Map([['r', { href: '/r' }]]))
 		const source: MarkdownSource = { text, segments: [] }
 		expect(scanMarkdownInline(source, 0, 11, undefined, 0, undefined, bounds)?.end).toBe(11)
+	})
+})
+
+describe('matchesStruckEdge', () => {
+	const text: InlineNode = { element: 'text', value: 'late.' }
+	const code: InlineNode = { element: 'code', value: 'late' }
+
+	it('reads the end or the start of a struck run', () => {
+		expect(matchesStruckEdge({ element: 'strike', children: [text] }, true)).toBe(true)
+		expect(matchesStruckEdge({ element: 'strike', children: [text] }, false)).toBe(false)
+		expect(matchesStruckEdge({ element: 'strike', children: [code, text] }, false)).toBe(true)
+	})
+
+	it('reads an emphasis only where a strike stands at its edge', () => {
+		const strike: InlineNode = { element: 'strike', children: [text] }
+		const outer: InlineNode = { element: 'emphasis', strong: false, children: [strike, text] }
+		expect(matchesStruckEdge(outer, false)).toBe(true)
+		expect(matchesStruckEdge(outer, true)).toBe(false)
+	})
+
+	it('refuses another node, an empty strike, and a missing node', () => {
+		expect(matchesStruckEdge(code, true)).toBe(false)
+		expect(matchesStruckEdge({ element: 'strike', children: [] }, true)).toBe(false)
+		expect(matchesStruckEdge(undefined, true)).toBe(false)
 	})
 })
 
@@ -2339,6 +2375,17 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 		expect(parseMarkdown(rendered)).toEqual(projected)
 	})
 
+	it.each([
+		['~a~', '~~a~~'],
+		['~~a ~b~ c~~', '~~a ~b~ c~~'],
+		['*a ~b _c_~*', '*a ~~b _c_~~*'],
+		['a \\~b\\~ 5~', 'a \\~b\\~ 5\\~'],
+		['[a ~~b~~](/c)', '[a ~~b~~](/c)'],
+	])('writes struck text and literal tildes of %j as %j', (source, rendered) => {
+		expect(renderMarkdown(parseMarkdown(source))).toBe(rendered)
+		expect(parseMarkdown(rendered)).toEqual(parseMarkdown(source))
+	})
+
 	it('escapes line-start dash and tilde runs that would become block syntax', () => {
 		const dash = parseMarkdown('\\---')
 		const tilde: MarkdownDocument = {
@@ -2352,7 +2399,7 @@ describe('renderMarkdown — round-trip (parse ∘ render = identity)', () => {
 
 		expect(renderMarkdown(dash)).toBe('\\---')
 		expect(parseMarkdown(renderMarkdown(dash))).toEqual(dash)
-		expect(renderMarkdown(tilde)).toBe('\\~~~')
+		expect(renderMarkdown(tilde)).toBe('\\~\\~\\~')
 		expect(parseMarkdown(renderMarkdown(tilde))).toEqual(tilde)
 		expect(renderMarkdown(stars)).toBe('\\*\\*\\*')
 		expect(parseMarkdown(renderMarkdown(stars))).toEqual(stars)
@@ -3645,6 +3692,33 @@ describe('htmlToMarkdown — element mapping', () => {
 		})
 	})
 
+	it.each(['del', 's', 'strike'])('projects %s to struck text with its padding outside', (name) => {
+		expect(projectHTML(`<p>a<${name}> b </${name}>c</p>`).children[0]).toEqual({
+			element: 'paragraph',
+			children: [
+				{ element: 'text', value: 'a ' },
+				{ element: 'strike', children: [{ element: 'text', value: 'b' }] },
+				{ element: 'text', value: ' c' },
+			],
+		})
+		expect(projectHTML(`<p><${name}> </${name}>x</p>`).children[0]).toEqual({
+			element: 'paragraph',
+			children: [{ element: 'text', value: 'x' }],
+		})
+	})
+
+	it('joins a strike directly inside another and keeps one inside emphasis', () => {
+		expect(renderMarkdown(projectHTML('<p><del>a<s>b</s> <em>c <s>d</s></em></del></p>'))).toBe(
+			'~~ab *c ~d~*~~',
+		)
+	})
+
+	it('keeps a struck block without the strike', () => {
+		expect(renderMarkdown(projectHTML('<del><h2>a</h2><ul><li>b</li></ul></del>'))).toBe(
+			'## a\n\n- b',
+		)
+	})
+
 	it('projects inline code to a code span, collapsing a newline run to one space', () => {
 		expect(projectHTML('<p><code>a\n   b</code></p>').children[0]).toEqual({
 			element: 'paragraph',
@@ -3867,7 +3941,7 @@ describe('htmlToMarkdown — element mapping', () => {
 				{ element: 'paragraph', children: [{ element: 'text', value: 'b' }] },
 			],
 		})
-		expect(projectHTML('<span>a</span><del>b</del>')).toEqual({
+		expect(projectHTML('<span>a</span><ins>b</ins>')).toEqual({
 			element: 'document',
 			children: [{ element: 'paragraph', children: [{ element: 'text', value: 'ab' }] }],
 		})

@@ -33,6 +33,7 @@ import type {
 	MarkdownSource,
 	OutlineMarker,
 	ParagraphNode,
+	StrikeNode,
 	TableNode,
 	TextRun,
 	ThematicBreakNode,
@@ -228,6 +229,21 @@ export function isEmphasisNode(node: MarkdownNode): node is EmphasisNode {
 }
 
 /**
+ * Determines whether a node is a struck run (`~struck~` / `~~struck~~`).
+ *
+ * @param node - The AST node to test
+ * @returns True if the node is a {@link StrikeNode}; false otherwise
+ *
+ * @example
+ * ```ts
+ * isStrikeNode({ element: 'strike', children: [] }) // true
+ * ```
+ */
+export function isStrikeNode(node: MarkdownNode): node is StrikeNode {
+	return node.element === 'strike'
+}
+
+/**
  * Determines whether a node is an inline code span.
  *
  * @remarks
@@ -324,7 +340,7 @@ export function isHTMLTagNode(node: MarkdownNode): node is HTMLTagNode {
 
 /**
  * Determines whether an arbitrary value is a valid {@link InlineNode} — a text
- * run, emphasis, code span, hard break, link, image, or raw HTML tag, recursively validated.
+ * run, emphasis, strike, code span, hard break, link, image, or raw HTML tag, recursively validated.
  *
  * @remarks
  * Total: never throws, even on cyclic or pathologically deep input — every
@@ -349,6 +365,7 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
 		strong: isBoolean,
 		children: arrayOf(lazyOf(() => isInlineNode)),
 	}),
+	recordOf({ element: literalOf('strike'), children: arrayOf(lazyOf(() => isInlineNode)) }),
 	recordOf({ element: literalOf('code'), value: isString }),
 	recordOf({ element: literalOf('break') }),
 	recordOf({ element: literalOf('tag'), value: isString }),

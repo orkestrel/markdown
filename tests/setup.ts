@@ -20,6 +20,7 @@ import type {
 	MarkdownProjection,
 	MarkdownSpan,
 	ParagraphNode,
+	StrikeNode,
 	TableNode,
 } from '@src/core'
 import {
@@ -41,6 +42,7 @@ import {
 	isCodeBlockNode,
 	isBlockquoteNode,
 	isEmphasisNode,
+	isStrikeNode,
 	isCodeSpanNode,
 	isLinkNode,
 	listChildren,
@@ -126,6 +128,13 @@ export function assertEmphasisNode(node: InlineNode | undefined): EmphasisNode {
 	return node
 }
 
+export function assertStrikeNode(node: InlineNode | undefined): StrikeNode {
+	if (node === undefined || !isStrikeNode(node)) {
+		throw new Error(`expected strike, got ${node?.element}`)
+	}
+	return node
+}
+
 export function assertCodeSpanNode(node: InlineNode | undefined): CodeSpanNode {
 	if (node === undefined || !isCodeSpanNode(node)) {
 		throw new Error(`expected code, got ${node?.element}`)
@@ -203,6 +212,8 @@ export const PROJECTION_CORPUS: ReadonlyArray<{ readonly name: string; readonly 
 		name: 'triple-nested emphasis',
 		html: '<p><em>x <em>a <strong>c</strong> b</em> y</em></p>',
 	},
+	{ name: 'struck text', html: '<p>due <del>late <em>load</em></del> A<s><code>b</code></s>C</p>' },
+	{ name: 'struck block', html: '<del><p>late</p></del>' },
 	{ name: 'inline code with backticks', html: '<p>use <code>a`b</code> now</p>' },
 	{
 		name: 'fenced code with a language',
@@ -380,6 +391,7 @@ export const countHandlers: MarkdownHandlerMap<number> = {
 	table: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	text: () => 1,
 	emphasis: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
+	strike: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
 	code: () => 1,
 	break: () => 1,
 	link: (_node, children) => 1 + children.reduce((sum, value) => sum + value, 0),
@@ -401,6 +413,7 @@ export const cellHandlers: MarkdownHandlerMap<string> = {
 	table: (_node, children) => children.join(','),
 	text: (node) => node.value,
 	emphasis: (_node, children) => children.join(''),
+	strike: (_node, children) => children.join(''),
 	code: () => '',
 	break: () => '',
 	link: (_node, children) => children.join(''),
@@ -422,6 +435,7 @@ export const htmlLikeHandlers: MarkdownHandlerMap<string> = {
 	table: (_node, children) => children.join(''),
 	text: (node) => node.value,
 	emphasis: (_node, children) => children.join(''),
+	strike: (_node, children) => children.join(''),
 	code: () => '',
 	break: () => '<br>',
 	link: (_node, children) => children.join(''),
@@ -510,6 +524,10 @@ export function createOrderHandlers(order: string[]): MarkdownHandlerMap<string>
 			order.push(node.element)
 			return node.element
 		},
+		strike: (node) => {
+			order.push(node.element)
+			return node.element
+		},
 		code: (node) => {
 			order.push(node.element)
 			return node.element
@@ -548,6 +566,7 @@ export function createTextHandlers(cells: string[]): MarkdownHandlerMap<string> 
 		},
 		text: (node) => node.value,
 		emphasis: (_, children) => children.join(''),
+		strike: (_, children) => children.join(''),
 		code: (node) => node.value,
 		break: () => '',
 		link: (_, children) => children.join(''),
@@ -614,6 +633,7 @@ export const toHTML: MarkdownHandlerMap<string> = {
 	text: (node) => node.value,
 	emphasis: (node, children) =>
 		node.strong ? `<strong>${children.join('')}</strong>` : `<em>${children.join('')}</em>`,
+	strike: (_, children) => `<del>${children.join('')}</del>`,
 	code: (node) => `<code>${node.value}</code>`,
 	break: () => '<br>',
 	link: (node, children) => `<a href="${node.href}">${children.join('')}</a>`,
@@ -635,6 +655,7 @@ export const guideCountHandlers: MarkdownHandlerMap<number> = {
 	table: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	text: () => 1,
 	emphasis: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
+	strike: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
 	code: () => 1,
 	break: () => 1,
 	link: (_, children) => 1 + children.reduce((a, b) => a + b, 0),
@@ -738,6 +759,7 @@ export const INLINE_CASES: ReadonlyArray<{
 	readonly narrow: (node: InlineNode | undefined) => InlineNode
 }> = [
 	{ element: 'emphasis', source: '*e*', narrow: assertEmphasisNode },
+	{ element: 'strike', source: '~~s~~', narrow: assertStrikeNode },
 	{ element: 'code', source: '`c`', narrow: assertCodeSpanNode },
 	{ element: 'link', source: '[t](/u)', narrow: assertLinkNode },
 ]
@@ -904,6 +926,7 @@ export const OPTIONAL_CASES: ReadonlyArray<{
 }> = [
 	{ element: 'paragraph', narrow: assertParagraphNode },
 	{ element: 'emphasis', narrow: assertEmphasisNode },
+	{ element: 'strike', narrow: assertStrikeNode },
 	{ element: 'code', narrow: assertCodeSpanNode },
 	{ element: 'link', narrow: assertLinkNode },
 ]
@@ -930,6 +953,7 @@ export const PROJECTION_CONSTRUCT_TAGS: readonly string[] = [
 	'blockquote',
 	'br',
 	'code',
+	'del',
 	'em',
 	'h1',
 	'hr',
@@ -969,6 +993,7 @@ export const samples: readonly Sample[] = [
 	{ name: 'tag', node: assertInlineNode('<b> a'), guard: isHTMLTagNode },
 	{ name: 'text', node: assertInlineNode('plain'), guard: isTextRun },
 	{ name: 'emphasis', node: assertInlineNode('*em*'), guard: isEmphasisNode },
+	{ name: 'strike', node: assertInlineNode('~~late~~'), guard: isStrikeNode },
 	{ name: 'code', node: assertInlineNode('`code`'), guard: isCodeSpanNode },
 	{ name: 'break', node: { element: 'break' }, guard: isLineBreakNode },
 	{ name: 'link', node: assertInlineNode('[t](https://example.com)'), guard: isLinkNode },
@@ -1226,6 +1251,8 @@ export const INLINE_LOADS: readonly CostLoad[] = [
 	buildRepeatedLoad('strong openers before single closers', '**a* '),
 	buildRepeatedLoad('asterisks between open underscores', '*a _b '),
 	buildRepeatedLoad('one asterisk run', '*', 'a'),
+	buildRepeatedLoad('tildes with no partner', '~a ', 'a '),
+	buildRepeatedLoad('double tilde openers before single closers', '~~a~ '),
 	{
 		name: 'nested emphasis',
 		build: (length) => {

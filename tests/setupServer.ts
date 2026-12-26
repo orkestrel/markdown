@@ -1,24 +1,29 @@
 import type { ElementNode, HTMLDocument } from '@orkestrel/html'
 import type { MatrixCase, MatrixSubject, StateScenario } from '@orkestrel/test'
-import type { MarkdownProjection } from '@src/core'
+import type { MarkdownDocument, MarkdownProjection } from '@src/core'
+import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { resolveRoot } from '@orkestrel/test'
+import { parseDocument as parseHTML } from '@orkestrel/html'
+import { buildMatrixSubjects, resolveRoot } from '@orkestrel/test'
 import {
 	Markdown,
 	MarkdownLineIterator,
 	createProjection,
 	delimiterToAlignments,
 	flattenText,
+	htmlToMarkdown,
 	isMarkdownDocument,
 	isTableNode,
 	mergeProjections,
 	parseInline,
 	parseMarkdown,
 	projectHTMLNode,
+	renderMarkdown,
 	renderMarkdownHTML,
 	splitLines,
 	unescapeText,
+	walkMarkdownNodes,
 } from '@src/core'
 import { buildDeepQuoteInput, buildProjection, readCapNode } from './setup.js'
 
@@ -670,6 +675,110 @@ export function collectMarkdownCases(): readonly MatrixCase[] {
 	})
 
 	return cases
+}
+
+/** Lists the values of every condition axis of `tests/fixtures/matrices/strike.md`. */
+export const STRIKE_AXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	run: Object.freeze(['one', 'two', 'three', 'uneven']),
+	flank: Object.freeze(['closed', 'spaced', 'intraword', 'punctuated']),
+	beside: Object.freeze([
+		'plain',
+		'emphasisInside',
+		'emphasisOutside',
+		'crossed',
+		'code',
+		'link',
+		'escaped',
+	]),
+	door: Object.freeze(['markdown', 'html']),
+})
+
+/** Pairs the markers of each `run` value, for Markdown and for HTML. */
+export const STRIKE_MARKERS: Readonly<
+	Record<string, Readonly<Record<string, readonly [open: string, close: string]>>>
+> = Object.freeze({
+	markdown: Object.freeze({
+		one: ['~', '~'] as const,
+		two: ['~~', '~~'] as const,
+		three: ['~~~', '~~~'] as const,
+		uneven: ['~~', '~'] as const,
+	}),
+	html: Object.freeze({
+		one: ['<s>', '</s>'] as const,
+		two: ['<del>', '</del>'] as const,
+		three: ['<strike>', '</strike>'] as const,
+		uneven: ['<del><s>', '</s></del>'] as const,
+	}),
+})
+
+/** Pairs the text that each `flank` value puts outside and inside the markers. */
+export const STRIKE_FLANKS: Readonly<
+	Record<string, readonly [before: string, inner: string, after: string]>
+> = Object.freeze({
+	closed: ['A ', '', ' B'] as const,
+	spaced: ['A ', ' ', ' B'] as const,
+	intraword: ['A', '', 'B'] as const,
+	punctuated: ['(', '', ')'] as const,
+})
+
+/** Builds the source text of one subject of `tests/fixtures/matrices/strike.md`. */
+export function buildStrikeSource(subject: MatrixSubject): string {
+	const html = subject.door === 'html'
+	const [open, close] = STRIKE_MARKERS[String(subject.door)]?.[String(subject.run)] ?? ['', '']
+	const [before, inner, after] = STRIKE_FLANKS[String(subject.flank)] ?? ['', '', '']
+	const [em, end] = html ? ['<em>', '</em>'] : ['*', '*']
+	const struck = `${open}${inner}late${inner}${close}`
+	switch (subject.beside) {
+		case 'emphasisInside':
+			return `${before}${open}${inner}${em}late${end}${inner}${close}${after}`
+		case 'emphasisOutside':
+			return `${before}${em}${struck}${end}${after}`
+		case 'crossed':
+			return `${before}${open}${inner}late ${em}load${inner}${close} due${end}${after}`
+		case 'code':
+			return html
+				? `${before}${open}${inner}<code>late</code>${inner}${close}${after}`
+				: `${before}${open}${inner}\`late\`${inner}${close}${after}`
+		case 'link':
+			return html
+				? `${before}${open}${inner}<a href="/late">late</a>${inner}${close}${after}`
+				: `${before}${open}${inner}[late](/late)${inner}${close}${after}`
+		case 'escaped':
+			return html
+				? `${before}${open}${inner}~late~${inner}${close}${after}`
+				: `${before}${struck.replaceAll('~', '\\~')}${after}`
+		default:
+			return `${before}${struck}${after}`
+	}
+}
+
+/** Checks whether the canonical Markdown of a document parses to an equal document. */
+export function matchesRoundTrip(document: MarkdownDocument): boolean {
+	return isDeepStrictEqual(parseMarkdown(renderMarkdown(document)), document)
+}
+
+/** Observes struck text over the full product of {@link STRIKE_AXES}. */
+export function collectStrikeCases(): readonly MatrixCase[] {
+	return buildMatrixSubjects(STRIKE_AXES).map((subject) => {
+		const source = buildStrikeSource(subject)
+		const document =
+			subject.door === 'html'
+				? htmlToMarkdown(parseHTML(`<p>${source}</p>`))
+				: parseMarkdown(source)
+		const struck = Array.from(walkMarkdownNodes(document)).filter(
+			(node) => String(node.element) === 'strike',
+		)
+		const [first] = struck
+		return {
+			label: `${Object.values(subject).join('/')} ${JSON.stringify(source)}`,
+			subject,
+			observed: {
+				element: struck.length === 0 ? 'text' : struck.length === 1 ? 'strike' : 'several',
+				words: first === undefined ? 'absent' : flattenText(first),
+				equal: matchesRoundTrip(document) ? 'yes' : 'no',
+			},
+		}
+	})
 }
 
 /** Builds a fresh {@link MarkdownIteratorContext} seeded for one statechart scenario. */

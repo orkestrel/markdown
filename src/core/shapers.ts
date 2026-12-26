@@ -12,8 +12,8 @@ import {
 // guard / parser / schema / generator in lockstep. Only the non-recursive
 // parts of the markdown AST (types.ts) can be expressed here: a shape tree has
 // no lazy/self-referential node, so any type whose fields recurse into
-// `BlockNode` / `InlineNode` / `MarkdownNode` (EmphasisNode, LinkNode, ImageNode,
-// HeadingNode, ParagraphNode, ListItemNode, ListNode, TableNode,
+// `BlockNode` / `InlineNode` / `MarkdownNode` (EmphasisNode, StrikeNode, LinkNode,
+// ImageNode, HeadingNode, ParagraphNode, ListItemNode, ListNode, TableNode,
 // BlockquoteNode, MarkdownDocument) is skipped here and stays guard-only
 // (validators.ts) through `lazyOf`. DefinitionNode is guard-only too.
 

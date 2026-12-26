@@ -24,10 +24,57 @@ import {
 	MARKDOWN_ITERATOR_STATES,
 	MARKDOWN_SPOKEN_RULES,
 	MATRIX_DIRECTORY,
+	STRIKE_AXES,
 	buildMarkdownIteratorContext,
 	buildMarkdownSubject,
 	collectMarkdownCases,
+	collectStrikeCases,
 } from './setupServer.js'
+
+describe('the strike decision matrix', () => {
+	const matrix = readMatrix(MATRIX_DIRECTORY, 'strike')
+	const cases = collectStrikeCases()
+	const subjects = cases.map(({ subject }) => subject)
+
+	it('registers strike.md as a structurally sound conflict-free matrix', () => {
+		expect(listMatrices(MATRIX_DIRECTORY)).toContain('strike')
+		expect(scanMatrix(matrix).map(describeMatrixFinding)).toEqual([])
+	})
+
+	it.each(Object.entries(STRIKE_AXES))('covers every value of the %s axis', (column, values) => {
+		const named = values.filter((value) => scanMatrixUnlisted(matrix, column, [value]).length === 0)
+		expect(named).toEqual(values)
+	})
+
+	it('matches real reader and writer behavior over the full product with zero idle rows', () => {
+		expect(cases).toHaveLength(
+			Object.values(STRIKE_AXES).reduce((product, values) => product * values.length, 1),
+		)
+		expect(scanMatrixCases(matrix, cases, 'ruled').map(describeMatrixFinding)).toEqual([])
+		expect(scanMatrixIdle(matrix, subjects, 'ruled').map(describeMatrixFinding)).toEqual([])
+	})
+
+	it('catches a dropped row, a changed outcome, a conflict, an unlisted value, and an idle row (controls)', () => {
+		expect(
+			scanMatrixCases(dropMatrixRow(matrix, 'strike-5'), cases, 'ruled').length,
+		).toBeGreaterThan(0)
+		expect(
+			scanMatrixCases(replaceMatrixOutcome(matrix, 'strike-5', 'element', 'text'), cases, 'ruled')
+				.length,
+		).toBeGreaterThan(0)
+		expect(
+			scanMatrix(appendMatrixConflict(matrix, 'strike-5', 'element', 'text')).length,
+		).toBeGreaterThan(0)
+		expect(scanMatrixUnlisted(matrix, 'run', ['four'])).toHaveLength(1)
+		expect(
+			scanMatrixIdle(
+				matrix,
+				subjects.filter((subject) => subject.beside !== 'crossed'),
+				'ruled',
+			).map((finding) => finding.id),
+		).toEqual(['strike-7', 'strike-10'])
+	})
+})
 
 describe('the markdown decision and transition matrix', () => {
 	const matrix = readMatrix(MATRIX_DIRECTORY, 'markdown')
@@ -40,7 +87,7 @@ describe('the markdown decision and transition matrix', () => {
 	]
 
 	it('registers markdown.md as a structurally sound conflict-free matrix', () => {
-		expect(listMatrices(MATRIX_DIRECTORY)).toEqual(['markdown'])
+		expect(listMatrices(MATRIX_DIRECTORY)).toEqual(['markdown', 'strike'])
 		expect(scanMatrix(matrix).map(describeMatrixFinding)).toEqual([])
 	})
 

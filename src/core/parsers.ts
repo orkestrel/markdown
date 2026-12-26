@@ -385,8 +385,8 @@ export function parseMarkdownProvenance(markdown: string): MarkdownParseResult {
 }
 
 /**
- * Parses inline markdown text (emphasis, code spans, links, images, and hard
- * breaks) into inline AST nodes, coalescing adjacent text runs and reading no block
+ * Parses inline markdown text (emphasis, struck text, code spans, links, images, and
+ * hard breaks) into inline AST nodes, coalescing adjacent text runs and reading no block
  * structure. Malformed markdown degrades to literal text, so the parse never throws.
  *
  * @param text - The inline markdown text to parse.
