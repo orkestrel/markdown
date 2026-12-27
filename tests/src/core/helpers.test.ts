@@ -3946,6 +3946,15 @@ describe('htmlToMarkdown — element mapping', () => {
 		})
 	})
 
+	it.each([
+		['one line break', '<pre>a<br>b</pre>', 'a\nb'],
+		['one empty line', '<pre>a<br><br>b</pre>', 'a\n\nb'],
+		['two empty lines', '<pre>a<br><br><br>b</pre>', 'a\n\n\nb'],
+		['an empty line in a code element', '<pre><code>a<br><br>b</code></pre>', 'a\n\nb'],
+	])('keeps the lines of a pre that holds %s', (_label, html, code) => {
+		expect(projectHTML(html).children[0]).toEqual({ element: 'fence', code })
+	})
+
 	it('projects a to a link with a sanitized destination', () => {
 		expect(projectHTML('<p><a href="/guide">read</a></p>').children[0]).toEqual({
 			element: 'paragraph',
