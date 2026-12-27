@@ -29,7 +29,10 @@ import {
 	buildListChain,
 	buildPagePairs,
 	buildQuoteChain,
+	buildRawSources,
 	buildSourcePairs,
+	describeElements,
+	describeRawTags,
 	firstBlock,
 	measureCostRatio,
 	projectHTML,
@@ -427,6 +430,23 @@ describe('renderMarkdownHTML — raw HTML', () => {
 		['<table>\n\na\n\n</table>', '<p>&lt;table&gt;</p><p>a</p><p>&lt;/table&gt;</p>'],
 		['a <div>b</div>', '<p>a &lt;div&gt;b&lt;/div&gt;</p>'],
 		['<a href="/a">[b](/c)</a>', '<p>&lt;a href="/a"&gt;<a href="/c">b</a>&lt;/a&gt;</p>'],
+		[
+			'<div><a href="/a"><a href="/b">c</a></a></div>',
+			'<p>&lt;div&gt;&lt;a href="/a"&gt;&lt;a href="/b"&gt;c&lt;/a&gt;&lt;/a&gt;&lt;/div&gt;</p>',
+		],
+		[
+			'<a href="/a">\n\n- <div><a href="/b">c</a></div>\n\n</a>',
+			'<p>&lt;a href="/a"&gt;</p><ul><li><div><a href="/b">c</a></div></li></ul><p>&lt;/a&gt;</p>',
+		],
+		['<p>\n\n<div title="a\n\n</p>', '<p>&lt;p&gt;</p><p>&lt;div title="a</p><p>&lt;/p&gt;</p>'],
+		[
+			'<table>\n\n</div>\n\n</table>',
+			'<p>&lt;table&gt;</p><p>&lt;/div&gt;</p><p>&lt;/table&gt;</p>',
+		],
+		['<table>c</table>', '<p>&lt;table&gt;c&lt;/table&gt;</p>'],
+		['<h1><h2>c</h2></h1>', '<p>&lt;h1&gt;&lt;h2&gt;c&lt;/h2&gt;&lt;/h1&gt;</p>'],
+		['<ruby>\n\n<rt></rt>\n\n</ruby>', '<p>&lt;ruby&gt;</p><p><rt></rt></p><p>&lt;/ruby&gt;</p>'],
+		['<dt>\n\n<ul>\n\n<dd></dt>', '<p>&lt;dt&gt;</p><p>&lt;ul&gt;</p><p>&lt;dd&gt;&lt;/dt&gt;</p>'],
 		['[a <a href="/b">c</a>](/d)', '<p><a href="/d">a &lt;a href="/b"&gt;c&lt;/a&gt;</a></p>'],
 	])('shows %j as text where it would move an element that Markdown built', (source, html) => {
 		expect(renderMarkdownHTML(parseMarkdown(source))).toBe(html)
@@ -453,6 +473,20 @@ describe('renderMarkdownHTML — raw HTML', () => {
 		expect(names.slice(0, 2)).toEqual(['p', 'blockquote'])
 		expect(names.at(-1)).toBe('p')
 		expect(renderHTMLDocument(parseDocument(page))).toBe(page)
+	})
+
+	it('builds each element from a tag of one raw node, whatever the blocks beside it leave open', () => {
+		for (const source of buildRawSources()) {
+			const document = parseMarkdown(source)
+			const tree = markdownToHTML(document)
+			const elements = describeElements(tree)
+			const stated = describeRawTags(document)
+			expect([source, elements.filter((element) => !stated.has(element))]).toEqual([source, []])
+			expect([source, describeElements(parseDocument(renderHTMLDocument(tree)))]).toEqual([
+				source,
+				elements,
+			])
+		}
 	})
 
 	it.each(RAW_LOADS)('renders $name at a cost that grows with its length', ({ build }) => {
@@ -497,6 +531,19 @@ describe('the law of the two directions', () => {
 		const page =
 			'<details open><summary>a<kbd>b</kbd></summary><ul><li><input type="checkbox" checked disabled> c</li></ul></details><ol reversed><li value="7">d</li></ol>'
 		expect(renderMarkdownHTML(htmlToMarkdown(parseDocument(page)))).toBe(page)
+	})
+
+	it.each([
+		'<ul><li>a</li><li><dl><dt>b</dt><dd>c</dd></dl></li></ul>',
+		'<ul><li>a<details><summary>b</summary><p>c</p><ul><li>d</li></ul></details>e</li></ul>',
+		'<details title="</details>"><summary>a</summary><p>b</p></details>',
+		'<pre><code data-meta="a">b\n\n&lt;/pre&gt; c\n</code></pre>',
+		'<ul><li>a</li><li><pre><code data-meta="b">c\n\nd</code></pre></li></ul>',
+		'<p><img src="/a" width="3">\nb</p>',
+		'<p><kbd>\na</kbd></p>',
+		'<h1><kbd>\na</kbd></h1>',
+	])('returns the page %j byte for byte', (page) => {
+		expect(renderMarkdownHTML(projectHTML(page))).toBe(page)
 	})
 
 	it.each(PARITY_PAGES)('holds for %j beside and around every other page', (first) => {

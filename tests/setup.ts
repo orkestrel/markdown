@@ -46,9 +46,14 @@ import {
 	isCodeSpanNode,
 	isLinkNode,
 	listChildren,
+	projectHTMLLeaf,
+	projectHTMLNode,
+	projectionToBlocks,
 	renderMarkdownHTML,
+	scanMarkup,
+	walkMarkdownNodes,
 } from '@src/core'
-import { MAX_DEPTH, parseDocument as parseHTML } from '@orkestrel/html'
+import { MAX_DEPTH, foldNode, parseDocument as parseHTML, walkNodes } from '@orkestrel/html'
 import { seededRandom } from '@orkestrel/contract'
 import { afterEach, vi } from 'vitest'
 
@@ -1564,6 +1569,26 @@ export const PARITY_PAGES: readonly string[] = Object.freeze([
 	'<dl><dt><abbr title="a\n\nb">c</abbr></dt></dl>',
 	'<p><img src="/a" width="3" alt="a > b"></p>',
 	'<a href="/x"><kbd>a</kbd> <img src="/a" height="3"></a>',
+	'<ins><div><br></div></ins>',
+	'<ins><div><input type="checkbox"></div></ins>',
+	'<small><tr></tr></small>',
+	'<ruby><td></td></ruby>',
+	'<dl><dt>a<section><dt>b</dt></section></dt><dd>c</dd></dl>',
+	'<dd><section><dd></dd></section></dd>',
+	'<ruby><rt>a<center><rt>b</rt></center></rt></ruby>',
+	'<ruby><p>a</p><rt>b</rt></ruby>',
+	'<abbr title="</abbr>">a</abbr>',
+	'<details title="</details>"><summary>a</summary></details>',
+	'<ul><li>a</li><li><dl><dt>b</dt><dd>c</dd></dl></li></ul>',
+	'<ul><li>a<details><summary>b</summary><p>c</p></details>d</li></ul>',
+	'<ul><li><input type="checkbox"> a<details><summary>b</summary><pre>c\n\nd</pre></details></li></ul>',
+	'<ul><li>a</li><li><ol type="a"><li>b</li></ol></li></ul>',
+	'<pre><code data-meta="a">b\n\n&lt;/pre></code></pre>',
+	'<ul><li>a</li><li><pre><code data-meta="b">c</code></pre></li></ul>',
+	'<p><img src="/a" width="3">\nb</p>',
+	'<h1><kbd>a</kbd>\nb</h1>',
+	'<ul><li><input type="checkbox"><p>a</p></li></ul>',
+	'<table><tr><td><table><tr><td>a</td></tr></table></td></tr></table>',
 ])
 
 /** Lists Markdown sources whose tree a page returns equal. */
@@ -1653,6 +1678,16 @@ export const PARITY_TRIGGERS: readonly string[] = Object.freeze([
 	'<p>\n\na\n\n</p>',
 	'x <b onclick="y()">z</b>',
 	'<a href="/x">[b](/y)</a>',
+	'<div><a href="/x"><i><a href="/y">a</a></i></a></div>',
+	'<p>\n\n<b title="a\n\n</p>',
+	'<table>\n\n<b>\n\n</table>',
+	'<table>a</table>',
+	'<h1><h2>a</h2></h1>',
+	'<ruby>\n\n<rt></rt>\n\n</ruby>',
+	'<div title="a>\n\n<div title=" ><img src=/a>"></div>\n\n</div>',
+	'<a href="/x">\n\n- <div><a href="/y">a</a></div>\n\n</a>',
+	'<p>\n\n<div title="a\n\n</p>',
+	'<table>\n\n</div>\n\n</table>',
 ])
 
 /** Builds a text run. */
@@ -1697,7 +1732,79 @@ export const RAW_THREATS: readonly string[] = Object.freeze([
 	'<!-- a --></li>',
 	'<b title="</li>">a</b>',
 	'<kbd><!--0--></kbd>',
+	'<div title="a',
+	"<div title='a>",
+	'"><img src=/a>',
+	'--><b>a</b>',
+	'<table>a</table>',
+	'<h1><h2>a</h2></h1>',
+	'<a href="/a"><i><a href="/b">c</a></i></a>',
 ])
+
+/**
+ * Lists the raw blocks of {@link buildRawSources}: constructs that no block ends, and blocks that
+ * would end one or stand in it.
+ */
+export const RAW_FRAGMENTS: readonly string[] = Object.freeze([
+	'<div title="a>',
+	"<div title='a>",
+	'<div title="a><!--',
+	'<div title="a',
+	'<details open',
+	'<!-- a',
+	'<![CDATA[ a',
+	'<?a',
+	'<div title=" ><img src=/a>"></div>',
+	"<div title=' ><!DOCTYPE html>'></div>",
+	'<div title="--> ]]> ?> <img src=/b>"></div>',
+	'<div><!DOCTYPE html>">',
+	'<div>',
+	'</div>',
+	'</details>',
+	'*a*',
+])
+
+/** Builds a source of raw blocks from each ordered three of {@link RAW_FRAGMENTS}. */
+export function buildRawSources(): readonly string[] {
+	return RAW_FRAGMENTS.flatMap((first) =>
+		RAW_FRAGMENTS.flatMap((second) =>
+			RAW_FRAGMENTS.map((third) => `${first}\n\n${second}\n\n${third}`),
+		),
+	)
+}
+
+/**
+ * Writes each element of a tree as its name and its attributes, and each comment and declaration as
+ * its category, in source order.
+ */
+export function describeElements(node: HTMLNode): readonly string[] {
+	return Array.from(walkNodes(node)).flatMap((child) =>
+		child.category === 'element'
+			? [JSON.stringify([child.name, child.attributes])]
+			: child.category === 'text' || child.category === 'document'
+				? []
+				: [child.category],
+	)
+}
+
+/**
+ * Lists the start tags that the raw nodes of a document hold, each node scanned alone, and the plain
+ * elements that {@link RAW_FRAGMENTS} build with Markdown.
+ */
+export function describeRawTags(document: MarkdownDocument): ReadonlySet<string> {
+	const raw = Array.from(walkMarkdownNodes(document)).flatMap((node) =>
+		node.element === 'html' || node.element === 'tag' ? (scanMarkup(node.value) ?? []) : [],
+	)
+	return new Set([
+		'["p",[]]',
+		'["em",[]]',
+		...raw.flatMap((piece) =>
+			typeof piece === 'string' || piece.final
+				? []
+				: [JSON.stringify([piece.name, piece.attributes])],
+		),
+	])
+}
 
 /** Lists loads that repeat raw HTML, one per shape of its tags. */
 export const RAW_LOADS: readonly CostLoad[] = [
@@ -1709,7 +1816,61 @@ export const RAW_LOADS: readonly CostLoad[] = [
 	buildRepeatedLoad('list items with no end tag', '<li>a', '<ul>', '</ul>'),
 	buildRepeatedLoad('comments', '<!-- a -->', 'b '),
 	buildRepeatedLoad('links around links', '<a href="/a">[b](/c)'),
+	buildRepeatedLoad('attribute values that no quote ends', '<div title="a>\n\n'),
+	buildRepeatedLoad('raw blocks in a raw table', '<b>\n\n', '<table>\n\n', '</table>'),
+	buildRepeatedLoad('terms that close each other', '<dt>a<dd>b', '<dl>', '</dl>'),
 ]
+
+/**
+ * Lists loads whose text or attribute value holds lines without a word, 8 times as long as asked,
+ * because a rescan of them costs little on a short load.
+ */
+export const BLANK_LOADS: readonly CostLoad[] = [
+	buildRepeatedLoad('no-break space lines in a term', '\n\u00a0', '<dl><dt>a', 'b</dt></dl>'),
+	buildRepeatedLoad(
+		'line feeds in an attribute value',
+		'\n',
+		'<details><summary><abbr title="a',
+		'">b</abbr></summary></details>',
+	),
+	buildRepeatedLoad(
+		'line feeds in the raw block of a tight list',
+		'\n\n',
+		'<ul><li>a<dl><dt>b</dt></dl><pre>',
+		'c</pre></li></ul>',
+	),
+].map(({ name, build }) => ({ name, build: (length) => build(length * 8) }))
+
+/** Builds a page of tables, each one in the cell of the one around it. */
+export function buildTableChain(depth: number): HTMLNode {
+	return parseHTML(`${'<table><tr><td>'.repeat(depth)}a${'</td></tr></table>'.repeat(depth)}`)
+}
+
+/**
+ * Projects a page with a handler that records each cell, and that gives each one `words` when they
+ * are stated.
+ */
+export function foldCells(
+	page: HTMLNode,
+	words?: string,
+): { readonly calls: readonly string[]; readonly document: MarkdownDocument } {
+	const calls: string[] = []
+	const projection = foldNode<MarkdownProjection>(page, {
+		document: projectHTMLNode,
+		element: (node, children) => {
+			const projected = projectHTMLNode(node, children)
+			if (node.name !== 'td') return projected
+			calls.push(node.name)
+			return words === undefined
+				? projected
+				: createProjection({ cells: [{ align: undefined, inlines: [buildText(words)] }] })
+		},
+		text: projectHTMLLeaf,
+		comment: projectHTMLLeaf,
+		doctype: projectHTMLLeaf,
+	})
+	return { calls, document: { element: 'document', children: projectionToBlocks(projection) } }
+}
 
 /** Takes a tree to a page and back. */
 export function tripMarkdown(document: MarkdownDocument): MarkdownDocument {

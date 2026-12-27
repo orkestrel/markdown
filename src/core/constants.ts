@@ -201,25 +201,66 @@ export const HTML_TABLE_NAMES: readonly string[] = Object.freeze([
 ])
 
 /**
- * Lists the element names that stand only in a raw table and hold no row.
+ * Lists the elements that can hold each part of a table directly.
+ *
+ * @remarks
+ * A browser moves a part that stands anywhere else.
  *
  * @example
  * ```ts
- * HTML_CELL_NAMES.includes('td') // true
+ * HTML_TABLE_HOLDERS.tr // ['table', 'tbody', 'tfoot', 'thead']
  * ```
  */
-export const HTML_CELL_NAMES: readonly string[] = Object.freeze(['caption', 'col', 'td', 'th'])
+export const HTML_TABLE_HOLDERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	caption: Object.freeze(['table']),
+	col: Object.freeze(['colgroup', 'table']),
+	colgroup: Object.freeze(['table']),
+	tbody: Object.freeze(['table']),
+	td: Object.freeze(['table', 'tbody', 'tfoot', 'thead', 'tr']),
+	tfoot: Object.freeze(['table']),
+	th: Object.freeze(['table', 'tbody', 'tfoot', 'thead', 'tr']),
+	thead: Object.freeze(['table']),
+	tr: Object.freeze(['table', 'tbody', 'tfoot', 'thead']),
+})
 
 /**
- * Matches the name of an element that holds text and no block — a `p` or a heading.
+ * Lists the element names of the headings.
  *
  * @example
  * ```ts
- * HTML_LINE_PATTERN.test('h2') // true
- * HTML_LINE_PATTERN.test('hr') // false
+ * HTML_HEADING_NAMES.includes('h2') // true
  * ```
  */
-export const HTML_LINE_PATTERN = /^(?:p|h[1-6])$/
+export const HTML_HEADING_NAMES: readonly string[] = Object.freeze([
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+])
+
+/**
+ * Matches the name of an element that holds no Markdown block — a `p`, a heading, or a `ruby`.
+ *
+ * @example
+ * ```ts
+ * HTML_BLOCKLESS_PATTERN.test('h2') // true
+ * HTML_BLOCKLESS_PATTERN.test('hr') // false
+ * ```
+ */
+export const HTML_BLOCKLESS_PATTERN = /^(?:p|h[1-6]|ruby)$/
+
+/**
+ * Matches raw HTML that opens with a void element that `htmlToMarkdown` writes as a raw tag.
+ *
+ * @example
+ * ```ts
+ * HTML_VOID_PATTERN.test('<img src="/a" width="3">') // true
+ * HTML_VOID_PATTERN.test('<kbd>') // false
+ * ```
+ */
+export const HTML_VOID_PATTERN = /^<(?:br|img|input)\b/
 
 /**
  * Lists the element names that `renderMarkdownHTML` lets `sanitize` keep.

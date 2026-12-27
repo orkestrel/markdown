@@ -1,4 +1,5 @@
 import type { EscapeStyle } from '@orkestrel/csv'
+import type { ElementNode } from '@orkestrel/html'
 
 //  Markdown AST
 //
@@ -627,6 +628,8 @@ export interface MarkdownProjection {
 	readonly cells: readonly MarkdownCell[]
 	/** Holds the rows this node contributes to an enclosing table — each its cells, in column order. */
 	readonly rows: ReadonlyArray<readonly MarkdownCell[]>
+	/** Pairs each `th` and `td` under this node, outside a nested table, with its cell; absent without one. */
+	readonly slots?: ReadonlyArray<readonly [element: ElementNode, cell: MarkdownCell]>
 	/** Holds `true` when a paragraph of `blocks` stands in a `p`, and is absent otherwise. */
 	readonly spaced?: boolean
 }

@@ -22,8 +22,12 @@ import {
 	rewrite,
 	countQuoteDepth,
 	assertListNode,
+	buildTableChain,
+	foldCells,
+	measureCost,
 	measureCostRatio,
 	readListChain,
+	BLANK_LOADS,
 	COST_RATIO_LIMIT,
 	LINK_CASES,
 	MARKER_LOADS,
@@ -47,19 +51,25 @@ import {
 	matchesMarkerEdge,
 	extractTaskMarker,
 	extractCheckbox,
-	matchesUnsafeHTML,
+	matchesRemovedTag,
 	scanMarkup,
+	locateImpliedCloses,
+	locateBrowserCloses,
 	collectMarkup,
+	collectTableSlots,
+	projectHTMLElement,
+	renderTightHTML,
+	tightenItems,
 	projectMarkdownChildren,
-	collapseLines,
-	flattenLines,
-	settleInlines,
-	restoreInlines,
-	mergeInlines,
-	mergeVoidBlocks,
+	collapseSpaceWithinLines,
+	joinInlineLines,
+	normalizeBlockInlines,
+	restoreLeadingBreak,
+	mergeCodeAndStrike,
+	mergeVoidTagBlocks,
 	inlinesToBlock,
-	flattenWords,
-	renderHTMLTag,
+	flattenVisibleText,
+	renderStartTag,
 	projectHTMLBlock,
 	matchesPlainTable,
 	listElements,
@@ -3872,6 +3882,53 @@ describe('projectHTMLNode', () => {
 	})
 })
 
+describe('htmlToMarkdown — cells', () => {
+	it('gives each cell of nested tables to its handler one time', () => {
+		const page = buildTableChain(12)
+		const { calls, document } = foldCells(page)
+		expect(calls).toHaveLength(12)
+		expect(document).toEqual(htmlToMarkdown(page))
+	})
+
+	it('writes the cells that a handler of the caller gives', () => {
+		const page = parseHTMLDocument(
+			'<table><tr><td>a</td></tr><tbody><tr><td>b</td></tr></tbody></table>',
+		)
+		const { calls, document } = foldCells(page, 'c')
+		expect(calls).toHaveLength(2)
+		expect(renderMarkdown(document)).toBe('| c |\n| --- |\n| c |')
+	})
+
+	it('projects nested tables at a cost that grows with their depth, and not with its power', () => {
+		// Two times the depth costs a reader that folds each cell again 64 times as much.
+		const short = measureCost(buildTableChain(6), htmlToMarkdown)
+		expect(measureCost(buildTableChain(12), htmlToMarkdown) / short).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
+	it.each(BLANK_LOADS)('projects $name at a cost that grows with its length', ({ build }) => {
+		expect(
+			measureCostRatio((length) => parseHTMLDocument(build(length)), htmlToMarkdown),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
+	it('pairs the cells of a row through a wrapper, without those of a nested table', () => {
+		const [row] = listElements(
+			parseHTMLDocument('<tr><td>a</td><b><td>b</td></b><td><table><td>c</td></table></td></tr>'),
+		)
+		if (row === undefined) throw new Error('expected a row')
+		const cell = { align: undefined, inlines: [buildText('x')] }
+		const inner = { align: undefined, inlines: [buildText('y')] }
+		const children = row.children.map((_, index) =>
+			index === 1
+				? { ...createProjection({}), slots: [[row, inner] as const] }
+				: createProjection({ cells: [cell] }),
+		)
+		expect(collectTableSlots(row, children).map(([, held]) => held)).toEqual([cell, inner, cell])
+		expect(projectHTMLElement(row, children).slots).toBeUndefined()
+		expect(projectHTMLNode(row, children).slots).toHaveLength(3)
+	})
+})
+
 describe('htmlToMarkdown — element mapping', () => {
 	it('projects a text node literally, never escaped', () => {
 		expect(projectHTML('<p>a*b*c [x]</p>')).toEqual({
@@ -6063,30 +6120,49 @@ describe('layout helpers', () => {
 describe('raw HTML in a page', () => {
 	it.each([
 		['<script>', true],
-		['<b><STYLE></b>', true],
+		['</STYLE>', true],
 		['<link rel="a">', true],
 		['<input type="text">', true],
 		['<input type="checkbox">', false],
-		['<!-- <script> -->', false],
-		['a < b', false],
-		['<b title="a', false],
-	])('judges whether the page shows %j as text', (value, unsafe) => {
-		expect(matchesUnsafeHTML(value)).toBe(unsafe)
+		['</input>', false],
+		['<b>', false],
+	])('judges whether the page shows the tag %j as text', (value, removed) => {
+		expect(
+			scanMarkup(value)?.map((piece) => typeof piece === 'object' && matchesRemovedTag(piece)),
+		).toEqual([removed])
 	})
 
-	it('scans raw HTML into its source and its tags', () => {
-		const [source, tags] = scanMarkup('<b>a < b<!-- <i> --><?c?><![CDATA[<u>]]></b><br/>') ?? [
-			'',
-			[],
-		]
-		expect(source).toBe('<b>a &lt; b</b><br/>')
-		expect(tags.map(({ name, final }) => [name, final])).toEqual([
-			['b', false],
-			['b', true],
-			['br', false],
+	it('scans raw HTML into its tags and its text', () => {
+		const pieces = scanMarkup('<b>a < b&amp;<!-- <i> --><?c?><![CDATA[<u>]]></b><br/>') ?? []
+		expect(
+			pieces.map((piece) => (typeof piece === 'string' ? piece : [piece.name, piece.final])),
+		).toEqual([['b', false], 'a ', '<', ' b&', ['b', true], ['br', false]])
+		expect(scanMarkup('<pre>\na\n</pre>\n')?.filter((piece) => typeof piece === 'string')).toEqual([
+			'a\n',
+			'\n',
 		])
-		expect(scanMarkup('<!-- a')).toBeUndefined()
-		expect(scanMarkup('<b title="a')).toBeUndefined()
+	})
+
+	it.each(['<!-- a', '<b title="a', '<b', '<?a', '<![CDATA[a', '<b>a</b'])(
+		'reads no tag of %j, which has no end',
+		(value) => {
+			expect(scanMarkup(value)).toBeUndefined()
+		},
+	)
+
+	it('locates the elements that a start tag closes, and the barrier that keeps one open', () => {
+		const places = new Map([
+			['ruby', [0]],
+			['li', [1]],
+			['h1', [2]],
+			['ul', [3]],
+		])
+		expect(locateImpliedCloses('li', places)).toEqual([[1, 3]])
+		expect(locateImpliedCloses('li', new Map([['li', [2]]]))).toEqual([[2, undefined]])
+		expect(locateImpliedCloses('b', places)).toEqual([])
+		expect(locateBrowserCloses('h2', places)).toEqual([2])
+		expect(locateBrowserCloses('rt', places)).toEqual([1])
+		expect(locateBrowserCloses('rt', new Map([['p', [1]]]))).toEqual([])
 	})
 
 	it.each([
@@ -6096,12 +6172,28 @@ describe('raw HTML in a page', () => {
 		['an li outside a raw list', ['<li>', 'a', '</li>'], [], [0, 0, 0]],
 		['a node whose tags close themselves', ['<ul><li>a<li>b</ul>', 'c'], [0], [0, 0]],
 		['a link around a link', ['<a>', '<a>', '</a>', '</a>'], [0, 3], [0, 1, 1, 1]],
+		['no node with a link in a link', ['<div><a><i><a></a></i></a></div>'], [], [0]],
+		['no p around a node that shows as text', ['<p>', '<b title="a', '</p>'], [], [0, 0, 0]],
+		['no table around a node that shows as text', ['<table>', '<b>', '</table>'], [], [0, 0, 0]],
+		['no table with text of its own', ['<table>a</table>'], [], [0]],
+		['no table in a table without a cell', ['<table><table></table></table>'], [], [0]],
+		['a table in a cell', ['<table><td><table></table></table>'], [0], [0]],
+		['a row in its section', ['<table>', '<tbody>', '<tr>', '</table>'], [], [0, 0, 0, 0]],
+		['no heading in a heading', ['<h1><h2></h2></h1>'], [], [0]],
+		['no ruby around a Markdown block', ['<ruby>', 'a', '</ruby>'], [], [0, 0, 0]],
+		['a ruby around raw blocks', ['<ruby>', '<rt></rt>', '</ruby>'], [0, 1, 2], [0, 1, 1]],
+		[
+			'no element that a tag in another node closes',
+			['<dt>', '<dt></dt>', '</dt>'],
+			[1],
+			[0, 0, 0],
+		],
 	] as const)('collects %s', (_, values, kept, levels) => {
 		const nodes = values.map((value): BlockNode =>
 			value.startsWith('<') ? { element: 'html', value } : buildParagraph(value),
 		)
-		const [sources, open] = collectMarkup(nodes)
-		expect([...sources.keys()]).toEqual(kept)
+		const [pieces, open] = collectMarkup(nodes)
+		expect([...pieces.keys()]).toEqual(kept)
 		expect(open).toEqual(levels)
 	})
 
@@ -6138,9 +6230,10 @@ describe('raw HTML in a page', () => {
 			['<ol reversed type="a" start="-2"></ol>', '<ol reversed type="a" start="-2">'],
 			['<input value="a" CHECKED type="checkbox">', '<input type="checkbox" checked disabled>'],
 			['<img width="1" src="javascript:a()">', '<img width="1">'],
+			['<abbr title="</abbr>">a</abbr>', '<abbr title="</abbr>">'],
 		] as const
 		for (const [source, tag] of cases)
-			expect(listElements(parseHTMLDocument(source)).map(renderHTMLTag)).toEqual([tag])
+			expect(listElements(parseHTMLDocument(source)).map(renderStartTag)).toEqual([tag])
 	})
 
 	it('projects an element as one raw block or as raw blocks around its content', () => {
@@ -6160,6 +6253,34 @@ describe('raw HTML in a page', () => {
 			{ element: 'html', value: '</dt>' },
 		])
 	})
+
+	it('writes blocks as one raw block, with a p only inside a raw element', () => {
+		const words = buildParagraph('a\n\nb')
+		expect(renderTightHTML([words, { element: 'rule' }])).toBe('a&#10;\nb<hr>')
+		expect(
+			renderTightHTML([
+				{ element: 'html', value: '<dd>' },
+				words,
+				{ element: 'html', value: '</dd>' },
+			]),
+		).toBe('<dd><p>a&#10;\nb</p></dd>')
+	})
+
+	it('joins the raw blocks of a tight list, and leaves a list that stays loose', () => {
+		const words = buildParagraph('a')
+		const terms: readonly BlockNode[] = [
+			{ element: 'html', value: '<dl>' },
+			{ element: 'html', value: '<dt>b</dt>' },
+			{ element: 'html', value: '</dl>' },
+		]
+		expect(tightenItems([{ element: 'entry', children: [words, ...terms] }])).toEqual([
+			{ element: 'entry', children: [words, { element: 'html', value: '<dl><dt>b</dt></dl>' }] },
+		])
+		for (const children of [[words, words, ...terms], terms, [words]]) {
+			const items = [{ element: 'entry' as const, children }]
+			expect(tightenItems(items)).toBe(items)
+		}
+	})
 })
 
 describe('inline runs that a line can hold', () => {
@@ -6168,29 +6289,35 @@ describe('inline runs that a line can hold', () => {
 	const key: InlineNode = { element: 'tag', value: '<kbd>' }
 
 	it('collapses ASCII white space alone', () => {
-		expect(collapseLines('a \r\n b\t\tc\u00a0\u2003 \v d')).toBe('a\nb c\u00a0\u2003 \v d')
+		expect(collapseSpaceWithinLines('a \r\n b\t\tc\u00a0\u2003 \v d')).toBe(
+			'a\nb c\u00a0\u2003 \v d',
+		)
 	})
 
 	it('flattens the lines of a run at every depth', () => {
 		const link: InlineNode = { element: 'link', href: '/x', children: [buildText('a\nb'), line] }
-		expect(flattenLines([link, line])).toEqual([
+		expect(joinInlineLines([link, line])).toEqual([
 			{ ...link, children: [buildText('a b'), tag] },
 			tag,
 		])
 	})
 
 	it('settles a run that a tag opens, and restores its break', () => {
-		expect(settleInlines([key, line, buildText('a ')], true)).toEqual([key, tag, buildText('a')])
-		expect(settleInlines([key, buildText('\na')], true)).toEqual([key, buildText(' a')])
-		expect(settleInlines([buildText('a'), line, buildText('b')], true)).toHaveLength(3)
-		expect(restoreInlines([key, tag, buildText('a')])).toEqual([key, line, buildText('a')])
-		expect(restoreInlines([buildText('a'), tag])).toEqual([buildText('a'), tag])
+		expect(normalizeBlockInlines([key, line, buildText('a ')], true)).toEqual([
+			key,
+			tag,
+			buildText('a'),
+		])
+		expect(normalizeBlockInlines([key, buildText('\na')], true)).toEqual([key, buildText('\na')])
+		expect(normalizeBlockInlines([buildText('a'), line, buildText('b')], true)).toHaveLength(3)
+		expect(restoreLeadingBreak([key, tag, buildText('a')])).toEqual([key, line, buildText('a')])
+		expect(restoreLeadingBreak([buildText('a'), tag])).toEqual([buildText('a'), tag])
 	})
 
 	it('joins adjacent code and struck runs, and no other neighbors', () => {
 		const strong: InlineNode = { element: 'emphasis', strong: true, children: [buildText('a')] }
 		expect(
-			mergeInlines([
+			mergeCodeAndStrike([
 				{ element: 'code', value: 'a' },
 				{ element: 'code', value: 'b' },
 				{ element: 'strike', children: [buildText('c')] },
@@ -6215,7 +6342,7 @@ describe('inline runs that a line can hold', () => {
 	it('joins raw blocks of one void tag each', () => {
 		const block: BlockNode = { element: 'html', value: '<br>' }
 		const other: BlockNode = { element: 'html', value: '<dl>' }
-		expect(mergeVoidBlocks([block, block, other, block])).toEqual([
+		expect(mergeVoidTagBlocks([block, block, other, block])).toEqual([
 			{ element: 'paragraph', children: [tag, tag] },
 			other,
 			block,
@@ -6224,9 +6351,12 @@ describe('inline runs that a line can hold', () => {
 
 	it('reads the words of a node without its tags', () => {
 		expect(
-			flattenWords({ element: 'paragraph', children: [key, buildText('a'), tag, buildText('b')] }),
+			flattenVisibleText({
+				element: 'paragraph',
+				children: [key, buildText('a'), tag, buildText('b')],
+			}),
 		).toBe('a b')
-		expect(flattenWords({ element: 'html', value: '<dt>a <b>&amp;</b></dt>' })).toBe('a &')
+		expect(flattenVisibleText({ element: 'html', value: '<dt>a <b>&amp;</b></dt>' })).toBe('a &')
 	})
 })
 

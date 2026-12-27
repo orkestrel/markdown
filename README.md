@@ -84,6 +84,10 @@ beyond it only totality is promised.
 - **Sanitized output** — `renderMarkdownHTML` refuses `javascript:`, `data:`, `vbscript:`, `file:`, and
   protocol-relative destinations, removes unsafe subtrees whole, and strips every handler and
   styling attribute, whatever the input AST claims.
+- **Raw HTML becomes elements** — a tag in a Markdown source, such as `<kbd>` or `<details>`, is an
+  element of the page. `renderMarkdownHTML` always sanitizes it. `markdownToHTML` never does: a caller
+  who serializes its document without `sanitize` gets live markup, with every handler and
+  `javascript:` address that the source wrote.
 
 HTML is richer than markdown, so what survives the inbound trip is the projected AST, not the input
 bytes: comments and doctypes vanish, a wrapper such as a `div` unwraps to its children, and

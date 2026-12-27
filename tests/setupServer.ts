@@ -1092,6 +1092,19 @@ export const PARITY_AXES: Readonly<Record<string, readonly string[]>> = Object.f
 		'item-end',
 		'quote-end',
 		'details-end',
+		'leading',
+		'closing',
+		'terms',
+		'nested',
+		'hollow',
+		'beside',
+		'nameless',
+		'linked',
+		'titles',
+		'worded',
+		'annotated',
+		'refused',
+		'quoted',
 	]),
 	form: Object.freeze(['native', 'canonical', 'variant', 'unsafe']),
 	stand: Object.freeze(['block', 'item', 'quote', 'cell', 'heading']),
@@ -1125,6 +1138,10 @@ export const PARITY_INLINE: readonly string[] = Object.freeze([
 	'style',
 	'unclosed',
 	'split',
+	'leading',
+	'closing',
+	'hollow',
+	'linked',
 ])
 
 /**
@@ -1292,6 +1309,30 @@ export const PARITY_PARTS: Readonly<
 		'item-end': { unsafe: ['</li>\n\nWeigh', '</li>\n'] },
 		'quote-end': { unsafe: ['</blockquote>\n\nWeigh', '</blockquote>\n'] },
 		'details-end': { unsafe: ['</details>\n\nWeigh', '</details>'] },
+		leading: { canonical: ['<kbd>&#10;Weigh</kbd>', '<kbd>\nWeigh</kbd>'] },
+		closing: {
+			canonical: ['<abbr title="</abbr>">Weigh</abbr>', '<abbr title="</abbr>">Weigh</abbr>'],
+		},
+		terms: {
+			canonical: [
+				'- Due\n- <dl><dt>Weigh</dt><dd>Load</dd></dl>',
+				'<ul><li>Due</li><li><dl><dt>Weigh</dt><dd>Load</dd></dl></li></ul>',
+			],
+		},
+		nameless: {
+			canonical: [
+				'<pre><code data-meta="t">Weigh</code></pre>',
+				'<pre><code data-meta="t">Weigh</code></pre>',
+			],
+		},
+		linked: { unsafe: ['<a href="/x"><i><a href="/y">Weigh</a></i></a> it', '<a href="/x"><i>'] },
+		titles: { unsafe: ['<h1><h2>Weigh</h2></h1>', '<h1>'] },
+		worded: { unsafe: ['<table>Weigh</table>', '<table>'] },
+		annotated: { unsafe: ['<ruby>\n\n<rt>Weigh</rt>\n\n</ruby>', '<ruby>'] },
+		refused: { unsafe: ['<table>\n\n<div title="Weigh\n\n</table>', '<table>'] },
+		quoted: {
+			unsafe: ['<div title="Weigh>\n\n<div title=" ><img src=/x>"></div>\n\n</div>', '<img'],
+		},
 	}),
 	html: Object.freeze({
 		emphasis: {
@@ -1502,6 +1543,32 @@ export const PARITY_PARTS: Readonly<
 		vector: { unsafe: ['<svg><text>Weigh</text></svg>', '<svg'] },
 		control: { unsafe: ['<input type="text" value="Weigh">', 'Weigh'] },
 		form: { unsafe: ['<form action="/x">Weigh</form>', '<form'] },
+		leading: { canonical: ['<kbd>\nWeigh</kbd>', '<kbd>\nWeigh</kbd>'] },
+		closing: {
+			canonical: ['<abbr title="</abbr>">Weigh</abbr>', '<abbr title="</abbr>">Weigh</abbr>'],
+		},
+		terms: {
+			canonical: [
+				'<ul><li>Due</li><li><dl><dt>Weigh</dt><dd>Load</dd></dl></li></ul>',
+				'<ul><li>Due</li><li><dl><dt>Weigh</dt><dd>Load</dd></dl></li></ul>',
+			],
+		},
+		nested: {
+			variant: ['<dl><dt><section><dt>Weigh</dt></section></dt></dl>', '<dl><dt>Weigh</dt></dl>'],
+		},
+		hollow: { variant: ['Weigh<kbd><tr></tr></kbd> it', '<kbd>'] },
+		beside: {
+			variant: [
+				'<ul><li><input type="checkbox" checked disabled><p>Weigh</p></li></ul>',
+				'<li><input type="checkbox" checked disabled> Weigh</li>',
+			],
+		},
+		nameless: {
+			canonical: [
+				'<pre><code data-meta="t">Weigh</code></pre>',
+				'<pre><code data-meta="t">Weigh</code></pre>',
+			],
+		},
 	}),
 })
 
@@ -1649,7 +1716,7 @@ export const PRODUCT_MATRICES: ReadonlyArray<{
 		name: 'parity',
 		axes: PARITY_AXES,
 		collect: collectParityCases,
-		size: 607,
+		size: 678,
 		control: {
 			row: 'parity-8',
 			outcome: 'carrier',
