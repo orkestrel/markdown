@@ -2095,7 +2095,8 @@ export function collectInlineBounds(
 	const missing = new Set<string>()
 	const addresses = new Map<number, LinkBounds>()
 	const held: AddressCandidate[] = []
-	const openers: Array<{ readonly index: number; readonly image: boolean }> = []
+	// Each opener is its index alone, because one object for each `[` costs more than the scan.
+	const openers: number[] = []
 	// A link opener at a stack position under `floor` stands around a link, so it opens none.
 	const state: {
 		index: number
@@ -2160,16 +2161,17 @@ export function collectInlineBounds(
 			state.index = end ?? start + 1
 			continue
 		}
-		const image = code === 33 && start + 1 < to && source.charCodeAt(start + 1) === 91
-		if (image || code === 91) {
-			openers.push({ index: start, image })
-			state.index += image ? 2 : 1
+		const marked = code === 33 && start + 1 < to && source.charCodeAt(start + 1) === 91
+		if (marked || code === 91) {
+			openers.push(start)
+			state.index += marked ? 2 : 1
 			continue
 		}
 		state.index += 1
 		const opener = code === 93 ? openers.pop() : undefined
 		if (opener === undefined) continue
-		const active = opener.image || openers.length >= state.floor
+		const image = source.charCodeAt(opener) === 33
+		const active = image || openers.length >= state.floor
 		state.floor = Math.min(state.floor, openers.length)
 		if (!active) continue
 		const inline = scanLinkResource(source, start + 1, to)
@@ -2177,7 +2179,7 @@ export function collectInlineBounds(
 		const label = referenced ? scanLinkLabel(source, start + 1, to) : undefined
 		const own =
 			referenced && label === undefined
-				? scanLinkLabel(source, opener.index + (opener.image ? 1 : 0), start + 1)
+				? scanLinkLabel(source, opener + (image ? 1 : 0), start + 1)
 				: undefined
 		// The brackets of a shorter label close inside a code span, an autolink, or a tag.
 		const key = label ?? (own?.end === start + 1 ? own : undefined)
@@ -2186,8 +2188,8 @@ export function collectInlineBounds(
 		if (resource === undefined) continue
 		const collapsed = start + 3 <= to && source.startsWith('[]', start + 1)
 		const end = inline?.end ?? label?.end ?? (collapsed ? start + 3 : start + 1)
-		links.set(opener.index, { ...resource, close: start, end })
-		if (!opener.image) state.floor = openers.length
+		links.set(opener, { ...resource, close: start, end })
+		if (!image) state.floor = openers.length
 		state.index = end
 	}
 	if (isNonEmptyArray(held))
