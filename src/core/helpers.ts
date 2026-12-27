@@ -114,6 +114,7 @@ import {
 	findAttribute,
 	foldNode as foldHTMLNode,
 	lowercaseASCII,
+	matchesCheckboxElement,
 	matchesHiddenElement,
 	renderText,
 	sanitizeURL,
@@ -3419,7 +3420,7 @@ export function projectMarkdownNode(
 				children: projected,
 			}
 		case 'entry': {
-			if (!isTaskItem(current))
+			if (!matchesTaskItem(current))
 				return { category: 'element', name: 'li', attributes: [], children: projected }
 			const box: readonly HTMLNode[] = [
 				{
@@ -4112,7 +4113,7 @@ export function renderMarkdownNode(
 				.join('')
 		}
 		case 'entry': {
-			const marker = isTaskItem(current) ? `[${current.checked === true ? 'x' : ' '}] ` : ''
+			const marker = matchesTaskItem(current) ? `[${current.checked === true ? 'x' : ' '}] ` : ''
 			return marker + children.join('\n\n')
 		}
 		case 'table': {
@@ -4480,11 +4481,11 @@ export function extractTaskMarker(text: string): TaskMarkerMatch | undefined {
  * @example
  * ```ts
  * const words: ParagraphNode = { element: 'paragraph', children: [{ element: 'text', value: 'a' }] }
- * isTaskItem({ element: 'entry', checked: false, children: [words] }) // true
- * isTaskItem({ element: 'entry', checked: false, children: [] }) // false
+ * matchesTaskItem({ element: 'entry', checked: false, children: [words] }) // true
+ * matchesTaskItem({ element: 'entry', checked: false, children: [] }) // false
  * ```
  */
-export function isTaskItem(item: ListItemNode): boolean {
+export function matchesTaskItem(item: ListItemNode): boolean {
 	const first = item.children[0]
 	return (
 		item.checked !== undefined &&
@@ -4522,13 +4523,12 @@ export function extractCheckedState(item: ElementNode): boolean | undefined {
 				(child.category === 'element' || (child.category === 'text' && !isBlankLine(child.value))),
 		)
 		if (first?.category !== 'element') return undefined
-		const name = lowercaseASCII(first.name)
-		if (name === 'input') {
-			const type = lowercaseASCII(findAttribute(first, 'type') ?? '')
+		if (matchesCheckboxElement(first)) {
 			// The box of a paragraph with no words marks no later paragraph.
-			if (type !== 'checkbox' || (state.element.name === 'p' && rest.length === 0)) return undefined
+			if (state.element.name === 'p' && rest.length === 0) return undefined
 			return first.attributes.some((attribute) => lowercaseASCII(attribute.name) === 'checked')
 		}
+		const name = lowercaseASCII(first.name)
 		if (name !== 'p' && name !== 'label') return undefined
 		state.element = first
 	}
@@ -4962,7 +4962,7 @@ export function projectHTMLNode(
 						...pickDefined({ checked }),
 						children: blocks,
 					}
-					items.push(isTaskItem(item) ? item : { element: 'entry', children: blocks })
+					items.push(matchesTaskItem(item) ? item : { element: 'entry', children: blocks })
 					continue
 				}
 				if (isNonEmptyArray(blocks)) items.push({ element: 'entry', children: blocks })

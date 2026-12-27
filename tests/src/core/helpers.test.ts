@@ -47,7 +47,7 @@ import {
 	matchesMarkerEdge,
 	extractTaskMarker,
 	extractCheckedState,
-	isTaskItem,
+	matchesTaskItem,
 	matchesAddressStart,
 	findAddressEnd,
 	findDomainEnd,
@@ -1837,14 +1837,18 @@ describe('task item helpers', () => {
 	})
 
 	it('determines a task item by its state and its first block', () => {
-		expect(isTaskItem({ element: 'entry', checked: false, children: [paragraph] })).toBe(true)
-		expect(isTaskItem({ element: 'entry', children: [paragraph] })).toBe(false)
-		expect(isTaskItem({ element: 'entry', checked: true, children: [] })).toBe(false)
+		expect(matchesTaskItem({ element: 'entry', checked: false, children: [paragraph] })).toBe(true)
+		expect(matchesTaskItem({ element: 'entry', children: [paragraph] })).toBe(false)
+		expect(matchesTaskItem({ element: 'entry', checked: true, children: [] })).toBe(false)
 		expect(
-			isTaskItem({ element: 'entry', checked: true, children: [{ element: 'rule' }, paragraph] }),
+			matchesTaskItem({
+				element: 'entry',
+				checked: true,
+				children: [{ element: 'rule' }, paragraph],
+			}),
 		).toBe(false)
 		expect(
-			isTaskItem({
+			matchesTaskItem({
 				element: 'entry',
 				checked: true,
 				children: [{ element: 'paragraph', children: [] }],
