@@ -1415,6 +1415,10 @@ export function measureCost<Load>(load: Load, read: (load: Load) => unknown): nu
  *
  * The shorter load is the first length whose read takes 4 ms, or the longest length. The
  * short and the long reads alternate, so a slow moment of the host reaches both.
+ *
+ * The memory cleanup of the engine starts at one length and makes the cost step up one time there.
+ * When the ratio reaches {@link COST_RATIO_LIMIT}, the next two doublings are measured too and the
+ * smaller ratio counts: a step stands in one span, and a quadratic reader costs 16 times in both.
  */
 export function measureCostRatio<Load>(
 	build: (length: number) => Load,
@@ -1423,15 +1427,26 @@ export function measureCostRatio<Load>(
 	const length =
 		COST_LENGTHS.find((candidate) => measureCost(build(candidate), read) >= 4) ??
 		Math.max(...COST_LENGTHS)
+	const ratio = measureCostSpan(build, read, length, 3)
+	return ratio < COST_RATIO_LIMIT
+		? ratio
+		: Math.min(ratio, measureCostSpan(build, read, length * 4, 1))
+}
+
+/** Measures how many times more a read of `length * 4` costs than one of `length`, over `rounds`. */
+export function measureCostSpan<Load>(
+	build: (length: number) => Load,
+	read: (load: Load) => unknown,
+	length: number,
+	rounds: number,
+): number {
 	const short = build(length)
 	const long = build(length * 4)
-	const rounds = Array.from({ length: 3 }, () => ({
+	const costs = Array.from({ length: rounds }, () => ({
 		short: measureCost(short, read),
 		long: measureCost(long, read),
 	}))
-	return (
-		Math.min(...rounds.map((round) => round.long)) / Math.min(...rounds.map((round) => round.short))
-	)
+	return Math.min(...costs.map((cost) => cost.long)) / Math.min(...costs.map((cost) => cost.short))
 }
 
 /** Builds a cyclic `LayoutSection` object to verify guard totality. */

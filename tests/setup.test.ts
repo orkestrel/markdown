@@ -29,6 +29,7 @@ import {
 	listUnmappedElements,
 	measureCost,
 	measureCostRatio,
+	measureCostSpan,
 	BLOCK_CASES,
 	BLOCK_LOADS,
 	COST_FLOOR,
@@ -480,6 +481,24 @@ describe('holdThread', () => {
 	})
 })
 
+describe('measureCostSpan', () => {
+	it('compares a load with one four times as long', () => {
+		const lengths = new Set<number>()
+		const ratio = measureCostSpan(
+			(length) => 'a'.repeat(length),
+			(text) => {
+				lengths.add(text.length)
+				holdThread(text)
+			},
+			4096,
+			1,
+		)
+		expect([...lengths]).toStrictEqual([4096, 16_384])
+		expect(ratio).toBeGreaterThan(2)
+		expect(ratio).toBeLessThan(COST_RATIO_LIMIT)
+	})
+})
+
 describe('measureCostRatio', () => {
 	it('takes the first length whose read takes 4 ms as the shorter load', () => {
 		const lengths = new Set<number>()
@@ -512,6 +531,15 @@ describe('measureCostRatio', () => {
 		).toBeLessThan(COST_RATIO_LIMIT)
 	})
 
+	it('stays under COST_RATIO_LIMIT for a reader whose cost steps up at one length', () => {
+		expect(
+			measureCostRatio(
+				(length) => 'a'.repeat(length),
+				(text) => holdThread(text.length < 16_384 ? text : text.repeat(3)),
+			),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	}, 30_000)
+
 	it('passes COST_RATIO_LIMIT for a reader that starts again at each character', () => {
 		expect(
 			measureCostRatio(
@@ -519,7 +547,7 @@ describe('measureCostRatio', () => {
 				(text) => /\s+$/.test(text),
 			),
 		).toBeGreaterThan(COST_RATIO_LIMIT)
-	})
+	}, 30_000)
 })
 
 describe('rewriters and fold handler tables', () => {
