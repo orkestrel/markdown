@@ -15,7 +15,11 @@ import {
 	SURFACE_CASES,
 	WORKSPACE_ROOT,
 	adopt,
+	PARITY_AXES,
+	PARITY_INLINE,
+	PARITY_PARTS,
 	buildAddressSource,
+	buildParitySource,
 	buildStrikeSource,
 	matchesRoundTrip,
 	buildElement,
@@ -159,6 +163,22 @@ describe('markdown matrix and iterator server helpers', () => {
 		expect(buildAddressSource({ ...subject, place: 'loose' })).toBe(
 			'[ late\nwww.harborline/(x) due ]',
 		)
+	})
+
+	it('builds the source of a parity subject where its construct can stand', () => {
+		const subject = { door: 'markdown', construct: 'loose', form: 'native' }
+		expect(buildParitySource({ ...subject, stand: 'item' })).toBe('- - Weigh\n\n  - Load')
+		expect(buildParitySource({ ...subject, stand: 'cell' })).toBeUndefined()
+		expect(buildParitySource({ ...subject, form: 'unsafe', stand: 'block' })).toBeUndefined()
+		expect(
+			buildParitySource({ door: 'html', construct: 'kbd', form: 'canonical', stand: 'heading' }),
+		).toBe('<h3>Press <kbd>Weigh</kbd> once</h3>')
+	})
+
+	it('gives every parity construct a source, and lists every one it gives', () => {
+		const named = Object.values(PARITY_PARTS).flatMap((parts) => Object.keys(parts))
+		expect([...new Set(named)].toSorted()).toEqual([...(PARITY_AXES.construct ?? [])].toSorted())
+		expect(named).toEqual(expect.arrayContaining([...PARITY_INLINE]))
 	})
 
 	it('tells a document that its Markdown gives back from one that it does not', () => {

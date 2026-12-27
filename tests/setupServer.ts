@@ -1032,6 +1032,559 @@ export function collectTaskCases(): readonly MatrixCase[] {
 	)
 }
 
+/** Lists the values of every condition axis of `tests/fixtures/matrices/parity.md`. */
+export const PARITY_AXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	door: Object.freeze(['markdown', 'html']),
+	construct: Object.freeze([
+		'emphasis',
+		'strong',
+		'strike',
+		'code',
+		'link',
+		'image',
+		'sized',
+		'soft',
+		'break',
+		'breaks',
+		'nbsp',
+		'kbd',
+		'abbr',
+		'sup',
+		'ruby',
+		'box',
+		'heading',
+		'setext',
+		'quote',
+		'rule',
+		'fence',
+		'meta',
+		'bullet',
+		'ordinal',
+		'loose',
+		'blocks',
+		'task',
+		'lettered',
+		'reversed',
+		'valued',
+		'signed',
+		'details',
+		'definitions',
+		'figure',
+		'table',
+		'aligned',
+		'headless',
+		'reference',
+		'division',
+		'section',
+		'span',
+		'comment',
+		'doctype',
+		'script',
+		'handler',
+		'address',
+		'style',
+		'frame',
+		'vector',
+		'control',
+		'form',
+		'unclosed',
+		'split',
+		'item-end',
+		'quote-end',
+		'details-end',
+	]),
+	form: Object.freeze(['native', 'canonical', 'variant', 'unsafe']),
+	stand: Object.freeze(['block', 'item', 'quote', 'cell', 'heading']),
+})
+
+/**
+ * Lists the constructs of `tests/fixtures/matrices/parity.md` that stand in a line of text; every
+ * other one is a block.
+ */
+export const PARITY_INLINE: readonly string[] = Object.freeze([
+	'emphasis',
+	'strong',
+	'strike',
+	'code',
+	'link',
+	'image',
+	'sized',
+	'soft',
+	'break',
+	'breaks',
+	'nbsp',
+	'kbd',
+	'abbr',
+	'sup',
+	'ruby',
+	'box',
+	'span',
+	'comment',
+	'handler',
+	'address',
+	'style',
+	'unclosed',
+	'split',
+])
+
+/**
+ * Pairs each `door`, `construct`, and `form` of `tests/fixtures/matrices/parity.md` with its
+ * source, then with the markup that a page holds when the state of the construct is there.
+ */
+export const PARITY_PARTS: Readonly<
+	Record<string, Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>>
+> = Object.freeze({
+	markdown: Object.freeze({
+		emphasis: { native: ['*Weigh*', '<em>Weigh</em>'] },
+		strong: { native: ['**Weigh**', '<strong>Weigh</strong>'] },
+		strike: { native: ['~~Weigh~~', '<del>Weigh</del>'] },
+		code: { native: ['`Weigh`', '<code>Weigh</code>'] },
+		link: { native: ['[Weigh](/x "t")', '<a href="/x" title="t">Weigh</a>'] },
+		image: { native: ['![Weigh](/x.png "t")', '<img src="/x.png" alt="Weigh" title="t">'] },
+		sized: {
+			canonical: [
+				'<img src="/x.png" alt="Weigh" width="10" height="20">',
+				'<img src="/x.png" alt="Weigh" width="10" height="20">',
+			],
+			variant: [
+				'<IMG width=10 src="/x.png" alt=Weigh />',
+				'<img width="10" src="/x.png" alt="Weigh">',
+			],
+		},
+		soft: { native: ['Weigh\nLoad', 'Weigh\nLoad'] },
+		break: {
+			native: ['Weigh  \nLoad', 'Weigh<br>Load'],
+			variant: ['Weigh<br>Load', 'Weigh<br>Load'],
+		},
+		breaks: { canonical: ['Weigh  \n<br>Load', 'Weigh<br><br>Load'] },
+		nbsp: { native: ['Weigh\u00a0\u00a0Load', 'Weigh\u00a0\u00a0Load'] },
+		kbd: {
+			canonical: ['Press <kbd>Weigh</kbd> once', '<kbd>Weigh</kbd>'],
+			variant: ['Press <KBD >Weigh</KBD > once', '<kbd>Weigh</kbd>'],
+		},
+		abbr: {
+			canonical: ['<abbr title="t">Weigh</abbr> it', '<abbr title="t">Weigh</abbr>'],
+			variant: ["<abbr title='t'>Weigh</abbr> it", '<abbr title="t">Weigh</abbr>'],
+		},
+		sup: { canonical: ['Weigh<sup>2</sup>', 'Weigh<sup>2</sup>'] },
+		ruby: {
+			canonical: [
+				'<ruby>Weigh<rp>(</rp><rt>t</rt><rp>)</rp></ruby> it',
+				'<ruby>Weigh<rp>(</rp><rt>t</rt><rp>)</rp></ruby>',
+			],
+		},
+		box: {
+			canonical: [
+				'Weigh <input type="checkbox" checked disabled>',
+				'<input type="checkbox" checked disabled>',
+			],
+			variant: ['Weigh <input checked type=checkbox>', '<input type="checkbox" checked disabled>'],
+		},
+		heading: { native: ['## Weigh', '<h2>Weigh</h2>'] },
+		setext: { native: ['Weigh\nLoad\n===', '<h1>Weigh\nLoad</h1>'] },
+		quote: { native: ['> Weigh', '<blockquote><p>Weigh</p></blockquote>'] },
+		rule: { native: ['---', '<hr>'] },
+		fence: {
+			native: ['```ts\nWeigh\n```', '<pre><code class="language-ts">Weigh</code></pre>'],
+			variant: ['~~~ts\nWeigh\n~~~', '<pre><code class="language-ts">Weigh</code></pre>'],
+		},
+		meta: {
+			native: ['```ts title="a.ts"\nWeigh\n```', 'data-meta="title=&quot;a.ts&quot;"'],
+		},
+		bullet: { native: ['- Weigh\n- Load', '<ul><li>Weigh</li><li>Load</li></ul>'] },
+		ordinal: { native: ['3. Weigh\n4. Load', '<ol start="3"><li>Weigh</li><li>Load</li></ol>'] },
+		loose: {
+			native: ['- Weigh\n\n- Load', '<ul><li><p>Weigh</p></li><li><p>Load</p></li></ul>'],
+			variant: ['- Weigh\n\n- Load\n- Due', '<li><p>Due</p></li>'],
+		},
+		blocks: {
+			native: [
+				'- Weigh\n  - Load\n  > Due\n- # Pay',
+				'<ul><li>Weigh<ul><li>Load</li></ul><blockquote><p>Due</p></blockquote></li><li><h1>Pay</h1></li></ul>',
+			],
+			variant: ['- Weigh\n\n  Load', '<ul><li><p>Weigh</p><p>Load</p></li></ul>'],
+		},
+		task: {
+			native: [
+				'- [x] Weigh\n- [ ] Load',
+				'<li><input type="checkbox" checked disabled> Weigh</li>',
+			],
+			variant: [
+				'- [x] Weigh\n\n  Load',
+				'<li><p><input type="checkbox" checked disabled> Weigh</p><p>Load</p></li>',
+			],
+		},
+		lettered: {
+			canonical: [
+				'<ol type="a">\n\n<li>Weigh</li>\n\n<li>Load</li>\n\n</ol>',
+				'<ol type="a"><li>Weigh</li><li>Load</li></ol>',
+			],
+			variant: [
+				'<ol type=a><li>Weigh<li>Load</ol>',
+				'<ol type="a"><li>Weigh</li><li>Load</li></ol>',
+			],
+		},
+		reversed: {
+			canonical: [
+				'<ol reversed>\n\n<li>Weigh</li>\n\n<li>Load</li>\n\n</ol>',
+				'<ol reversed><li>Weigh</li><li>Load</li></ol>',
+			],
+		},
+		valued: {
+			canonical: ['<ol>\n\n<li value="7">Weigh</li>\n\n</ol>', '<ol><li value="7">Weigh</li></ol>'],
+		},
+		signed: {
+			canonical: [
+				'<ol start="-2">\n\n<li>Weigh</li>\n\n</ol>',
+				'<ol start="-2"><li>Weigh</li></ol>',
+			],
+		},
+		details: {
+			canonical: [
+				'<details open>\n\n<summary>Weigh</summary>\n\n- [x] Load\n\n</details>',
+				'<details open><summary>Weigh</summary><ul><li><input type="checkbox" checked disabled> Load</li></ul></details>',
+			],
+			variant: [
+				'<details open><summary>Weigh</summary>Load</details>',
+				'<details open><summary>Weigh</summary>',
+			],
+		},
+		definitions: {
+			canonical: [
+				'<dl>\n\n<dt>Weigh</dt>\n\n<dd>Load</dd>\n\n</dl>',
+				'<dl><dt>Weigh</dt><dd>Load</dd></dl>',
+			],
+			variant: ['<dl><dt>Weigh<dd>Load</dl>', '<dl><dt>Weigh</dt><dd>Load</dd></dl>'],
+		},
+		figure: {
+			canonical: [
+				'<figure>\n\n![Load](/x.png)\n\n<figcaption>Weigh</figcaption>\n\n</figure>',
+				'<figure><p><img src="/x.png" alt="Load"></p><figcaption>Weigh</figcaption></figure>',
+			],
+		},
+		table: {
+			native: [
+				'| Weigh |\n| --- |\n| Load |',
+				'<th>Weigh</th></tr></thead><tbody><tr><td>Load</td>',
+			],
+			variant: ['<table><tr><td>Weigh</table>', '<th>Weigh</th>'],
+		},
+		aligned: { native: ['| Weigh |\n| :-: |\n| 1 |', '<td align="center">1</td>'] },
+		headless: {
+			native: ['|  |\n| --- |\n| Weigh |', '<th></th></tr></thead><tbody><tr><td>Weigh</td>'],
+		},
+		reference: { native: ['[a]: /x "t"\n\n[Weigh][a]', '<a href="/x" title="t">Weigh</a>'] },
+		division: { variant: ['<div class="t">Weigh</div>', '<div'] },
+		section: { variant: ['<section>\n\nWeigh\n\n</section>', '<section>'] },
+		span: { variant: ['<span class="t">Weigh</span> it', '<span'] },
+		comment: { variant: ['Weigh <!-- Load --> it', 'Load'] },
+		doctype: { variant: ['<!DOCTYPE html>', 'DOCTYPE'] },
+		script: { unsafe: ['<script>Weigh()</script>', '<script'] },
+		handler: { unsafe: ['<b onclick="x()">Weigh</b> it', 'onclick'] },
+		address: { unsafe: ['<a href="javascript:x()">Weigh</a> it', 'javascript:'] },
+		style: { unsafe: ['<b style="color:red">Weigh</b> it', 'style='] },
+		frame: { unsafe: ['<iframe src="/x">Weigh</iframe>', '<iframe'] },
+		vector: { unsafe: ['<svg><text>Weigh</text></svg>', '<svg'] },
+		control: { unsafe: ['<input type="text" value="Weigh">', '<input'] },
+		form: { unsafe: ['<form action="/x">Weigh</form>', '<form'] },
+		unclosed: { unsafe: ['<b>Weigh it', '<b>'] },
+		split: { unsafe: ['<b>*Weigh</b> it*', '<b>'] },
+		'item-end': { unsafe: ['</li>\n\nWeigh', '</li>\n'] },
+		'quote-end': { unsafe: ['</blockquote>\n\nWeigh', '</blockquote>\n'] },
+		'details-end': { unsafe: ['</details>\n\nWeigh', '</details>'] },
+	}),
+	html: Object.freeze({
+		emphasis: {
+			canonical: ['<em>Weigh</em>', '<em>Weigh</em>'],
+			variant: ['a<i> Weigh </i>b', 'a <em>Weigh</em> b'],
+		},
+		strong: {
+			canonical: ['<strong>Weigh</strong>', '<strong>Weigh</strong>'],
+			variant: ['<b>Weigh</b>', '<strong>Weigh</strong>'],
+		},
+		strike: {
+			canonical: ['<del>Weigh</del>', '<del>Weigh</del>'],
+			variant: ['<s>Weigh</s>', '<del>Weigh</del>'],
+		},
+		code: { canonical: ['<code>Weigh  it</code>', '<code>Weigh  it</code>'] },
+		link: {
+			canonical: ['<a href="/x" title="t">Weigh</a>', '<a href="/x" title="t">Weigh</a>'],
+			variant: [
+				'<a href="/x" title="t" target="_blank">Weigh</a>',
+				'<a href="/x" title="t">Weigh</a>',
+			],
+		},
+		image: {
+			canonical: [
+				'<img src="/x.png" alt="Weigh" title="t">',
+				'<img src="/x.png" alt="Weigh" title="t">',
+			],
+		},
+		sized: {
+			canonical: [
+				'<img src="/x.png" alt="Weigh" width="10" height="20">',
+				'<img src="/x.png" alt="Weigh" width="10" height="20">',
+			],
+		},
+		soft: {
+			canonical: ['Weigh\nLoad', 'Weigh\nLoad'],
+			variant: ['Weigh \n\t Load', 'Weigh\nLoad'],
+		},
+		break: { canonical: ['Weigh<br>Load', 'Weigh<br>Load'] },
+		breaks: { canonical: ['Weigh<br><br>Load', 'Weigh<br><br>Load'] },
+		nbsp: {
+			canonical: ['Weigh\u00a0\u00a0Load', 'Weigh\u00a0\u00a0Load'],
+			variant: ['Weigh&nbsp;&nbsp;Load', 'Weigh\u00a0\u00a0Load'],
+		},
+		kbd: { canonical: ['Press <kbd>Weigh</kbd> once', '<kbd>Weigh</kbd>'] },
+		abbr: {
+			canonical: ['<abbr title="t">Weigh</abbr> it', '<abbr title="t">Weigh</abbr>'],
+			variant: ['<abbr title="t" id="a">Weigh</abbr> it', '<abbr title="t">Weigh</abbr>'],
+		},
+		sup: { canonical: ['Weigh<sup>2</sup>', 'Weigh<sup>2</sup>'] },
+		ruby: {
+			canonical: [
+				'<ruby>Weigh<rp>(</rp><rt>t</rt><rp>)</rp></ruby> it',
+				'<ruby>Weigh<rp>(</rp><rt>t</rt><rp>)</rp></ruby>',
+			],
+		},
+		box: {
+			canonical: [
+				'Weigh <input type="checkbox" checked disabled>',
+				'<input type="checkbox" checked disabled>',
+			],
+			variant: [
+				'Weigh <input checked type="checkbox">',
+				'<input type="checkbox" checked disabled>',
+			],
+		},
+		heading: {
+			canonical: ['<h2>Weigh</h2>', '<h2>Weigh</h2>'],
+			variant: ['<h2 id="a">Weigh</h2>', '<h2>Weigh</h2>'],
+		},
+		setext: { canonical: ['<h1>Weigh\nLoad</h1>', '<h1>Weigh\nLoad</h1>'] },
+		quote: {
+			canonical: ['<blockquote><p>Weigh</p></blockquote>', '<blockquote><p>Weigh</p></blockquote>'],
+			variant: [
+				'<blockquote cite="/x">Weigh</blockquote>',
+				'<blockquote><p>Weigh</p></blockquote>',
+			],
+		},
+		rule: { canonical: ['<hr>', '<hr>'] },
+		fence: {
+			canonical: [
+				'<pre><code class="language-ts">Weigh</code></pre>',
+				'<pre><code class="language-ts">Weigh</code></pre>',
+			],
+			variant: ['<pre>Weigh</pre>', '<pre><code>Weigh</code></pre>'],
+		},
+		meta: {
+			canonical: [
+				'<pre><code class="language-ts" data-meta="t">Weigh</code></pre>',
+				'<pre><code class="language-ts" data-meta="t">Weigh</code></pre>',
+			],
+		},
+		bullet: {
+			canonical: ['<ul><li>Weigh</li><li>Load</li></ul>', '<ul><li>Weigh</li><li>Load</li></ul>'],
+			variant: ['<ul> <li>Weigh <li>Load</ul>', '<ul><li>Weigh</li><li>Load</li></ul>'],
+		},
+		ordinal: {
+			canonical: ['<ol start="3"><li>Weigh</li></ol>', '<ol start="3"><li>Weigh</li></ol>'],
+			variant: ['<ol start="1" type="1"><li>Weigh</li></ol>', '<ol><li>Weigh</li></ol>'],
+		},
+		loose: {
+			canonical: [
+				'<ul><li><p>Weigh</p></li><li><p>Load</p></li></ul>',
+				'<ul><li><p>Weigh</p></li><li><p>Load</p></li></ul>',
+			],
+			variant: [
+				'<ul><li><p>Weigh</p></li><li>Load</li></ul>',
+				'<ul><li><p>Weigh</p></li><li><p>Load</p></li></ul>',
+			],
+		},
+		blocks: {
+			canonical: [
+				'<ul><li>Weigh<ul><li>Load</li></ul></li></ul>',
+				'<ul><li>Weigh<ul><li>Load</li></ul></li></ul>',
+			],
+			variant: ['<ul><li>Weigh<p>Load</p></li></ul>', '<ul><li><p>Weigh</p><p>Load</p></li></ul>'],
+		},
+		task: {
+			canonical: [
+				'<ul><li><input type="checkbox" checked disabled> Weigh</li></ul>',
+				'<ul><li><input type="checkbox" checked disabled> Weigh</li></ul>',
+			],
+			variant: [
+				'<ul><li><label><input type="checkbox" checked>Weigh</label></li></ul>',
+				'<ul><li><input type="checkbox" checked disabled> Weigh</li></ul>',
+			],
+		},
+		lettered: {
+			canonical: [
+				'<ol type="a"><li>Weigh</li><li>Load</li></ol>',
+				'<ol type="a"><li>Weigh</li><li>Load</li></ol>',
+			],
+		},
+		reversed: {
+			canonical: [
+				'<ol reversed><li>Weigh</li><li><p>Load</p></li></ol>',
+				'<ol reversed><li>Weigh</li><li><p>Load</p></li></ol>',
+			],
+		},
+		valued: {
+			canonical: [
+				'<ol><li>Weigh</li><li value="7">Load</li></ol>',
+				'<ol><li>Weigh</li><li value="7">Load</li></ol>',
+			],
+		},
+		signed: {
+			canonical: ['<ol start="-2"><li>Weigh</li></ol>', '<ol start="-2"><li>Weigh</li></ol>'],
+		},
+		details: {
+			canonical: [
+				'<details open><summary>Weigh</summary><p>Load</p></details>',
+				'<details open><summary>Weigh</summary><p>Load</p></details>',
+			],
+			variant: [
+				'<details open><summary>Weigh</summary>Load</details>',
+				'<details open><summary>Weigh</summary><p>Load</p></details>',
+			],
+		},
+		definitions: {
+			canonical: ['<dl><dt>Weigh</dt><dd>Load</dd></dl>', '<dl><dt>Weigh</dt><dd>Load</dd></dl>'],
+		},
+		figure: {
+			canonical: [
+				'<figure><p><img src="/x.png" alt="Load"></p><figcaption>Weigh</figcaption></figure>',
+				'<figure><p><img src="/x.png" alt="Load"></p><figcaption>Weigh</figcaption></figure>',
+			],
+			variant: [
+				'<figure><img src="/x.png" alt="Load"><figcaption>Weigh</figcaption></figure>',
+				'<figure><p><img src="/x.png" alt="Load"></p><figcaption>Weigh</figcaption></figure>',
+			],
+		},
+		table: {
+			canonical: [
+				'<table><thead><tr><th>Weigh</th></tr></thead><tbody><tr><td>Load</td></tr></tbody></table>',
+				'<table><thead><tr><th>Weigh</th></tr></thead><tbody><tr><td>Load</td></tr></tbody></table>',
+			],
+			variant: [
+				'<table><tr><td>Weigh</td></tr><tr><td>Load</td></tr></table>',
+				'<table><thead><tr><th>Weigh</th></tr></thead><tbody><tr><td>Load</td></tr></tbody></table>',
+			],
+		},
+		aligned: {
+			canonical: [
+				'<table><thead><tr><th align="center">Weigh</th></tr></thead></table>',
+				'<th align="center">Weigh</th>',
+			],
+			variant: [
+				'<table><thead><tr><th style="text-align: center">Weigh</th></tr></thead></table>',
+				'<th align="center">Weigh</th>',
+			],
+		},
+		headless: {
+			canonical: [
+				'<table><thead><tr><th></th></tr></thead><tbody><tr><td>Weigh</td></tr></tbody></table>',
+				'<table><thead><tr><th></th></tr></thead><tbody><tr><td>Weigh</td></tr></tbody></table>',
+			],
+		},
+		division: { variant: ['<div class="t">Weigh</div>', '<div'] },
+		section: { variant: ['<section><p>Weigh</p></section>', '<section>'] },
+		span: { variant: ['<span class="t">Weigh</span> it', '<span'] },
+		comment: { variant: ['Weigh<!-- Load --> it', 'Load'] },
+		doctype: { variant: ['<!DOCTYPE html>Weigh', 'DOCTYPE'] },
+		script: { unsafe: ['<script>Weigh()</script>', 'Weigh'] },
+		handler: { unsafe: ['<kbd onclick="x()">Weigh</kbd> it', 'onclick'] },
+		address: { unsafe: ['<a href="javascript:x()">Weigh</a> it', 'javascript:'] },
+		style: { unsafe: ['<kbd style="color:red">Weigh</kbd> it', 'style='] },
+		frame: { unsafe: ['<iframe src="/x">Weigh</iframe>', 'Weigh'] },
+		vector: { unsafe: ['<svg><text>Weigh</text></svg>', '<svg'] },
+		control: { unsafe: ['<input type="text" value="Weigh">', 'Weigh'] },
+		form: { unsafe: ['<form action="/x">Weigh</form>', '<form'] },
+	}),
+})
+
+/** Builds the source text of one subject of `tests/fixtures/matrices/parity.md`. */
+export function buildParitySource(subject: MatrixSubject): string | undefined {
+	const { stand } = subject
+	const construct = String(subject.construct)
+	const source = PARITY_PARTS[String(subject.door)]?.[construct]?.[String(subject.form)]?.[0]
+	const inline = PARITY_INLINE.includes(construct)
+	if (source === undefined) return undefined
+	if (subject.door === 'markdown') {
+		// A cell and a heading of level 3 hold one line.
+		if (stand === 'cell' || stand === 'heading') {
+			if (!inline || source.includes('\n')) return undefined
+			return stand === 'cell' ? `| ${source} |\n| --- |` : `### ${source}`
+		}
+		if (stand === 'item') return `- ${source.replace(/\n(?!\n)/g, '\n  ')}`
+		return stand === 'quote' ? source.replace(/^/gm, '> ') : source
+	}
+	const content = inline ? `<p>${source}</p>` : source
+	if (stand === 'item') return `<ul><li>${inline ? source : content}</li></ul>`
+	if (stand === 'quote') return `<blockquote>${content}</blockquote>`
+	if (stand === 'cell')
+		return `<table><thead><tr><th>Due</th></tr></thead><tbody><tr><td>${source}</td></tr></tbody></table>`
+	return stand === 'heading' ? `<h3>${source}</h3>` : content
+}
+
+/** Observes what each construct of {@link PARITY_PARTS} keeps between Markdown and a page. */
+export function collectParityCases(): readonly MatrixCase[] {
+	return buildMatrixSubjects(PARITY_AXES).flatMap((subject) => {
+		const source = buildParitySource(subject)
+		if (source === undefined) return []
+		const parts = PARITY_PARTS[String(subject.door)]?.[String(subject.construct)]
+		const probe = parts?.[String(subject.form)]?.[1] ?? ''
+		const markdown = subject.door === 'markdown'
+		const tree = markdown ? parseMarkdown(source) : htmlToMarkdown(parseHTML(source))
+		const page = renderMarkdownHTML(tree)
+		const back = htmlToMarkdown(parseHTML(page))
+		const again = renderMarkdownHTML(back)
+		const kept = again.includes(probe)
+		const raw = Array.from(walkMarkdownNodes(tree)).some(
+			({ element }) => element === 'html' || element === 'tag',
+		)
+		const shown = /&lt;[!/a-z]/.test(again)
+		const worded = again.includes('Weigh') || !source.includes('Weigh')
+		return [
+			{
+				label: `${Object.values(subject).join('/')} ${JSON.stringify(source)}`,
+				subject,
+				observed: {
+					carrier: shown
+						? 'text'
+						: !kept
+							? 'lost'
+							: again.includes(' data-meta=')
+								? 'attribute'
+								: raw
+									? 'raw'
+									: 'syntax',
+					kept: kept ? 'yes' : 'no',
+					equal: isDeepStrictEqual(back, tree) ? 'yes' : 'no',
+					settles:
+						isDeepStrictEqual(htmlToMarkdown(parseHTML(again)), back) && matchesRoundTrip(back)
+							? 'yes'
+							: 'no',
+					written:
+						again === (markdown ? page : source)
+							? 'same'
+							: !worded
+								? 'dropped'
+								: shown
+									? 'text'
+									: !kept
+										? 'melted'
+										: raw
+											? 'raw'
+											: 'native',
+				},
+			},
+		]
+	})
+}
+
 /**
  * Lists the matrices that hold over a product of their axes, with the size of that product and one
  * planted control: a row to drop or change, and a value whose absence leaves the listed rows idle.
@@ -1089,7 +1642,21 @@ export const PRODUCT_MATRICES: ReadonlyArray<{
 			value: 'yes',
 			column: 'marker',
 			absent: 'open',
-			idle: ['task-1'],
+			idle: ['task-1', 'task-19'],
+		},
+	},
+	{
+		name: 'parity',
+		axes: PARITY_AXES,
+		collect: collectParityCases,
+		size: 607,
+		control: {
+			row: 'parity-8',
+			outcome: 'carrier',
+			value: 'lost',
+			column: 'construct',
+			absent: 'meta',
+			idle: ['parity-12', 'parity-24'],
 		},
 	},
 ]

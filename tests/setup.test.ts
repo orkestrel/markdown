@@ -45,7 +45,16 @@ import {
 	PROJECTION_PARTS,
 	PROJECTION_CONSTRUCT_TAGS,
 	MARKDOWN_FIXPOINT_CORPUS,
+	PARITY_PAGES,
+	PARITY_SOURCES,
+	PARITY_TRIGGERS,
 	PROJECTION_CORPUS,
+	RAW_LOADS,
+	RAW_THREATS,
+	buildPagePairs,
+	buildSourcePairs,
+	buildText,
+	tripMarkdown,
 	TEST_SEED,
 	assertBlockquoteNode,
 	assertCodeBlockNode,
@@ -383,7 +392,7 @@ describe('deep node builders and traversal helpers', () => {
 describe('buildParagraph and buildItemList', () => {
 	it('builds the nodes the parser returns for the same text', () => {
 		expect(buildParagraph('a')).toEqual(firstBlock('a'))
-		expect(buildItemList(buildParagraph('a'), buildParagraph('b'))).toEqual(
+		expect({ ...buildItemList(buildParagraph('a'), buildParagraph('b')), loose: true }).toEqual(
 			firstBlock('- a\n\n  b'),
 		)
 		expect(buildItemList()).toEqual(firstBlock('-'))
@@ -639,5 +648,33 @@ describe('fixture shape guards', () => {
 		const completed = yieldCompletedMarkdownIndices()
 		expect(completed.next()).toEqual({ done: false, value: 0 })
 		expect(completed.next()).toEqual({ done: true, value: 99 })
+	})
+})
+
+describe('parity fixtures', () => {
+	it('places a pair beside each other and in each element or block that holds blocks', () => {
+		expect(buildPagePairs('<p>a</p>', '<p>b</p>')[0]).toBe('<p>a</p><p>b</p>')
+		expect(buildPagePairs('a', 'b')).toHaveLength(5)
+		expect(buildSourcePairs('a\n\nb', 'c')[1]).toBe('- a\n\n  b\n  c\n- c')
+	})
+
+	it('takes a tree to a page and back', () => {
+		const document = projectHTML('<p>a <b>b</b></p>')
+		expect(tripMarkdown(document)).toEqual(document)
+		expect(document.children).toEqual([
+			{
+				element: 'paragraph',
+				children: [
+					buildText('a '),
+					{ element: 'emphasis', strong: true, children: [buildText('b')] },
+				],
+			},
+		])
+	})
+
+	it('lists each parity source one time', () => {
+		for (const list of [PARITY_PAGES, [...PARITY_SOURCES, ...PARITY_TRIGGERS], RAW_THREATS])
+			expect(new Set(list).size).toBe(list.length)
+		expect(new Set(RAW_LOADS.map(({ name }) => name)).size).toBe(RAW_LOADS.length)
 	})
 })

@@ -1,10 +1,6 @@
 import type { MarkdownNode } from './types.js'
-import {
-	HTML,
-	SAFE_ATTRIBUTES,
-	SAFE_ELEMENTS,
-	renderHTML as renderHTMLDocument,
-} from '@orkestrel/html'
+import { HTML, renderHTML as renderHTMLDocument } from '@orkestrel/html'
+import { MARKDOWN_ATTRIBUTES, MARKDOWN_ELEMENTS } from './constants.js'
 import { markdownToHTML } from './helpers.js'
 
 // The class-driving half of the outbound direction. `helpers.ts` owns the pure
@@ -19,11 +15,12 @@ import { markdownToHTML } from './helpers.js'
  * Sanitization is unconditional: the function takes one argument and declares no
  * options, so no call shape opts out of it.
  *
- * Markdown widens `@orkestrel/html`'s attribute floor by exactly `src`, because image
- * syntax is meaningless without its source. `src` is still a URL attribute, so the
- * floor refuses `javascript:`, `data:`, `vbscript:`, and `file:` values. It widens the element
- * floor by exactly `input`, for the box of a task item: `@orkestrel/html` keeps only a checkbox,
- * written disabled. Raw HTML of the source is text, so it gives no `input`. A stricter
+ * {@link MARKDOWN_ATTRIBUTES} widens `@orkestrel/html`'s attribute floor by the source of an image,
+ * the state of a `details` and of an ordered list, and the `data-meta` of a code block. `src` is
+ * still a URL attribute, so the floor refuses `javascript:`, `data:`, `vbscript:`, and `file:`
+ * values. {@link MARKDOWN_ELEMENTS} widens the element floor by exactly `input`: `@orkestrel/html`
+ * keeps only a checkbox, written disabled. Raw HTML of the source reaches the page as elements
+ * under the same floor, and as text where {@link markdownToHTML} cannot weave it. A stricter
  * consumer can compose {@link markdownToHTML} with `@orkestrel/html`'s `HTML` class
  * directly.
  *
@@ -37,19 +34,10 @@ import { markdownToHTML } from './helpers.js'
  * ```
  */
 export function renderMarkdownHTML(node: MarkdownNode): string {
-	const slot = Symbol.for('@orkestrel/markdown:safeHTMLAttributes')
-	if (!Array.isArray(Reflect.get(renderMarkdownHTML, slot))) {
-		Reflect.set(renderMarkdownHTML, slot, Object.freeze([...SAFE_ATTRIBUTES, 'src']))
-	}
-	const cached: unknown = Reflect.get(renderMarkdownHTML, slot)
-	const attributes = Array.isArray(cached) ? cached : [...SAFE_ATTRIBUTES, 'src']
-	const place = Symbol.for('@orkestrel/markdown:safeHTMLElements')
-	if (!Array.isArray(Reflect.get(renderMarkdownHTML, place))) {
-		Reflect.set(renderMarkdownHTML, place, Object.freeze([...SAFE_ELEMENTS, 'input']))
-	}
-	const held: unknown = Reflect.get(renderMarkdownHTML, place)
-	const elements = Array.isArray(held) ? held : [...SAFE_ELEMENTS, 'input']
 	return renderHTMLDocument(
-		new HTML(markdownToHTML(node)).sanitize({ attributes, elements }).document,
+		new HTML(markdownToHTML(node)).sanitize({
+			attributes: MARKDOWN_ATTRIBUTES,
+			elements: MARKDOWN_ELEMENTS,
+		}).document,
 	)
 }

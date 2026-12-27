@@ -749,7 +749,7 @@ describe('parseMarkdown — raw HTML blocks', () => {
 			],
 		],
 		[`${'- '.repeat(MAX_DEPTH)}<div>\na`, [buildListChain(buildParagraph('<div>\na'), MAX_DEPTH)]],
-		['- 1. b\n\n  c\n        <div>\na', [buildItemList(ordered, inner)]],
+		['- 1. b\n\n  c\n        <div>\na', [{ ...buildItemList(ordered, inner), loose: true }]],
 	])('reads every block of %j', (input, children) => {
 		expect(parseMarkdown(input).children).toEqual(children)
 	})
@@ -943,12 +943,19 @@ describe('raw HTML — projections', () => {
 	)
 
 	it.each([
-		['caf&#233;*(b)*', 'caf\u00e9*(b)*'],
+		['caf&#233;*(b)*', 'caf&#233;*(b)*'],
+		['&shy;*(b)*', '&#173;*(b)*'],
+		['*a*_b_', '*a*_b_'],
+		['*a **b**c*', '*a __b__&#99;*'],
+		['***a***b', '*__a__*&#98;'],
+	])('writes %j as Markdown that reads back to the same tree', (input, rendered) => {
+		const document = parseMarkdown(input)
+		expect(renderMarkdown(document)).toBe(rendered)
+		expect(parseMarkdown(rendered)).toEqual(document)
+	})
+
+	it.each([
 		['&#xfeff;*(b)*', '\ufeff*(b)*'],
-		['&shy;*(b)*', '\u00ad*(b)*'],
-		['*a*_b_', '*a**b*'],
-		['*a **b**c*', '*a __b__c*'],
-		['***a***b', '*__a__*b'],
 		['*a *b._.c_ d* e*', '*a _b.*.c* d_ e*'],
 		['*a *b\u{1f600}_\u{1f600}c_ d* e*', '*a _b\u{1f600}*\u{1f600}c* d_ e*'],
 		['x\n`a|b`|-\n---', 'x\n`a|b`&#124;-\n---'],
@@ -963,11 +970,11 @@ describe('raw HTML — projections', () => {
 		expect(renderMarkdown(parseMarkdown(source))).toBe(source)
 	})
 
-	it('counts raw HTML as text and mounts no authored element', () => {
+	it('counts raw HTML as text and shows the tag with no partner as text', () => {
 		const document = parseMarkdown(source)
 		expect(flattenText(document)).toBe('<div>\n*a* &amp;\n</div>b <i c="&amp;"> d')
 		expect(renderMarkdownHTML(document)).toBe(
-			'<p>&lt;div&gt;\n*a* &amp;amp;\n&lt;/div&gt;</p><p>b &lt;i c="&amp;amp;"&gt; d</p>',
+			'<div>\n*a* &amp;\n</div><p>b &lt;i c="&amp;amp;"&gt; d</p>',
 		)
 	})
 

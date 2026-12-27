@@ -5,6 +5,7 @@ import type {
 	HTMLDocument,
 	HTMLNode,
 	HTMLTableGridCell,
+	HTMLTag,
 	TextNode as HTMLTextNode,
 } from '@orkestrel/html'
 import type { ResolvedParseOptions } from '@orkestrel/csv'
@@ -65,7 +66,11 @@ import {
 	DOTTED_HEADER_PATTERN,
 	EMPTY_PROJECTION,
 	HTML_BLOCK_NAMES,
+	HTML_CARRIED_NAMES,
+	HTML_CELL_NAMES,
+	HTML_LINE_PATTERN,
 	HTML_LITERAL_NAMES,
+	HTML_TABLE_NAMES,
 	LAYOUT_CELL_PATTERN,
 	LAYOUT_CLAUSE_PATTERN,
 	LAYOUT_DEFINITION_PATTERN,
@@ -79,6 +84,7 @@ import {
 	LINK_LABEL_LIMIT,
 	TABLE_PAD_LIMIT,
 	LINK_PARENTHESES_LIMIT,
+	MARKDOWN_ATTRIBUTES,
 	MARKDOWN_ENTITY_PATTERN,
 	MARKDOWN_ESCAPE_PATTERN,
 	MARKDOWN_MAX_DEPTH,
@@ -105,6 +111,9 @@ import {
 	scanField,
 } from '@orkestrel/csv'
 import {
+	BLOCK_ELEMENTS,
+	IMPLIED_CLOSERS,
+	METADATA_ELEMENTS,
 	SAFE_URL_SCHEMES,
 	TABLE_ALIGNMENTS,
 	UNSAFE_ELEMENTS,
@@ -114,10 +123,18 @@ import {
 	findAttribute,
 	foldNode as foldHTMLNode,
 	lowercaseASCII,
+	matchesBlockElement,
 	matchesCheckboxElement,
 	matchesHiddenElement,
+	matchesVoidElement,
+	mergeText,
+	parseDocument as parseHTMLDocument,
+	pruneDocument,
+	renderHTML as renderHTMLDocument,
 	renderText,
+	sanitizeAttributes,
 	sanitizeURL,
+	scanTag,
 } from '@orkestrel/html'
 
 //  Markdown parsing + rendering leaves (pure and total)
@@ -2933,6 +2950,7 @@ export function collectList(
 				element: 'list',
 				ordered: parsed.ordered,
 				start: parsed.start,
+				...pickDefined({ loose: level === remaining - 1 ? child.loose : undefined }),
 				items: level === remaining - 1 ? child.items : [{ element: 'entry', children: [child] }],
 			}
 			if (spans !== undefined) {
@@ -2954,6 +2972,8 @@ export function collectList(
 		return { node, next: terminal.next }
 	}
 	const listCursor = { index: start, finish: start }
+	const gaps = new Set<readonly BlockNode[]>()
+	const state = { loose: false }
 	while (listCursor.index < lines.length) {
 		const curText = lines[listCursor.index]?.text ?? ''
 		if (isBlankLine(curText)) {
@@ -2972,6 +2992,7 @@ export function collectList(
 				break
 			}
 			listCursor.index = gap.probe
+			state.loose = true
 			continue
 		}
 		const parsed = extractListItem(curText)
@@ -3204,7 +3225,8 @@ export function collectList(
 		const tail = itemLines[itemLines.length - 1]
 		const segment = tail?.segments[tail.segments.length - 1]
 		const itemEnd = next === lines.length && end !== undefined ? end : segment?.end
-		const children = parseBlocks(itemLines, depth + 1, spans, itemEnd, resources, queue)
+		const children = parseBlocks(itemLines, depth + 1, spans, itemEnd, resources, queue, gaps)
+		state.loose ||= gaps.has(children)
 		const opening = children[0]
 		const sources: Map<readonly InlineNode[], MarkdownSource> = queue
 		const content = opening?.element === 'paragraph' ? sources.get(opening.children) : undefined
@@ -3231,7 +3253,14 @@ export function collectList(
 		listCursor.finish = next
 	}
 	if (tasks === undefined) drainInlines(queue, resources, spans)
-	const node: ListNode = { element: 'list', ordered, start: startOrdinal, items }
+	const loose = state.loose || items.some(matchesLooseItem)
+	const node: ListNode = {
+		element: 'list',
+		ordered,
+		start: startOrdinal,
+		...(loose ? { loose } : {}),
+		items,
+	}
 	if (spans !== undefined) {
 		const source = joinSources(lines.slice(start, listCursor.finish), '\n')
 		const span = projectMarkdownSpan(source, 0, source.text.length)
@@ -3243,14 +3272,315 @@ export function collectList(
 //  Rendering (Markdown AST → HTML AST → sanitized HTML string)
 
 /**
+ * Determines whether raw HTML names an element that `sanitize` removes with its content, so the page
+ * shows it as text.
+ *
+ * @remarks
+ * It decides what a reader sees and never what is safe, which `sanitize` alone judges. A checkbox is
+ * the one form control that `sanitize` keeps.
+ *
+ * @param value - The raw HTML
+ * @returns True if a tag names a member of `UNSAFE_ELEMENTS` or `METADATA_ELEMENTS` that is no
+ *   checkbox; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesUnsafeHTML('<script>') // true
+ * matchesUnsafeHTML('<input type="checkbox">') // false
+ * ```
+ */
+export function matchesUnsafeHTML(value: string): boolean {
+	return (scanMarkup(value)?.[1] ?? []).some(
+		({ name, attributes }) =>
+			(UNSAFE_ELEMENTS.includes(name) || METADATA_ELEMENTS.includes(name)) &&
+			!matchesCheckboxElement({ category: 'element', name, attributes, children: [] }),
+	)
+}
+
+/**
+ * Scans raw HTML into its tags, and into its source without comments, instructions, declarations,
+ * and CDATA sections.
+ *
+ * @param value - The raw HTML
+ * @returns The remaining source and its tags in order, or `undefined` when a construct has no end
+ *
+ * @example
+ * ```ts
+ * scanMarkup('<b>a<!-- c --></b>')?.[0] // '<b>a</b>'
+ * scanMarkup('<b title="a') // undefined
+ * ```
+ */
+export function scanMarkup(
+	value: string,
+): readonly [source: string, tags: readonly HTMLTag[]] | undefined {
+	const parts: string[] = []
+	const tags: HTMLTag[] = []
+	const state = { index: 0 }
+	while (state.index < value.length) {
+		const at = value.indexOf('<', state.index)
+		if (at === -1) break
+		parts.push(value.slice(state.index, at))
+		const mark = value[at + 1] ?? ''
+		if (mark === '!' || mark === '?') {
+			const end = locateHTMLTag(value, at, value.length)
+			if (end === undefined) return undefined
+			state.index = end
+			continue
+		}
+		if (!/[/A-Za-z]/.test(mark)) {
+			parts.push('&lt;')
+			state.index = at + 1
+			continue
+		}
+		const tag = scanTag(value, at)
+		if (tag === undefined) return undefined
+		parts.push(value.slice(at, tag.next))
+		tags.push(tag)
+		state.index = tag.next
+	}
+	parts.push(value.slice(state.index))
+	return [parts.join(''), tags]
+}
+
+/**
+ * Collects the raw HTML nodes of one parent that reach the page as elements, and how many of those
+ * elements stand open before each node.
+ *
+ * @remarks
+ * A node that is absent from `sources` shows as text, so no raw tag closes, moves, or absorbs an
+ * element that the Markdown around it built. That is a node with an incomplete construct; one that
+ * {@link matchesUnsafeHTML} accepts; one with a start tag or an end tag that has no partner among the
+ * nodes of the same parent; a tag in the text that names a block element; an `li` outside a raw list
+ * and a part of a table outside a raw table; a part of a table that would hold Markdown where only a
+ * cell can; a `p` or a heading around a Markdown block; and an `a` inside or around another link. The partner of such a node shows as text with it. HTML leaves out
+ * the end tag of an `li`, a `td`, and the like, and one node can too.
+ *
+ * When the elements would nest past {@link MARKDOWN_MAX_DEPTH}, every raw node shows as text.
+ *
+ * @param nodes - The nodes of one parent, in order
+ * @param depth - The number of elements around the parent's content
+ * @param linked - If `true`, the parent stands in a link
+ * @returns The HTML source of each such node by its index, and the open raw elements before each node
+ *
+ * @example
+ * ```ts
+ * const nodes: readonly InlineNode[] = [
+ * 	{ element: 'tag', value: '<kbd>' },
+ * 	{ element: 'text', value: 'a' },
+ * 	{ element: 'tag', value: '</kbd>' },
+ * 	{ element: 'tag', value: '</p>' },
+ * ]
+ * collectMarkup(nodes) // [Map { 0 => '<kbd>', 2 => '</kbd>' }, [0, 1, 1, 0]]
+ * ```
+ */
+export function collectMarkup(
+	nodes: readonly MarkdownNode[],
+	depth = 0,
+	linked = false,
+): readonly [sources: ReadonlyMap<number, string>, levels: readonly number[]] {
+	const sources = new Map<number, string>()
+	if (!nodes.some((node) => node.element === 'html' || node.element === 'tag'))
+		return [sources, nodes.map(() => 0)]
+	const refused = new Set<number>()
+	// Each pair says that the second node shows as text when the first one does.
+	const bonds: Array<readonly [number, number]> = []
+	const open: Array<{ readonly name: string; readonly index: number }> = []
+	const counts = new Map<string, number>()
+	// Each stack holds the open elements of one kind.
+	const lists: number[] = []
+	const tables: number[] = []
+	const grids: Array<{ readonly name: string; readonly index: number }> = []
+	const anchors = new Set<number>()
+	const lines = new Set<number>()
+	const changes = new Map<number, { opened: number; closed: number; peak: number }>()
+	for (const [index, node] of nodes.entries()) {
+		if (node.element !== 'html' && node.element !== 'tag') {
+			const grid = grids.at(-1)
+			if (grid !== undefined && HTML_TABLE_NAMES.includes(grid.name)) refused.add(grid.index)
+			if (isBlockNode(node)) for (const line of lines) refused.add(line)
+			lines.clear()
+			if (
+				anchors.size > 0 &&
+				walkMarkdownNodes(node).some(
+					(child) =>
+						child.element === 'link' || (child.element === 'tag' && /^<a[\s/>]/i.test(child.value)),
+				)
+			) {
+				for (const anchor of anchors) refused.add(anchor)
+				anchors.clear()
+			}
+			continue
+		}
+		const scan = scanMarkup(node.value)
+		if (scan === undefined || matchesUnsafeHTML(node.value)) {
+			refused.add(index)
+			continue
+		}
+		const [source, tags] = scan
+		sources.set(index, source)
+		const change = { opened: 0, closed: 0, peak: 0 }
+		changes.set(index, change)
+		const implied = new Map<string, number>()
+		for (const { name, final } of tags) {
+			if (
+				(name === 'a' && (linked || (!final && (counts.get(name) ?? 0) > 0))) ||
+				(node.element === 'tag' &&
+					(HTML_BLOCK_NAMES.includes(name) || BLOCK_ELEMENTS.includes(name)))
+			)
+				refused.add(index)
+			if (final) {
+				if (matchesVoidElement(name)) continue
+				if ((counts.get(name) ?? 0) === 0) {
+					// An end tag whose element HTML closed already adds nothing.
+					const spent = implied.get(name) ?? 0
+					if (spent === 0) refused.add(index)
+					else implied.set(name, spent - 1)
+					continue
+				}
+				while (open.length > 0) {
+					const entry = open.pop()
+					if (entry === undefined) break
+					counts.set(entry.name, (counts.get(entry.name) ?? 1) - 1)
+					if (entry.name === 'ul' || entry.name === 'ol' || entry.name === 'menu') lists.pop()
+					if (entry.name === 'table') tables.pop()
+					if (grids.at(-1) === entry) grids.pop()
+					if (entry.name === 'a') anchors.delete(entry.index)
+					if (HTML_LINE_PATTERN.test(entry.name)) lines.delete(entry.index)
+					if (entry.index === index) change.opened -= 1
+					if (entry.name === name) {
+						if (entry.index !== index) change.closed += 1
+						bonds.push([index, entry.index], [entry.index, index])
+						break
+					}
+					if (entry.index !== index || !Object.hasOwn(IMPLIED_CLOSERS, entry.name))
+						refused.add(entry.index)
+				}
+				continue
+			}
+			while (open.length > 0) {
+				const last = open.at(-1)
+				if (
+					last?.index !== index ||
+					!Object.hasOwn(IMPLIED_CLOSERS, last.name) ||
+					IMPLIED_CLOSERS[last.name]?.includes(name) !== true
+				)
+					break
+				open.pop()
+				if (grids.at(-1) === last) grids.pop()
+				if (last.name === 'p') lines.delete(index)
+				counts.set(last.name, (counts.get(last.name) ?? 1) - 1)
+				implied.set(last.name, (implied.get(last.name) ?? 0) + 1)
+				change.opened -= 1
+			}
+			if (name === 'li' || HTML_CELL_NAMES.includes(name) || HTML_TABLE_NAMES.includes(name)) {
+				const holder = name === 'li' ? lists.at(-1) : name === 'table' ? index : tables.at(-1)
+				if (holder === undefined) refused.add(index)
+				else bonds.push([holder, index])
+			}
+			if (matchesVoidElement(name)) continue
+			const entry = { name, index }
+			open.push(entry)
+			if (HTML_CELL_NAMES.includes(name) || HTML_TABLE_NAMES.includes(name)) grids.push(entry)
+			if (name === 'a') anchors.add(index)
+			if (HTML_LINE_PATTERN.test(name)) lines.add(index)
+			counts.set(name, (counts.get(name) ?? 0) + 1)
+			if (name === 'ul' || name === 'ol' || name === 'menu') lists.push(index)
+			if (name === 'table') tables.push(index)
+			change.opened += 1
+			change.peak = Math.max(change.peak, change.opened - change.closed)
+		}
+	}
+	for (const { index } of open) refused.add(index)
+	// The set grows while it is read, so each partner of a refused node follows it.
+	const partners = Map.groupBy(bonds, ([index]) => index)
+	for (const index of refused) {
+		sources.delete(index)
+		for (const [, partner] of partners.get(index) ?? []) refused.add(partner)
+	}
+	const state = { level: 0, peak: 0 }
+	const levels = nodes.map((_, index) => {
+		const before = state.level
+		const change = sources.has(index) ? changes.get(index) : undefined
+		if (change !== undefined) {
+			state.peak = Math.max(state.peak, before + change.peak)
+			state.level += change.opened - change.closed
+		}
+		return before
+	})
+	return depth + state.peak + 1 >= MARKDOWN_MAX_DEPTH
+		? [new Map(), nodes.map(() => 0)]
+		: [sources, levels]
+}
+
+/**
+ * Projects the children of one parent, with each run of raw HTML among them as real elements.
+ *
+ * @remarks
+ * The raw nodes that {@link collectMarkup} keeps are parsed as one HTML source, where a placeholder
+ * stands for each other child, so the elements that Markdown built are never parsed again. Every
+ * other raw node keeps the text that `children` holds for it. A child that is a document gives its
+ * own children in its place.
+ *
+ * @param nodes - The nodes of one parent, in order
+ * @param children - The projection of each node, at the same index
+ * @param depth - The number of elements around the parent's content
+ * @param linked - If `true`, the parent stands in a link
+ * @returns The projected children, unsanitized
+ *
+ * @example
+ * ```ts
+ * const nodes: readonly InlineNode[] = [
+ * 	{ element: 'tag', value: '<kbd>' },
+ * 	{ element: 'text', value: 'a' },
+ * 	{ element: 'tag', value: '</kbd>' },
+ * ]
+ * projectMarkdownChildren(nodes, [undefined, { category: 'text', value: 'a' }, undefined])
+ * // [{ category: 'element', name: 'kbd', attributes: [], children: [{ category: 'text', value: 'a' }] }]
+ * ```
+ */
+export function projectMarkdownChildren(
+	nodes: readonly MarkdownNode[],
+	children: ReadonlyArray<HTMLNode | undefined>,
+	depth = 0,
+	linked = false,
+): readonly HTMLNode[] {
+	const [sources] = collectMarkup(nodes, depth, linked)
+	if (sources.size === 0)
+		return children.flatMap((child) =>
+			child === undefined ? [] : child.category === 'document' ? child.children : [child],
+		)
+	const source = nodes
+		.map((_, index) => {
+			const markup = sources.get(index)
+			// The empty comment keeps the text of two raw nodes from joining into one construct.
+			return markup === undefined ? `<!--${index}-->` : `${markup}<!---->`
+		})
+		.join('')
+	const [woven] = pruneDocument(parseHTMLDocument(source), (node) => {
+		if (node.category === 'comment') {
+			const child = children[parseInteger(node.value) ?? -1]
+			return child === undefined ? [] : child.category === 'document' ? child.children : [child]
+		}
+		return node.category === 'element' || node.category === 'document'
+			? [{ ...node, children: mergeText(node.children) }]
+			: [node]
+	})
+	return woven.children
+}
+
+/**
  * Projects a {@link MarkdownNode} into an unsanitized {@link HTMLDocument}.
  *
  * @remarks
  * The projection is pure and iterative. Text and attribute values remain literal for
  * `@orkestrel/html` to encode, and URL values remain unsanitized so callers can choose
- * their own HTML policy. Projected HTML element depth, including generated `pre > code`
- * and table scaffolding, never exceeds {@link MARKDOWN_MAX_DEPTH}. A node whose content would
- * stand inside that last level degrades to a text node of its {@link flattenText} words.
+ * their own HTML policy. Raw HTML becomes real elements where {@link collectMarkup} keeps it, with
+ * every attribute it was written with, and text everywhere else, so pass the document through
+ * `sanitize` before a browser reads it. Projected HTML element depth, including raw HTML and the
+ * generated `pre > code` and table scaffolding, never exceeds {@link MARKDOWN_MAX_DEPTH}. A node
+ * whose content would stand inside that last level degrades to a text node of its
+ * {@link flattenText} words. The paragraphs of a list that {@link matchesLooseList} refuses stand in
+ * their `li` without a `p`.
  *
  * @param node - The markdown document or bare node to project
  * @returns An unsanitized HTML document wrapping the projected node or nodes
@@ -3265,84 +3595,103 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 	const stack: Array<{
 		readonly node: MarkdownNode
 		readonly depth: number
-		readonly expanded: boolean
-		readonly count: number
-	}> = [{ node, depth: 0, expanded: false, count: 0 }]
+		readonly children: readonly MarkdownNode[] | undefined
+		readonly linked: boolean
+		readonly loose: boolean
+		readonly bare: boolean
+	}> = [
+		{
+			node,
+			depth: 0,
+			children: undefined,
+			linked: false,
+			loose: node.element === 'entry' && matchesLooseItem(node),
+			bare: false,
+		},
+	]
 	const values: Array<HTMLNode | undefined> = []
 	while (stack.length > 0) {
 		const frame = stack.pop()
 		if (frame === undefined) continue
 		const current = frame.node
-		if (!frame.expanded) {
-			// Counts the nested elements the node writes around content; a void element holds none.
-			const reserve =
-				current.element === 'table'
-					? 4
-					: current.element === 'fence'
-						? 2
-						: current.element === 'image' ||
-							  current.element === 'break' ||
-							  current.element === 'rule'
-							? 0
-							: 1
+		// Counts the nested elements the node writes around content; a void element holds none.
+		const reserve =
+			current.element === 'table'
+				? 4
+				: current.element === 'fence'
+					? 2
+					: current.element === 'image' ||
+						  current.element === 'break' ||
+						  current.element === 'rule' ||
+						  frame.bare
+						? 0
+						: 1
+		const linked = frame.linked || current.element === 'link'
+		const depth =
+			frame.depth +
+			(current.element === 'document' || frame.bare ? 0 : current.element === 'table' ? 4 : 1)
+		if (frame.children === undefined) {
 			// The sanitizer of `@orkestrel/html` empties an element that stands at the last level.
 			if (frame.depth + reserve >= MARKDOWN_MAX_DEPTH) {
 				const text = flattenText(current)
 				values.push(text === '' ? undefined : { category: 'text', value: text })
 				continue
 			}
-			const children: MarkdownNode[] = []
-			const depth =
-				frame.depth + (current.element === 'document' ? 0 : current.element === 'table' ? 4 : 1)
+			const groups: Array<readonly MarkdownNode[]> = []
 			switch (current.element) {
 				case 'document':
-					for (const child of current.children) if (child !== undefined) children.push(child)
-					break
 				case 'heading':
 				case 'paragraph':
 				case 'blockquote':
-					for (const child of current.children) if (child !== undefined) children.push(child)
-					break
-				case 'entry': {
-					const visible = current.children.filter((child) => child?.element !== 'definition')
-					const only = visible[0]
-					if (visible.length === 1 && only !== undefined && only.element === 'paragraph') {
-						for (const child of only.children) if (child !== undefined) children.push(child)
-					} else {
-						for (const child of visible) if (child !== undefined) children.push(child)
-					}
-					break
-				}
 				case 'emphasis':
 				case 'strike':
 				case 'link':
-					for (const child of current.children) if (child !== undefined) children.push(child)
+					groups.push(current.children)
+					break
+				case 'entry':
+					groups.push(current.children.filter((child) => child?.element !== 'definition'))
 					break
 				case 'list':
-					for (const child of current.items) if (child !== undefined) children.push(child)
+					groups.push(current.items)
 					break
 				case 'table':
-					for (const cell of current.header)
-						if (cell !== undefined)
-							for (const child of cell) if (child !== undefined) children.push(child)
+					for (const cell of current.header) if (cell !== undefined) groups.push(cell)
 					for (const row of current.rows)
-						if (row !== undefined)
-							for (const cell of row)
-								if (cell !== undefined)
-									for (const child of cell) if (child !== undefined) children.push(child)
+						if (row !== undefined) for (const cell of row) if (cell !== undefined) groups.push(cell)
 					break
 			}
-			stack.push({ ...frame, expanded: true, count: children.length })
-			for (let index = children.length - 1; index >= 0; index -= 1) {
-				const child = children[index]
-				if (child !== undefined) stack.push({ node: child, depth, expanded: false, count: 0 })
+			const loose = current.element === 'list' && matchesLooseList(current)
+			const children: MarkdownNode[] = []
+			const frames: Array<(typeof stack)[number]> = []
+			for (const group of groups) {
+				const present = group.filter((child) => child !== undefined)
+				const [, levels] = collectMarkup(present, depth, linked)
+				for (const [index, child] of present.entries()) {
+					children.push(child)
+					frames.push({
+						node: child,
+						depth: depth + (levels[index] ?? 0),
+						children: undefined,
+						linked,
+						loose,
+						bare: current.element === 'entry' && !frame.loose && child.element === 'paragraph',
+					})
+				}
 			}
+			stack.push({ ...frame, children })
+			for (const child of frames.toReversed()) stack.push(child)
 			continue
 		}
-		const children =
-			frame.count === 0 ? [] : values.splice(values.length - frame.count, frame.count)
-		const value = projectMarkdownNode(current, children)
-		values.push(value)
+		const count = frame.children.length
+		const children = count === 0 ? [] : values.splice(values.length - count, count)
+		if (current.element === 'table') {
+			values.push(projectMarkdownNode(current, children, depth, linked))
+			continue
+		}
+		const woven = projectMarkdownChildren(frame.children, children, depth, linked)
+		values.push(
+			frame.bare ? { category: 'document', children: woven } : projectMarkdownNode(current, woven),
+		)
 	}
 	const projected = values[0]
 	if (projected?.category === 'document') return projected
@@ -3355,6 +3704,17 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 /**
  * Projects one markdown node from its already projected children.
  *
+ * @remarks
+ * A raw HTML node projects to its text, which {@link projectMarkdownChildren} replaces with elements
+ * among the siblings of the node. That function gives `children` for every node but a table, whose
+ * children are the projection of each inline node of each cell.
+ *
+ * @param current - The node to project
+ * @param children - Its projected children, in order
+ * @param depth - The number of elements around the content of a table cell
+ * @param linked - If `true`, the node stands in a link
+ * @returns The projected node, or `undefined` for a node that writes nothing
+ *
  * @example
  * ```ts
  * projectMarkdownNode({ element: 'text', value: 'hi' }, []) // { category: 'text', value: 'hi' }
@@ -3363,6 +3723,8 @@ export function markdownToHTML(node: MarkdownNode): HTMLDocument {
 export function projectMarkdownNode(
 	current: MarkdownNode,
 	children: ReadonlyArray<HTMLNode | undefined>,
+	depth = 0,
+	linked = false,
 ): HTMLNode | undefined {
 	const projected: HTMLNode[] = []
 	for (const child of children) if (child !== undefined) projected.push(child)
@@ -3406,7 +3768,12 @@ export function projectMarkdownNode(
 						attributes:
 							current.lang === undefined
 								? []
-								: [{ name: 'class', value: `language-${current.lang}` }],
+								: [
+										{ name: 'class', value: `language-${current.lang}` },
+										...(current.meta === undefined
+											? []
+											: [{ name: 'data-meta', value: current.meta }]),
+									],
 						children: [{ category: 'text', value: current.code }],
 					},
 				],
@@ -3454,12 +3821,13 @@ export function projectMarkdownNode(
 					align === 'left' || align === 'right' || align === 'center'
 						? [{ name: 'align', value: align }]
 						: []
-				const count = Iterator.from(cell)
-					.filter((child) => child !== undefined)
-					.reduce((sum) => sum + 1, 0)
-				const cellChildren: HTMLNode[] = []
-				for (const child of outputs.take(count).toArray())
-					if (child !== undefined) cellChildren.push(child)
+				const nodes = cell.filter((child) => child !== undefined)
+				const cellChildren = projectMarkdownChildren(
+					nodes,
+					outputs.take(nodes.length).toArray(),
+					depth,
+					linked,
+				)
 				header.push({
 					category: 'element',
 					name: 'th',
@@ -3477,12 +3845,13 @@ export function projectMarkdownNode(
 						align === 'left' || align === 'right' || align === 'center'
 							? [{ name: 'align', value: align }]
 							: []
-					const count = Iterator.from(cell)
-						.filter((child) => child !== undefined)
-						.reduce((sum) => sum + 1, 0)
-					const cellChildren: HTMLNode[] = []
-					for (const child of outputs.take(count).toArray())
-						if (child !== undefined) cellChildren.push(child)
+					const nodes = cell.filter((child) => child !== undefined)
+					const cellChildren = projectMarkdownChildren(
+						nodes,
+						outputs.take(nodes.length).toArray(),
+						depth,
+						linked,
+					)
 					cells.push({
 						category: 'element',
 						name: 'td',
@@ -3623,6 +3992,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 		readonly emphasis: number
 		readonly strike: number
 		readonly alternateList: boolean
+		readonly loose: boolean
 	}> = [
 		{
 			node,
@@ -3641,6 +4011,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			emphasis: 0,
 			strike: 0,
 			alternateList: false,
+			loose: node.element === 'entry' && matchesLooseItem(node),
 		},
 	]
 	const values: string[] = []
@@ -3762,6 +4133,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 				]
 			> = []
 			const alternates: boolean[] = []
+			const levels: number[] = []
 			// The white space the reader strips, or refuses beside an emphasis marker, at each end.
 			const bound =
 				current.element === 'link' || current.element === 'image'
@@ -3779,6 +4151,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 					previousOrdered: boolean | undefined
 					previousAlternate: boolean
 				} = { previousOrdered: undefined, previousAlternate: false }
+				const run = { level: emphasis }
 				for (const position of siblings.keys()) {
 					const child = siblings[position]
 					if (child === undefined) continue
@@ -3805,13 +4178,22 @@ export function renderMarkdown(node: MarkdownNode): string {
 					children.push(child)
 					escapeBangs.push(escapeBang)
 					const [before, after] = [siblings[position - 1], siblings[position + 1]]
+					// An emphasis right after another one takes the other marker, or the two runs join.
+					const underlined = before?.element === 'emphasis' && run.level % 2 === 1
+					run.level =
+						child.element === 'emphasis' && before?.element === 'emphasis'
+							? run.level + 1
+							: emphasis
+					levels.push(run.level)
+					// A letter keeps a marker `_` beside it from pairing.
+					const underlines =
+						after?.element === 'emphasis' &&
+						(child.element === 'emphasis' ? run.level + 1 : emphasis) % 2 === 1
 					// A text, or an emphasis marker `_`, continues the domain that the end of a text cuts.
 					const continued =
 						after === undefined
 							? current.element === 'emphasis' && frame.emphasis % 2 === 1
-							: after.element === 'text' ||
-								(after.element === 'emphasis' && emphasis % 2 === 1) ||
-								matchesMarkerEdge(after, false)
+							: after.element === 'text' || underlines || matchesMarkerEdge(after, false)
 					closings.push(!continued)
 					edges.push([
 						before === undefined
@@ -3824,14 +4206,15 @@ export function renderMarkdown(node: MarkdownNode): string {
 							: after.element === 'break'
 								? isFlankingWhitespace
 								: undefined,
-						matchesMarkerEdge(before, true),
-						matchesMarkerEdge(after, false),
+						underlined || matchesMarkerEdge(before, true),
+						underlines || matchesMarkerEdge(after, false),
 					])
 					alternates.push(alternate)
 				}
 			}
 			stack.push({ ...frame, expanded: true, count: children.length, escaped })
 			const strike = current.element === 'strike' ? frame.strike + 1 : frame.strike
+			const loose = current.element === 'list' && matchesLooseList(current)
 			for (let index = children.length - 1; index >= 0; index -= 1) {
 				const child = children[index]
 				if (child !== undefined)
@@ -3849,9 +4232,10 @@ export function renderMarkdown(node: MarkdownNode): string {
 						cell: frame.cell || current.element === 'table',
 						linked: frame.linked || current.element === 'link' || current.element === 'image',
 						closed: closings[index] === true,
-						emphasis,
+						emphasis: levels[index] ?? emphasis,
 						strike,
 						alternateList: alternates[index] === true,
+						loose,
 					})
 			}
 			continue
@@ -3876,6 +4260,7 @@ export function renderMarkdown(node: MarkdownNode): string {
 			frame.emphasis,
 			frame.alternateList,
 			frame.strike,
+			frame.loose,
 		)
 		if (stack.length === 0) return value
 		values.push(value)
@@ -3889,8 +4274,7 @@ export function renderMarkdown(node: MarkdownNode): string {
  *
  * @param node - The node beside a text, or `undefined` when none stands there
  * @param last - If `true`, reads the end of the node; if `false`, reads its start
- * @returns True for a strike whose edge is no letter, and for an emphasis whose edge is a strike
- *   or a link; false otherwise
+ * @returns True for a strike or an emphasis whose edge is no letter; false otherwise
  *
  * @example
  * ```ts
@@ -3900,22 +4284,15 @@ export function renderMarkdown(node: MarkdownNode): string {
  */
 export function matchesMarkerEdge(node: MarkdownNode | undefined, last: boolean): boolean {
 	if (node?.element !== 'strike' && node?.element !== 'emphasis') return false
-	const at = last ? -1 : 0
-	const state: { edge: MarkdownNode | undefined; depth: number } = {
-		edge: listChildren(node).at(at),
-		depth: 1,
-	}
-	if (node.element === 'emphasis') {
-		while (state.edge?.element === 'emphasis' && state.depth < MARKDOWN_MAX_DEPTH) {
-			state.edge = listChildren(state.edge).at(at)
-			state.depth += 1
-		}
-		return state.edge?.element === 'strike' || state.edge?.element === 'link'
-	}
-	const { edge } = state
+	const children = listChildren(node)
+	const edge = children.at(last ? -1 : 0)
 	if (edge === undefined) return false
 	if (edge.element !== 'text') return true
-	const character = Array.from(last ? edge.value.slice(-2) : edge.value.slice(0, 2)).at(at)
+	// A marker on the inner side of a lone letter can turn that letter into a character reference.
+	if (children.length > 1 && Array.from(edge.value.slice(0, 3)).length === 1) return true
+	const character = Array.from(last ? edge.value.slice(-2) : edge.value.slice(0, 2)).at(
+		last ? -1 : 0,
+	)
 	return isCommonMarkWhitespace(character) || isCommonMarkPunctuation(character)
 }
 
@@ -3961,6 +4338,7 @@ export function renderMarkdownNode(
 	emphasis: number,
 	alternateList = false,
 	strike = 0,
+	loose = false,
 ): string {
 	switch (current.element) {
 		case 'fence':
@@ -4103,20 +4481,31 @@ export function renderMarkdownNode(
 					.map((line, index) => (index === 0 ? opener + line : line === '' ? '' : pad + line))
 					.join('\n')
 			})
-			// A blank line keeps the last line of one item and the marker of the next from a table.
-			return items
-				.map((item, index) => {
-					const next = items[index + 1]?.split('\n', 1)[0]
-					if (next === undefined) return item
-					return isTableStart(item.slice(item.lastIndexOf('\n') + 1), next)
-						? `${item}\n\n`
-						: `${item}\n`
-				})
-				.join('')
+			if (matchesLooseList(current)) return items.join('\n\n')
+			// A tight list has no blank line to keep the last line of one item and the hyphen of the next
+			// from a table.
+			const joined = items.some((item, position) => {
+				const next = items[position + 1]?.split('\n', 1)[0]
+				return next !== undefined && isTableStart(item.slice(item.lastIndexOf('\n') + 1), next)
+			})
+			return items.map((item) => (joined ? item.replace(/^-/, '+') : item)).join('\n')
 		}
 		case 'entry': {
 			const marker = matchesTaskItem(current) ? `[${current.checked === true ? 'x' : ' '}] ` : ''
-			return marker + children.join('\n\n')
+			if (loose) return marker + children.join('\n\n')
+			// A row of hyphens underlines the paragraph right before it, and the hyphen of a list can
+			// delimit a table under it.
+			const present = current.children.filter((child) => child !== undefined)
+			const written = children.map((content, index) => {
+				const before = children[index - 1]
+				if (before === undefined) return content
+				if (present[index]?.element === 'rule') return content.replace(/^---/, '___')
+				return present[index]?.element === 'list' &&
+					isTableStart(before.slice(before.lastIndexOf('\n') + 1), content.split('\n', 1)[0] ?? '')
+					? content.replace(/^-(?= )/gm, '+')
+					: content
+			})
+			return marker + written.join('\n')
 		}
 		case 'table': {
 			const outputs = children.values()
@@ -4225,6 +4614,7 @@ export function createProjection(parts: Partial<MarkdownProjection> = {}): Markd
 		text: parts.text ?? EMPTY_PROJECTION.text,
 		cells: parts.cells ?? EMPTY_PROJECTION.cells,
 		rows: parts.rows ?? EMPTY_PROJECTION.rows,
+		...pickDefined({ spaced: parts.spaced }),
 	}
 }
 
@@ -4251,21 +4641,62 @@ export function trimInlines(nodes: readonly InlineNode[]): readonly InlineNode[]
 }
 
 /**
+ * Collapses each run of ASCII white space as HTML reads it, and keeps one line feed for a run that
+ * holds one.
+ *
+ * @param text - The text to collapse
+ * @returns The text with one space or one line feed for each run, and every other space as written
+ *
+ * @example
+ * ```ts
+ * collapseLines('a \n\t b  c\u00a0') // 'a\nb c\u00a0'
+ * ```
+ */
+export function collapseLines(text: string): string {
+	return text.replace(/[\t\n\f\r ]+/g, (run) => (run.includes('\n') ? '\n' : ' '))
+}
+
+/**
+ * Rewrites inline content for a place that holds one line: each soft break becomes a space, and each
+ * hard break becomes a raw `<br>`, at every depth.
+ *
+ * @param nodes - The inline run to rewrite
+ * @returns The run without a line feed in its text and without a break node
+ *
+ * @example
+ * ```ts
+ * flattenLines([{ element: 'text', value: 'a\nb' }, { element: 'break' }])
+ * // [{ element: 'text', value: 'a b' }, { element: 'tag', value: '<br>' }]
+ * ```
+ */
+export function flattenLines(nodes: readonly InlineNode[]): readonly InlineNode[] {
+	const [document] = rewriteMarkdownDocument(
+		{ element: 'document', children: [{ element: 'paragraph', children: nodes }] },
+		(node) =>
+			node.element === 'break'
+				? { element: 'tag', value: '<br>' }
+				: node.element === 'text' && node.value.includes('\n')
+					? { element: 'text', value: node.value.replaceAll('\n', ' ') }
+					: node,
+	)
+	return document.children.flatMap((block) => (block.element === 'paragraph' ? block.children : []))
+}
+
+/**
  * Reduces an inline run to the shape markdown can actually write back: adjacent text
- * coalesced, empty text dropped, and every hard break either kept as a real line
- * ending or spent as a space.
+ * coalesced, empty text dropped, ASCII white space collapsed as HTML reads it, and every hard
+ * break either kept as a real line ending or written as a raw `<br>`.
  *
  * @remarks
  * A hard break is `  \n` in markdown source, so it survives a re-parse only between
- * two lines of content and only with no whitespace touching it: a leading or trailing
- * break has no line to end, a run of breaks reads as one blank line (which would end
- * the paragraph), and a space beside one is eaten by the parser's line trimming. Where
- * a break cannot be written at all — a heading and a table cell are one line each — it
- * becomes the space it stood for.
+ * two lines of content and only with no white space touching it. A leading or trailing
+ * break has no line to end and is dropped. In a run of breaks the first one ends the line and each
+ * later one is a raw `<br>`, because an empty line ends the paragraph. Where no line can end at
+ * all — a table cell, and a heading of level 3 to 6 — every break is a raw `<br>` and every line
+ * feed is a space. A no-break space and every other Unicode space stay as written.
  *
  * @param nodes - The inline run to normalize
- * @param breaks - If `true`, keeps each hard break as a real line ending; if `false`, spends
- *   every break as the space it stood for, as a heading or a table cell requires
+ * @param breaks - If `true`, a line can end inside the run; if `false`, the run stays on one line
  * @returns The normalized run
  *
  * @example
@@ -4278,34 +4709,403 @@ export function normalizeInlines(
 	nodes: readonly InlineNode[],
 	breaks: boolean,
 ): readonly InlineNode[] {
-	const spent = coalesceText(
-		Iterator.from(nodes)
-			.filter((node) => node !== undefined)
-			.map((node): InlineNode =>
-				node.element === 'break' && !breaks ? { element: 'text', value: ' ' } : node,
-			)
-			.toArray(),
-	)
-	const starts = [
-		0,
-		...spent.entries().flatMap(([index, node]) => (node.element === 'break' ? [index + 1] : [])),
-	]
-	const segments = starts.map((start, index) => {
-		const end = starts[index + 1]
-		const segment = spent
-			.slice(start, end === undefined ? spent.length : end - 1)
-			.filter((node) => node.element !== 'text' || !isEmptyString(node.value))
-		return index < starts.length - 1 ? trimTrailing(segment) : segment
-	})
-	const first = segments.findIndex((segment) => segment.length > 0)
-	const kept = segments
-		.map((segment, index) => (index > first ? trimLeading(segment) : segment))
-		.filter((segment) => segment.length > 0)
-	return coalesceText(
-		kept.flatMap((segment, index): readonly InlineNode[] =>
-			index === 0 ? segment : [{ element: 'break' }, ...segment],
+	const segments: InlineNode[][] = [[]]
+	for (const node of nodes) {
+		if (node === undefined || (node.element === 'text' && isEmptyString(node.value))) continue
+		if (node.element === 'break') segments.push([])
+		else segments.at(-1)?.push(node)
+	}
+	const runs = segments.map((segment) =>
+		coalesceText(breaks ? segment : flattenLines(segment)).map((node): InlineNode =>
+			node.element === 'text' ? { element: 'text', value: collapseLines(node.value) } : node,
 		),
 	)
+	const state: { last: number | undefined } = { last: undefined }
+	const output: InlineNode[] = []
+	for (const [index, run] of runs.entries()) {
+		const lead = state.last === undefined ? run : trimLeading(run)
+		const kept = index === runs.length - 1 ? lead : trimTrailing(lead)
+		if (kept.length === 0) continue
+		if (state.last !== undefined) {
+			const count = index - state.last
+			for (let position = 0; position < count; position += 1)
+				output.push(
+					breaks && position === 0 ? { element: 'break' } : { element: 'tag', value: '<br>' },
+				)
+		}
+		for (const node of kept) output.push(node)
+		state.last = index
+	}
+	return output
+}
+
+/**
+ * Settles the inline run of a paragraph or a heading, so its first line never reads as a raw HTML
+ * block.
+ *
+ * @remarks
+ * A line that holds one tag alone opens a raw HTML block. After a tag that opens the run, a line
+ * feed becomes a space and a hard break becomes a raw `<br>`.
+ *
+ * @param nodes - The inline run to settle
+ * @param breaks - If `true`, a line can end inside the run; if `false`, the run stays on one line
+ * @returns The normalized run without white space at its ends
+ *
+ * @example
+ * ```ts
+ * settleInlines([{ element: 'tag', value: '<br>' }, { element: 'text', value: '\na ' }], true)
+ * // [{ element: 'tag', value: '<br>' }, { element: 'text', value: ' a' }]
+ * ```
+ */
+export function settleInlines(
+	nodes: readonly InlineNode[],
+	breaks: boolean,
+): readonly InlineNode[] {
+	const run = trimInlines(normalizeInlines(nodes, breaks))
+	const [first, second, ...rest] = run
+	if (first?.element !== 'tag') return run
+	if (second?.element === 'break') return [first, { element: 'tag', value: '<br>' }, ...rest]
+	return second?.element === 'text' && second.value.startsWith('\n')
+		? [first, { element: 'text', value: ` ${second.value.slice(1)}` }, ...rest]
+		: run
+}
+
+/**
+ * Restores the hard break that {@link settleInlines} wrote as a raw `<br>`, for a run that opens no
+ * block.
+ *
+ * @param nodes - The children of the paragraph
+ * @returns The run with its break
+ *
+ * @example
+ * ```ts
+ * restoreInlines([{ element: 'tag', value: '<kbd>' }, { element: 'tag', value: '<br>' }])
+ * // [{ element: 'tag', value: '<kbd>' }, { element: 'break' }]
+ * ```
+ */
+export function restoreInlines(nodes: readonly InlineNode[]): readonly InlineNode[] {
+	const [first, second, ...rest] = nodes
+	return first?.element === 'tag' && second?.element === 'tag' && second.value === '<br>'
+		? [first, { element: 'break' }, ...rest]
+		: nodes
+}
+
+/**
+ * Joins adjacent raw blocks that each hold one void tag into one paragraph, because a page shows
+ * them on one line.
+ *
+ * @param blocks - The blocks to read
+ * @returns The blocks without such neighbors
+ *
+ * @example
+ * ```ts
+ * mergeVoidBlocks([{ element: 'html', value: '<br>' }, { element: 'html', value: '<br>' }]).length // 1
+ * ```
+ */
+export function mergeVoidBlocks(blocks: readonly BlockNode[]): readonly BlockNode[] {
+	const runs: BlockNode[][] = []
+	for (const block of blocks) {
+		const lone = block.element === 'html' && /^<(?:br|img|input)\b/.test(block.value)
+		const before = lone ? runs.at(-1)?.[0] : undefined
+		if (before?.element === 'html' && /^<(?:br|img|input)\b/.test(before.value))
+			runs.at(-1)?.push(block)
+		else runs.push([block])
+	}
+	return runs.flatMap((run): readonly BlockNode[] => {
+		if (run.length < 2) return run
+		const nodes = run.flatMap((block): readonly InlineNode[] =>
+			block.element === 'html' ? [{ element: 'tag', value: block.value }] : [],
+		)
+		return [{ element: 'paragraph', children: nodes }]
+	})
+}
+
+/**
+ * Reads a bare inline run as the block that holds it: a paragraph, or a raw HTML block for one tag
+ * alone.
+ *
+ * @param nodes - The inline run to read
+ * @returns The block, or `undefined` for a run with no content
+ *
+ * @example
+ * ```ts
+ * inlinesToBlock([{ element: 'text', value: ' a ' }])
+ * // { element: 'paragraph', children: [{ element: 'text', value: 'a' }] }
+ * inlinesToBlock([{ element: 'tag', value: '<br>' }]) // { element: 'html', value: '<br>' }
+ * ```
+ */
+export function inlinesToBlock(nodes: readonly InlineNode[]): BlockNode | undefined {
+	const children = settleInlines(mergeInlines(nodes), true)
+	const first = children[0]
+	if (first === undefined) return undefined
+	return children.length === 1 && first.element === 'tag'
+		? { element: 'html', value: first.value }
+		: { element: 'paragraph', children }
+}
+
+/**
+ * Concatenates the words of a node without its raw HTML — the plain text a table heuristic and a
+ * flattened cell read.
+ *
+ * @remarks
+ * A raw `<br>` counts as one space, and a raw HTML block counts as the text a page shows for it.
+ * {@link flattenText} counts raw HTML as written instead.
+ *
+ * @param node - The node to read
+ * @returns The words, with the white space of each text as written
+ *
+ * @example
+ * ```ts
+ * flattenWords({ element: 'html', value: '<dt>Berth <b>4</b></dt>' }) // 'Berth 4'
+ * ```
+ */
+export function flattenWords(node: MarkdownNode): string {
+	const parts: string[] = []
+	for (const current of walkMarkdownNodes(node)) {
+		if (current.element === 'fence') parts.push(current.code)
+		else if (current.element === 'text' || current.element === 'code') parts.push(current.value)
+		else if (current.element === 'tag' && /^<br\b/i.test(current.value)) parts.push(' ')
+		else if (current.element === 'html') parts.push(renderText(parseHTMLDocument(current.value)))
+	}
+	return parts.join('')
+}
+
+/**
+ * Renders the start tag of an element, with the attributes a rendered page can carry.
+ *
+ * @remarks
+ * `sanitizeAttributes` of `@orkestrel/html` filters the attributes under {@link MARKDOWN_ATTRIBUTES}.
+ * A checkbox is written as `sanitize` writes it: its type, its state, and `disabled`. Each line feed
+ * of a value is a character reference, so the tag stays on one line.
+ *
+ * @param element - The element to write; its children are not read
+ * @returns The start tag, which is the whole element for a void element
+ *
+ * @example
+ * ```ts
+ * renderHTMLTag({
+ * 	category: 'element',
+ * 	name: 'abbr',
+ * 	attributes: [{ name: 'title', value: 'Berth' }, { name: 'onclick', value: 'x()' }],
+ * 	children: [],
+ * }) // '<abbr title="Berth">'
+ * ```
+ */
+export function renderHTMLTag(element: ElementNode): string {
+	const name = lowercaseASCII(element.name)
+	const checked = element.attributes.some(
+		(attribute) => lowercaseASCII(attribute.name) === 'checked',
+	)
+	const attributes = matchesCheckboxElement(element)
+		? [
+				{ name: 'type', value: 'checkbox' },
+				...(checked ? [{ name: 'checked' }] : []),
+				{ name: 'disabled' },
+			]
+		: sanitizeAttributes(element, MARKDOWN_ATTRIBUTES, SAFE_URL_SCHEMES)
+	const text = renderHTMLDocument({ category: 'element', name, attributes, children: [] })
+	return text.replace(`</${name}>`, '').replaceAll('\n', '&#10;')
+}
+
+/**
+ * Projects an element that Markdown has no syntax for as raw HTML around its content.
+ *
+ * @remarks
+ * Inline content stands in one raw block between the two tags. Any other content stays Markdown
+ * between a block that holds the start tag and a block that holds the end tag, so the state of a
+ * task list inside a `details` survives.
+ *
+ * @param element - The element to project
+ * @param blocks - Its projected content
+ * @param tight - If `true`, one paragraph is inline content; if `false`, it stands in a `p`
+ * @returns The raw blocks and the content between them
+ *
+ * @example
+ * ```ts
+ * const element: ElementNode = { category: 'element', name: 'dt', attributes: [], children: [] }
+ * const words: ParagraphNode = { element: 'paragraph', children: [{ element: 'text', value: 'a' }] }
+ * projectHTMLBlock(element, [words], true) // [{ element: 'html', value: '<dt>a</dt>' }]
+ * ```
+ */
+export function projectHTMLBlock(
+	element: ElementNode,
+	blocks: readonly BlockNode[],
+	tight: boolean,
+): readonly BlockNode[] {
+	const start = renderHTMLTag(element)
+	const end = `</${lowercaseASCII(element.name)}>`
+	const first = blocks[0]
+	if (first === undefined) return [{ element: 'html', value: `${start}${end}` }]
+	if (!tight || blocks.length > 1 || first.element !== 'paragraph')
+		return [{ element: 'html', value: start }, ...blocks, { element: 'html', value: end }]
+	const content = renderHTMLDocument({
+		category: 'document',
+		children: markdownToHTML(first).children.flatMap((child) =>
+			child.category === 'element' ? child.children : [child],
+		),
+	})
+	// An empty line ends the raw block, so the line feed that would make one is a reference.
+	const value = `${start}${content}${end}`.replace(/\n(?=\s*\n)/g, '&#10;')
+	return [{ element: 'html', value }]
+}
+
+/**
+ * Extracts the checkbox that opens an item, and the blocks without it.
+ *
+ * @remarks
+ * A checkbox alone in a `p` marks no later paragraph, so it stays raw HTML.
+ *
+ * @param blocks - The projected blocks of the item
+ * @returns The state and the remaining blocks, or `undefined` when no checkbox opens the item
+ *
+ * @example
+ * ```ts
+ * extractCheckbox([{ element: 'html', value: '<input type="checkbox" checked disabled>' }]) // [true, []]
+ * extractCheckbox([{ element: 'rule' }]) // undefined
+ * ```
+ */
+export function extractCheckbox(
+	blocks: readonly BlockNode[],
+): readonly [checked: boolean, blocks: readonly BlockNode[]] | undefined {
+	const [first, ...rest] = blocks
+	const mark = first?.element === 'paragraph' ? first.children[0] : first
+	if (mark?.element !== 'tag' && mark?.element !== 'html') return undefined
+	if (!mark.value.startsWith('<input type="checkbox"')) return undefined
+	const words = first?.element === 'paragraph' ? trimLeading(first.children.slice(1)) : []
+	const [next, ...others] = rest
+	const remaining: readonly BlockNode[] =
+		words.length > 0
+			? [{ element: 'paragraph', children: words }, ...rest]
+			: next?.element === 'paragraph'
+				? [{ element: 'paragraph', children: restoreInlines(next.children) }, ...others]
+				: rest
+	return [mark.value.includes(' checked'), remaining]
+}
+
+/**
+ * Joins adjacent code spans, and adjacent struck runs, into one.
+ *
+ * @remarks
+ * Markdown cannot write two of them side by side, because their markers join into one run.
+ *
+ * @param nodes - The inline run to read
+ * @returns The run without such neighbors
+ *
+ * @example
+ * ```ts
+ * mergeInlines([{ element: 'code', value: 'a' }, { element: 'code', value: 'b' }])
+ * // [{ element: 'code', value: 'ab' }]
+ * ```
+ */
+export function mergeInlines(nodes: readonly InlineNode[]): readonly InlineNode[] {
+	const runs: InlineNode[][] = []
+	for (const node of coalesceText(nodes)) {
+		const run = runs.at(-1)
+		const joined =
+			(node.element === 'code' || node.element === 'strike') && run?.[0]?.element === node.element
+		if (joined) run?.push(node)
+		else runs.push([node])
+	}
+	return runs.flatMap((run): readonly InlineNode[] => {
+		if (run.length < 2) return run
+		return run[0]?.element === 'code'
+			? [{ element: 'code', value: run.map(flattenText).join('') }]
+			: [
+					{
+						element: 'strike',
+						children: mergeInlines(
+							run.flatMap((node) => (node.element === 'strike' ? node.children : [])),
+						),
+					},
+				]
+	})
+}
+
+/**
+ * Determines whether a table has the one shape that Markdown writes: a `thead` of one row of `th`,
+ * then at most one `tbody` of rows of `td`, every row as wide as the first, and no cell that spans.
+ *
+ * @param table - The `table` element to read
+ * @returns True if every row and cell is written as Markdown writes it; false otherwise
+ *
+ * @example
+ * ```ts
+ * const page = parseDocument('<table><tr><td>a</td></tr></table>').children[0]
+ * page?.category === 'element' ? matchesPlainTable(page) : false // false
+ * ```
+ */
+export function matchesPlainTable(table: ElementNode): boolean {
+	const [head, body, ...others] = listElements(table)
+	if (head?.name !== 'thead' || (body !== undefined && body.name !== 'tbody')) return false
+	const heads = listElements(head)
+	const width = heads[0] === undefined ? 0 : listElements(heads[0]).length
+	if (others.length > 0 || heads.length !== 1 || width === 0) return false
+	return [...heads, ...(body === undefined ? [] : listElements(body))].every((row, index) => {
+		const cells = listElements(row)
+		return (
+			row.name === 'tr' &&
+			cells.length === width &&
+			cells.every(
+				(cell) =>
+					cell.name === (index === 0 ? 'th' : 'td') &&
+					findAttribute(cell, 'colspan') === undefined &&
+					findAttribute(cell, 'rowspan') === undefined,
+			)
+		)
+	})
+}
+
+/**
+ * Lists the element children of an HTML node.
+ *
+ * @param node - The element or document to read
+ * @returns Its element children, in order
+ *
+ * @example
+ * ```ts
+ * listElements(parseDocument('a<b>c</b>')).map(({ name }) => name) // ['b']
+ * ```
+ */
+export function listElements(node: ElementNode | HTMLDocument): readonly ElementNode[] {
+	return node.children.filter((child) => child?.category === 'element')
+}
+
+/**
+ * Keeps the content of adjacent block elements apart where each one unwraps to inline content.
+ *
+ * @param element - The element or document that holds the children
+ * @param children - The projection of each child, at the same index
+ * @returns The projections, with the inline content of a block element as a paragraph beside other
+ *   content
+ *
+ * @example
+ * ```ts
+ * const page = parseDocument('<div>a</div><div>b</div>')
+ * const words = createProjection({ inlines: [{ element: 'text', value: 'a' }], text: 'a' })
+ * separateBlocks(page, [words, words]).map(({ blocks }) => blocks.length) // [1, 1]
+ * ```
+ */
+export function separateBlocks(
+	element: ElementNode | HTMLDocument,
+	children: readonly MarkdownProjection[],
+): readonly MarkdownProjection[] {
+	const filled = children.filter(
+		(child) =>
+			child !== undefined &&
+			(child.blocks.length > 0 ||
+				!isBlankLine(child.text) ||
+				child.inlines.some((node) => node.element !== 'text')),
+	)
+	if (filled.length < 2) return children
+	return children.map((child, index) => {
+		const source = element.children[index]
+		return child !== undefined &&
+			source?.category === 'element' &&
+			matchesBlockElement(source.name) &&
+			child.inlines.length > 0
+			? createProjection({ ...child, blocks: projectionToBlocks(child), cells: [], rows: [] })
+			: child
+	})
 }
 
 /**
@@ -4344,15 +5144,11 @@ export function mergeProjections(children: readonly MarkdownProjection[]): Markd
 			if (child === undefined) return [pending, cells, rows]
 			text.push(child.text)
 			if (isNonEmptyArray(child.blocks)) {
-				const flushed = trimInlines(normalizeInlines(pending, true))
-				if (isNonEmptyArray(flushed)) blocks.push({ element: 'paragraph', children: flushed })
-				for (const row of rows)
-					for (const cell of row)
-						if (cell !== undefined && isNonEmptyArray(cell.inlines))
-							blocks.push({ element: 'paragraph', children: cell.inlines })
-				for (const cell of cells)
-					if (cell !== undefined && isNonEmptyArray(cell.inlines))
-						blocks.push({ element: 'paragraph', children: cell.inlines })
+				const flushed = [pending, ...[...rows.flat(), ...cells].map((cell) => cell?.inlines ?? [])]
+				for (const run of flushed) {
+					const block = inlinesToBlock(run)
+					if (block !== undefined) blocks.push(block)
+				}
 				for (const block of projectionToBlocks(child)) blocks.push(block)
 				return [[], [], []]
 			}
@@ -4375,14 +5171,20 @@ export function mergeProjections(children: readonly MarkdownProjection[]): Markd
 	const finalCells = rowed ? [] : remainingCells
 	if (!isNonEmptyArray(blocks))
 		return createProjection({
-			inlines: coalesceText(tail),
+			inlines: mergeInlines(tail),
 			text: text.join(''),
 			cells: finalCells,
 			rows: finalRows,
 		})
-	const flushed = trimInlines(normalizeInlines(tail, true))
-	if (isNonEmptyArray(flushed)) blocks.push({ element: 'paragraph', children: flushed })
-	return createProjection({ blocks, text: text.join(''), cells: finalCells, rows: finalRows })
+	const flushed = inlinesToBlock(tail)
+	if (flushed !== undefined) blocks.push(flushed)
+	return createProjection({
+		blocks: mergeVoidBlocks(blocks),
+		text: text.join(''),
+		cells: finalCells,
+		rows: finalRows,
+		...pickDefined({ spaced: children.some((child) => child?.spaced === true) || undefined }),
+	})
 }
 
 /**
@@ -4390,8 +5192,8 @@ export function mergeProjections(children: readonly MarkdownProjection[]): Markd
  * item each need.
  *
  * @remarks
- * A bare inline run becomes one paragraph, and a run carrying no text becomes nothing
- * at all, because a blank paragraph is unwritable in markdown. A cell or a row that
+ * A bare inline run becomes one block through {@link inlinesToBlock}, and a run carrying no text
+ * becomes nothing at all, because a blank paragraph is unwritable in markdown. A cell or a row that
  * never reached a table is unwrapped here rather than dropped: a stray `<td>` is still
  * someone's content.
  *
@@ -4407,19 +5209,11 @@ export function mergeProjections(children: readonly MarkdownProjection[]): Markd
 export function projectionToBlocks(projection: MarkdownProjection): readonly BlockNode[] {
 	const blocks: BlockNode[] = []
 	for (const block of projection.blocks) if (block !== undefined) blocks.push(block)
-	for (const row of projection.rows) {
-		if (row === undefined) continue
-		for (const cell of row) {
-			if (cell === undefined || !isNonEmptyArray(cell.inlines)) continue
-			blocks.push({ element: 'paragraph', children: cell.inlines })
-		}
+	const cells = [...projection.rows.flat(), ...projection.cells].map((cell) => cell?.inlines ?? [])
+	for (const run of [...cells, projection.inlines]) {
+		const block = inlinesToBlock(run)
+		if (block !== undefined) blocks.push(block)
 	}
-	for (const cell of projection.cells) {
-		if (cell === undefined || !isNonEmptyArray(cell.inlines)) continue
-		blocks.push({ element: 'paragraph', children: cell.inlines })
-	}
-	const paragraph = trimInlines(normalizeInlines(projection.inlines, true))
-	if (isNonEmptyArray(paragraph)) blocks.push({ element: 'paragraph', children: paragraph })
 	return blocks
 }
 
@@ -4429,8 +5223,9 @@ export function projectionToBlocks(projection: MarkdownProjection): readonly Blo
  *
  * @remarks
  * Inline content passes through as itself. Block content cannot: markdown has no way to
- * put a paragraph inside a table cell, so it flattens to one text node of its own words,
- * joined and whitespace-collapsed. Content that carries no text flattens to nothing
+ * put a paragraph inside a table cell. Paragraphs alone give their inline content, joined by
+ * spaces, and any other block content flattens to one text node of its own words as
+ * {@link flattenWords} reads them, joined and whitespace-collapsed. Content that carries no text flattens to nothing
  * rather than to an empty text node, which is a shape the parser never produces.
  *
  * @param projection - The projection to read
@@ -4450,7 +5245,18 @@ export function projectionToInlines(projection: MarkdownProjection): readonly In
 	) {
 		return coalesceText(projection.inlines)
 	}
-	const value = collapseSpace(projectionToBlocks(projection).map(flattenText).join(' '))
+	const blocks = projectionToBlocks(projection)
+	if (blocks.every((block) => block.element === 'paragraph'))
+		return trimInlines(
+			normalizeInlines(
+				blocks.flatMap((block): readonly InlineNode[] => [
+					{ element: 'text', value: ' ' },
+					...(block.element === 'paragraph' ? restoreInlines(block.children) : []),
+				]),
+				true,
+			),
+		)
+	const value = collapseSpace(blocks.map(flattenWords).join(' '))
 	return isEmptyString(value) ? [] : [{ element: 'text', value }]
 }
 
@@ -4499,42 +5305,109 @@ export function matchesTaskItem(item: ListItemNode): boolean {
 }
 
 /**
- * Extracts the state of the checkbox that opens an `li` — directly, in its first `p`, or in a
- * `label`.
+ * Determines whether a blank line must stand between two blocks of one list item.
  *
- * @param item - The `li` element to read
- * @returns True or false by the `checked` attribute, or `undefined` when no checkbox opens it
+ * @remarks
+ * Without it the second block continues the first one, for this parser or for a reader that keeps
+ * the lazy lines of CommonMark 0.31.2 section 5.1 in a quote.
+ *
+ * @param before - The first block
+ * @param after - The block that follows it
+ * @returns True if the two blocks read apart only with a blank line between them; false otherwise
  *
  * @example
  * ```ts
- * const box: ElementNode = {
- * 	category: 'element',
- * 	name: 'input',
- * 	attributes: [{ name: 'type', value: 'checkbox' }],
- * 	children: [],
- * }
- * extractCheckedState({ category: 'element', name: 'li', attributes: [], children: [box] }) // false
+ * const words: ParagraphNode = { element: 'paragraph', children: [{ element: 'text', value: 'a' }] }
+ * matchesBlockGap(words, words) // true
+ * matchesBlockGap(words, { element: 'rule' }) // false
  * ```
  */
-export function extractCheckedState(item: ElementNode): boolean | undefined {
-	const state: { element: ElementNode; depth: number } = { element: item, depth: 0 }
-	for (; state.depth < MARKDOWN_MAX_DEPTH; state.depth += 1) {
-		const [first, ...rest] = state.element.children.filter(
-			(child) =>
-				child !== undefined &&
-				(child.category === 'element' || (child.category === 'text' && !isBlankLine(child.value))),
+export function matchesBlockGap(before: BlockNode, after: BlockNode): boolean {
+	if (before.element === 'heading' || before.element === 'rule' || before.element === 'fence')
+		return false
+	if (before.element === 'html') {
+		const lines = before.value.split('\n')
+		const condition = extractHTMLCondition(lines[0] ?? '')
+		return (
+			condition === undefined ||
+			condition === 'block' ||
+			condition === 'complete' ||
+			!matchesHTMLClose(lines.at(-1) ?? '', condition)
 		)
-		if (first?.category !== 'element') return undefined
-		if (matchesCheckboxElement(first)) {
-			// The box of a paragraph with no words marks no later paragraph.
-			if (state.element.name === 'p' && rest.length === 0) return undefined
-			return first.attributes.some((attribute) => lowercaseASCII(attribute.name) === 'checked')
-		}
-		const name = lowercaseASCII(first.name)
-		if (name !== 'p' && name !== 'label') return undefined
-		state.element = first
 	}
-	return undefined
+	switch (after.element) {
+		case 'paragraph':
+		case 'definition':
+			return before.element !== 'definition'
+		case 'heading':
+			return (
+				before.element !== 'definition' &&
+				after.level < 3 &&
+				walkMarkdownNodes(after).some(
+					(node) =>
+						node.element === 'break' || (node.element === 'text' && node.value.includes('\n')),
+				)
+			)
+		case 'list': {
+			if (before.element !== 'paragraph' && before.element !== 'definition') return false
+			const first = after.items[0]?.children[0]
+			return (
+				(after.ordered && after.start !== 1) || first === undefined || first.element === 'table'
+			)
+		}
+		case 'html': {
+			const condition = extractHTMLCondition(after.value.split('\n', 1)[0] ?? '')
+			return condition === undefined || condition === 'complete'
+		}
+		case 'table':
+			return before.element !== 'paragraph' && before.element !== 'definition'
+		case 'blockquote':
+			return before.element === 'blockquote'
+		case 'rule':
+		case 'fence':
+			return false
+	}
+}
+
+/**
+ * Determines whether an item makes its list loose — two of its blocks need a blank line between
+ * them, as {@link matchesBlockGap} reports.
+ *
+ * @param item - The list item to test
+ * @returns True if the item cannot stand in a tight list; false otherwise
+ *
+ * @example
+ * ```ts
+ * const words: ParagraphNode = { element: 'paragraph', children: [{ element: 'text', value: 'a' }] }
+ * matchesLooseItem({ element: 'entry', children: [words, words] }) // true
+ * matchesLooseItem({ element: 'entry', children: [words] }) // false
+ * ```
+ */
+export function matchesLooseItem(item: ListItemNode): boolean {
+	const blocks = item.children.filter((child) => child !== undefined)
+	return blocks.some((after, index) => {
+		const before = blocks[index - 1]
+		return before !== undefined && matchesBlockGap(before, after)
+	})
+}
+
+/**
+ * Determines whether a list is written as a loose list — it holds `loose`, or one of its items
+ * makes it loose.
+ *
+ * @param list - The list to test
+ * @returns True if the list is written loose; false otherwise
+ *
+ * @example
+ * ```ts
+ * matchesLooseList({ element: 'list', ordered: false, start: 1, loose: true, items: [] }) // true
+ * matchesLooseList({ element: 'list', ordered: false, start: 1, items: [] }) // false
+ * ```
+ */
+export function matchesLooseList(list: ListNode): boolean {
+	return (
+		list.loose === true || list.items.some((item) => item !== undefined && matchesLooseItem(item))
+	)
 }
 
 /**
@@ -4542,8 +5415,9 @@ export function extractCheckedState(item: ElementNode): boolean | undefined {
  * {@link MarkdownProjection}.
  *
  * @remarks
- * Text collapses each whitespace run to one space, which is both what HTML means by it
- * and all markdown can write back; the raw value travels on in `text` for the two
+ * Text collapses each run of ASCII white space as {@link collapseLines} does: to one line feed when
+ * the run holds one, which a page shows as a space, and to one space otherwise. A no-break space
+ * stays as written. The raw value travels on in `text` for the two
  * places that need it verbatim, a code span and a `pre > code` body. A comment and a
  * doctype carry nothing into markdown and project to nothing.
  *
@@ -4553,14 +5427,14 @@ export function extractCheckedState(item: ElementNode): boolean | undefined {
  * @example
  * ```ts
  * projectHTMLLeaf({ category: 'text', value: 'a\n  b' }).inlines
- * // [{ element: 'text', value: 'a b' }]
+ * // [{ element: 'text', value: 'a\nb' }]
  * ```
  */
 export function projectHTMLLeaf(
 	leaf: CommentNode | DoctypeNode | HTMLTextNode,
 ): MarkdownProjection {
 	if (leaf.category !== 'text') return createProjection()
-	const value = leaf.value.replace(/\s+/g, ' ')
+	const value = collapseLines(leaf.value)
 	return createProjection({
 		inlines: isEmptyString(value) ? [] : [{ element: 'text', value }],
 		text: leaf.value,
@@ -4585,7 +5459,7 @@ export function extractGridCellText(
 ): string {
 	if (slot === undefined) return ''
 	const cell = cellCache.get(slot.node)
-	return cell === undefined ? '' : collapseSpace(cell.inlines.map(flattenText).join(''))
+	return cell === undefined ? '' : collapseSpace(cell.inlines.map(flattenWords).join(''))
 }
 
 /**
@@ -4716,13 +5590,17 @@ export function isStandaloneSuffixCell(leftText: string, rightText: string): boo
  * `h1`-`h6` become headings; `p` a paragraph; `strong` / `b` and `em` / `i` emphasis;
  * `del` / `s` / `strike` struck text around inline content, and their content alone around a block;
  * `code` a code span; `pre` a code block, verbatim through a first `code` element child
- * (its `language-` class naming the language) and through `renderText` otherwise; `a`
- * and `img` a link and an image, each destination re-sanitized, and an `a` around another `a`
- * its content alone; `br` and `hr` a hard
+ * (its `language-` class naming the language, its `data-meta` the rest of the info string) and
+ * through `renderText` otherwise; `a`
+ * and `img` a link and an image, each destination re-sanitized, an `a` around another `a`
+ * its content alone, and an `img` that holds a size a raw tag; `br` and `hr` a hard
  * break and a thematic break; `blockquote` and `li` their block content, with bare
- * inline runs wrapped in paragraphs; `ul` / `ol` a list, ordered from the tag and
- * numbered from `start`; `th` / `td`, `tr`, and `table` a GFM table whose column
- * alignment comes from each header-position cell's `align` attribute. Every
+ * inline runs wrapped in paragraphs; `ul` / `ol` a list, ordered from the tag,
+ * numbered from `start`, and loose when a paragraph of an item stands in a `p`; `th` / `td`,
+ * `tr`, and `table` a GFM table whose column alignment comes from the `text-align` style or the
+ * `align` attribute of each header-position cell. An `ol` that is reversed, lettered, or numbered
+ * past what Markdown writes, and every member of {@link HTML_CARRIED_NAMES}, is raw HTML around its
+ * Markdown content, and so is a checkbox that opens no item. Every other
  * `UNSAFE_ELEMENTS` subtree contributes nothing at all, text included. Every other
  * element unwraps to its children, so wrapper soup melts while its content keeps its
  * shape — `<div><p>a</p><p>b</p></div>` stays two paragraphs.
@@ -4748,31 +5626,75 @@ export function projectHTMLNode(
 	node: ElementNode | HTMLDocument,
 	children: readonly MarkdownProjection[],
 ): MarkdownProjection {
-	if (node.category === 'document') return mergeProjections(children)
-	if (UNSAFE_ELEMENTS.includes(node.name)) return createProjection()
+	if (node.category === 'document') return mergeProjections(separateBlocks(node, children))
 	if (matchesHiddenElement(node)) return createProjection()
-	const merged = mergeProjections(children)
+	if (matchesCheckboxElement(node))
+		return createProjection({ inlines: [{ element: 'tag', value: renderHTMLTag(node) }] })
+	if (UNSAFE_ELEMENTS.includes(node.name)) return createProjection()
+	const celled = node.name === 'th' || node.name === 'td'
+	const merged = mergeProjections(celled ? children : separateBlocks(node, children))
+	const stacked = [merged.blocks, merged.cells, merged.rows].some((part) => part.length > 0)
 	const level = /^h([1-6])$/.exec(node.name)
 	if (level !== null) {
+		const rank = parseInteger(level[1]) ?? 1
+		// Only an underlined heading holds several lines, and Markdown underlines levels 1 and 2.
 		return createProjection({
 			blocks: [
 				{
 					element: 'heading',
-					level: parseInteger(level[1]) ?? 1,
-					children: trimInlines(normalizeInlines(projectionToInlines(merged), false)),
+					level: rank,
+					children: settleInlines(projectionToInlines(merged), rank < 3),
 				},
 			],
 			text: merged.text,
 		})
 	}
-	switch (node.name) {
-		case 'p':
-		case 'li':
-		case 'dt':
-		case 'dd':
+	if (HTML_CARRIED_NAMES.includes(node.name)) {
+		if (stacked || HTML_BLOCK_NAMES.includes(node.name)) {
+			const holder = node.name === 'details' || node.name === 'dl' || node.name === 'figure'
 			return createProjection({
-				blocks: projectionToBlocks(merged),
+				blocks: projectHTMLBlock(node, projectionToBlocks(merged), !stacked && !holder),
 				text: merged.text,
+			})
+		}
+		const empty = merged.inlines.every(
+			(child) =>
+				child.element === 'break' ||
+				(child.element === 'text' && isEmptyString(collapseLines(child.value).trim())),
+		)
+		return empty
+			? merged
+			: createProjection({
+					inlines: [
+						{ element: 'tag', value: renderHTMLTag(node) },
+						...merged.inlines,
+						{ element: 'tag', value: `</${node.name}>` },
+					],
+					text: merged.text,
+				})
+	}
+	switch (node.name) {
+		case 'p': {
+			const blocks = projectionToBlocks(merged)
+			const [only] = blocks
+			// A lone tag opens a raw HTML block, which writes no `p` of its own.
+			return createProjection({
+				blocks:
+					!stacked && only?.element === 'html'
+						? [{ element: 'html', value: `<p>${only.value}</p>` }]
+						: blocks,
+				text: merged.text,
+				...pickDefined({
+					spaced: blocks.some(({ element }) => element === 'paragraph') || undefined,
+				}),
+			})
+		}
+		case 'li':
+			return createProjection({
+				...merged,
+				blocks: projectionToBlocks(merged),
+				cells: [],
+				rows: [],
 			})
 		case 'blockquote':
 			return createProjection({
@@ -4795,24 +5717,23 @@ export function projectHTMLNode(
 		case 'strike': {
 			const struck = node.name === 'del' || node.name === 's' || node.name === 'strike'
 			// Struck text is inline, so a struck block keeps its shape and loses the strike.
-			if (struck && [merged.blocks, merged.cells, merged.rows].some((part) => part.length > 0))
-				return merged
+			if (struck && stacked) return merged
 			const content = projectionToInlines(merged)
 			const inner = trimInlines(normalizeInlines(content, true))
-			if (!isNonEmptyArray(inner)) return createProjection({ text: merged.text })
+			if (!isNonEmptyArray(inner)) return createProjection({ inlines: content, text: merged.text })
 			// Markdown refuses emphasis padded with whitespace (`* x *` is literal), so the
 			// padding moves outside the marker rather than being lost with the word boundary.
 			const first = content[0]
 			const last = content[content.length - 1]
 			const inlines: InlineNode[] = []
-			if (first?.element === 'text' && /^\s/.test(first.value))
+			if (first?.element === 'text' && /^[\t\n\f\r ]/.test(first.value))
 				inlines.push({ element: 'text', value: ' ' })
 			inlines.push(
 				struck
 					? {
 							element: 'strike',
 							// The tildes of a strike directly inside another would join into one run.
-							children: coalesceText(
+							children: mergeInlines(
 								inner.flatMap((child) => (child.element === 'strike' ? child.children : [child])),
 							),
 						}
@@ -4822,20 +5743,14 @@ export function projectHTMLNode(
 							children: inner,
 						},
 			)
-			if (last?.element === 'text' && /\s$/.test(last.value))
+			if (last?.element === 'text' && /[\t\n\f\r ]$/.test(last.value))
 				inlines.push({ element: 'text', value: ' ' })
 			return createProjection({ inlines, text: merged.text })
 		}
 		case 'code': {
-			const body = merged.text
+			const value = merged.text
 				.replace(/\r\n?/g, '\n')
-				.replace(/\s+/g, (run) => (run.includes('\n') ? ' ' : run))
-			// A span padded on both sides is exactly what the parser strips back off, so the
-			// canonical value is the stripped one.
-			const value =
-				body.length > 2 && body.startsWith(' ') && body.endsWith(' ') && !isEmptyString(body.trim())
-					? body.trim()
-					: body
+				.replace(/[\t\n\f ]+/g, (run) => (run.includes('\n') ? ' ' : run))
 			return createProjection({
 				inlines: isEmptyString(value) ? [] : [{ element: 'code', value }],
 				text: merged.text,
@@ -4849,16 +5764,19 @@ export function projectHTMLNode(
 			const projected = position === undefined ? undefined : children[position]
 			if (source?.category === 'element' && source.name === 'code' && projected !== undefined) {
 				const lang = (findAttribute(source, 'class') ?? '')
-					.split(/\s+/)
-					.find(
-						(token) => token.startsWith('language-') && token.length > 9 && !token.includes('`'),
-					)
+					.split(/[\t\n\f\r ]+/)
+					.find((token) => token.startsWith('language-') && token.length > 9)
 					?.slice(9)
+				const meta = (findAttribute(source, 'data-meta') ?? '').replace(
+					/^[\t\n\f\r ]+|(?<![\t\n\f\r ])[\t\n\f\r ]+$/g,
+					'',
+				)
 				return createProjection({
 					blocks: [
 						{
 							element: 'fence',
 							...(lang === undefined ? {} : { lang }),
+							...(lang === undefined || meta === '' ? {} : { meta }),
 							code: projected.text.replace(/\r\n?/g, '\n'),
 						},
 					],
@@ -4896,8 +5814,13 @@ export function projectHTMLNode(
 			})
 		}
 		case 'img': {
+			// Raw HTML is the one way to write the size of an image.
+			if (['width', 'height'].some((name) => isNonEmptyString(findAttribute(node, name))))
+				return createProjection({ inlines: [{ element: 'tag', value: renderHTMLTag(node) }] })
 			const title = findAttribute(node, 'title')
-			const alt = collapseSpace(findAttribute(node, 'alt') ?? '')
+			const alt = trimInlines([
+				{ element: 'text', value: collapseLines(findAttribute(node, 'alt') ?? '') },
+			])
 			return createProjection({
 				inlines: [
 					{
@@ -4909,7 +5832,7 @@ export function projectHTMLNode(
 							SAFE_URL_SCHEMES,
 						),
 						...(isNonEmptyString(title) ? { title } : {}),
-						children: isEmptyString(alt) ? [] : [{ element: 'text', value: alt }],
+						children: alt,
 					},
 				],
 				text: '',
@@ -4919,7 +5842,10 @@ export function projectHTMLNode(
 		case 'td': {
 			// html's set is the gate; the union is the bridge — an alignment markdown has no
 			// delimiter for stays absent rather than becoming a decorative label.
-			const declared = (findAttribute(node, 'align') ?? '').trim().toLowerCase()
+			const style = /^(?:.*;)?\s*text-align\s*:\s*([a-z]+)/is.exec(
+				findAttribute(node, 'style') ?? '',
+			)
+			const declared = (style?.[1] ?? findAttribute(node, 'align') ?? '').trim().toLowerCase()
 			const align =
 				TABLE_ALIGNMENTS.includes(declared) &&
 				(declared === 'left' || declared === 'right' || declared === 'center')
@@ -4930,7 +5856,7 @@ export function projectHTMLNode(
 				cells: [
 					{
 						align,
-						inlines: trimInlines(normalizeInlines(projectionToInlines(merged), false)),
+						inlines: trimInlines(normalizeInlines(projectionToInlines(merged), true)),
 					},
 				],
 			})
@@ -4952,43 +5878,64 @@ export function projectHTMLNode(
 		}
 		case 'ul':
 		case 'ol': {
+			const ordered = node.name === 'ol'
+			const declared = parseInteger(findAttribute(node, 'start'))
+			// Markdown writes an ordinal of 1 to 9 digits.
+			const writable = declared === undefined || (declared >= 0 && declared <= 999_999_999)
+			const elements = node.children.map((child) =>
+				child?.category === 'element' && child.name === 'li' ? child : undefined,
+			)
+			const stated =
+				ordered &&
+				(!writable ||
+					findAttribute(node, 'reversed') !== undefined ||
+					/^[aAiI]$/.test(findAttribute(node, 'type') ?? '') ||
+					elements.some(
+						(item) =>
+							item !== undefined && parseInteger(findAttribute(item, 'value')) !== undefined,
+					))
+			const contents: Array<readonly BlockNode[]> = []
 			const items: ListItemNode[] = []
 			for (const [index, child] of children.entries()) {
 				if (child === undefined) continue
-				const source = node.children[index]
+				const source = elements[index]
 				const blocks = projectionToBlocks(child)
-				if (source?.category === 'element' && source.name === 'li') {
-					const checked = extractCheckedState(source)
-					const item: ListItemNode = {
-						element: 'entry',
-						...pickDefined({ checked }),
-						children: blocks,
-					}
-					items.push(matchesTaskItem(item) ? item : { element: 'entry', children: blocks })
+				if (source === undefined && !isNonEmptyArray(blocks)) continue
+				if (stated) {
+					contents.push(
+						source === undefined ? blocks : projectHTMLBlock(source, blocks, child.spaced !== true),
+					)
 					continue
 				}
-				if (isNonEmptyArray(blocks)) items.push({ element: 'entry', children: blocks })
+				const box = extractCheckbox(blocks)
+				const item: ListItemNode | undefined =
+					box === undefined ? undefined : { element: 'entry', checked: box[0], children: box[1] }
+				items.push(
+					item !== undefined && matchesTaskItem(item)
+						? item
+						: { element: 'entry', children: blocks },
+				)
 			}
+			if (stated)
+				return createProjection({
+					blocks: projectHTMLBlock(node, mergeVoidBlocks(contents.flat()), false),
+					text: merged.text,
+				})
 			if (!isNonEmptyArray(items)) return createProjection({ text: merged.text })
-			const ordered = node.name === 'ol'
-			const declared = parseInteger(findAttribute(node, 'start'))
-			// A start markdown cannot write as an ordinal (`\d{1,9}`) is no start at all.
-			const start =
-				ordered && declared !== undefined && declared >= 0 && declared <= 999_999_999 ? declared : 1
+			// One item of one block has no place for the blank line that makes a list loose.
+			const spaced = items.length > 1 || items.some((item) => item.children.length > 1)
+			const loose =
+				spaced && (children.some((child) => child?.spaced === true) || items.some(matchesLooseItem))
 			return createProjection({
-				blocks: [{ element: 'list', ordered, start, items }],
-				text: merged.text,
-			})
-		}
-		case 'sup': {
-			const inner = trimInlines(normalizeInlines(projectionToInlines(merged), true))
-			if (!isNonEmptyArray(inner)) return createProjection({ text: merged.text })
-			return createProjection({
-				inlines: coalesceText([
-					{ element: 'text', value: ' [^' },
-					...inner,
-					{ element: 'text', value: ']' },
-				]),
+				blocks: [
+					{
+						element: 'list',
+						ordered,
+						start: ordered && declared !== undefined ? declared : 1,
+						...(loose ? { loose } : {}),
+						items,
+					},
+				],
 				text: merged.text,
 			})
 		}
@@ -4998,6 +5945,22 @@ export function projectHTMLNode(
 				text: merged.text,
 			})
 		case 'table': {
+			const [heads, ...rows] = merged.rows.map((row) =>
+				row.map((cell) => ({ ...cell, inlines: normalizeInlines(cell.inlines, false) })),
+			)
+			// A table of the shape that Markdown writes holds no layout to interpret.
+			if (heads !== undefined && matchesPlainTable(node))
+				return createProjection({
+					blocks: [
+						{
+							element: 'table',
+							header: heads.map((cell) => cell.inlines),
+							rows: rows.map((row) => row.map((cell) => cell.inlines)),
+							align: heads.map((cell) => cell.align ?? null),
+						},
+					],
+					text: merged.text,
+				})
 			const captionBlocks: BlockNode[] = []
 			for (const [index, child] of node.children.entries()) {
 				if (child?.category === 'element' && lowercaseASCII(child.name) === 'caption') {
@@ -5054,7 +6017,11 @@ export function projectHTMLNode(
 				for (const slot of gridRow) {
 					if (slot === undefined || cellCache.has(slot.node)) continue
 					const cellProj = foldHTMLNode<MarkdownProjection>(slot.node, handlers)
-					cellCache.set(slot.node, cellProj.cells[0] ?? { align: undefined, inlines: [] })
+					const [cell] = cellProj.cells
+					cellCache.set(slot.node, {
+						align: cell?.align,
+						inlines: normalizeInlines(cell?.inlines ?? [], false),
+					})
 				}
 			}
 			const firstNonEmptyRow = rawGridRows.findIndex(
@@ -5213,7 +6180,7 @@ export function projectHTMLNode(
 						cells.push([])
 						continue
 					}
-					const text = collapseSpace(cell.inlines.map(flattenText).join(''))
+					const text = collapseSpace(cell.inlines.map(flattenWords).join(''))
 					cells.push(/\d/.test(text) ? [] : cell.inlines)
 				}
 				rawBody.push(cells)
@@ -5221,14 +6188,14 @@ export function projectHTMLNode(
 			const prunedCols: number[] = []
 			if (rawBody.length > 0 && columnCount > 0) {
 				const hasBodyContent = Array.from({ length: columnCount }, (_, col) =>
-					rawBody.some((row) => collapseSpace((row[col] ?? []).map(flattenText).join('')) !== ''),
+					rawBody.some((row) => collapseSpace((row[col] ?? []).map(flattenWords).join('')) !== ''),
 				)
 				for (let col = 0; col < columnCount; col += 1) {
 					if (hasBodyContent[col] === true) {
 						prunedCols.push(col)
 						continue
 					}
-					const hText = collapseSpace((rawHeader[col] ?? []).map(flattenText).join(''))
+					const hText = collapseSpace((rawHeader[col] ?? []).map(flattenWords).join(''))
 					if (hText === '') continue
 					const isRedundantSpannedHeader = headerRowIndices.every((rIdx) => {
 						const hNode = effectiveGridRows[rIdx]?.[col]?.node
@@ -5259,17 +6226,19 @@ export function projectHTMLNode(
 			if (activeBody.length > 0 && activeHeader.length >= 2) {
 				for (let col = 0; col < activeHeader.length - 1; col += 1) {
 					if (absorbedCurrencyColumns.has(col)) continue
-					const leftHeader = collapseSpace((activeHeader[col] ?? []).map(flattenText).join(''))
-					const rightHeader = collapseSpace((activeHeader[col + 1] ?? []).map(flattenText).join(''))
+					const leftHeader = collapseSpace((activeHeader[col] ?? []).map(flattenWords).join(''))
+					const rightHeader = collapseSpace(
+						(activeHeader[col + 1] ?? []).map(flattenWords).join(''),
+					)
 					if (leftHeader !== '' && leftHeader !== rightHeader && rightHeader !== '') continue
 					const sawCurrencyWithNumber = activeBody.some((row) => {
-						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
-						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						const leftText = collapseSpace((row[col] ?? []).map(flattenWords).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenWords).join(''))
 						return /^[$€£¥]$/.test(leftText) && /^[\d(+-]/.test(rightText)
 					})
 					const allRowsValidForPrefixMerge = activeBody.every((row) => {
-						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
-						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						const leftText = collapseSpace((row[col] ?? []).map(flattenWords).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenWords).join(''))
 						return leftText === '' || /^[$€£¥]$/.test(leftText) || rightText === ''
 					})
 					if (!sawCurrencyWithNumber || !allRowsValidForPrefixMerge) continue
@@ -5280,7 +6249,7 @@ export function projectHTMLNode(
 					for (const row of activeBody) {
 						const leftInlines = row[col] ?? []
 						const rightInlines = row[col + 1] ?? []
-						const leftText = collapseSpace(leftInlines.map(flattenText).join(''))
+						const leftText = collapseSpace(leftInlines.map(flattenWords).join(''))
 						if (/^[$€£¥]$/.test(leftText) && rightInlines.length > 0) {
 							row[col + 1] = coalesceText([{ element: 'text', value: leftText }, ...rightInlines])
 						} else if (leftInlines.length > 0 && rightInlines.length === 0) {
@@ -5299,17 +6268,17 @@ export function projectHTMLNode(
 			if (remBody.length > 0 && remHeader.length >= 2) {
 				for (let col = 0; col < remHeader.length - 1; col += 1) {
 					if (absorbedSuffixColumns.has(col)) continue
-					const leftHeader = collapseSpace((remHeader[col] ?? []).map(flattenText).join(''))
-					const rightHeader = collapseSpace((remHeader[col + 1] ?? []).map(flattenText).join(''))
+					const leftHeader = collapseSpace((remHeader[col] ?? []).map(flattenWords).join(''))
+					const rightHeader = collapseSpace((remHeader[col + 1] ?? []).map(flattenWords).join(''))
 					if (rightHeader !== '' && leftHeader !== rightHeader) continue
 					const allRightSuffixOrBlank = remBody.every((row) => {
-						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
-						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						const leftText = collapseSpace((row[col] ?? []).map(flattenWords).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenWords).join(''))
 						return rightText === '' || isStandaloneSuffixCell(leftText, rightText)
 					})
 					const sawSuffixWithDigit = remBody.some((row) => {
-						const leftText = collapseSpace((row[col] ?? []).map(flattenText).join(''))
-						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenText).join(''))
+						const leftText = collapseSpace((row[col] ?? []).map(flattenWords).join(''))
+						const rightText = collapseSpace((row[col + 1] ?? []).map(flattenWords).join(''))
 						return isStandaloneSuffixCell(leftText, rightText)
 					})
 					if (!allRightSuffixOrBlank || !sawSuffixWithDigit) continue
@@ -5317,8 +6286,8 @@ export function projectHTMLNode(
 					for (const row of remBody) {
 						const leftInlines = row[col] ?? []
 						const rightInlines = row[col + 1] ?? []
-						const leftText = collapseSpace(leftInlines.map(flattenText).join(''))
-						const rightText = collapseSpace(rightInlines.map(flattenText).join(''))
+						const leftText = collapseSpace(leftInlines.map(flattenWords).join(''))
+						const rightText = collapseSpace(rightInlines.map(flattenWords).join(''))
 						if (isStandaloneSuffixCell(leftText, rightText)) {
 							row[col] = coalesceText([...leftInlines, { element: 'text', value: rightText }])
 						}

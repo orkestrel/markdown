@@ -88,7 +88,13 @@ describe('the markdown decision and transition matrix', () => {
 	]
 
 	it('registers markdown.md as a structurally sound conflict-free matrix', () => {
-		expect(listMatrices(MATRIX_DIRECTORY)).toEqual(['address', 'markdown', 'strike', 'task'])
+		expect(listMatrices(MATRIX_DIRECTORY)).toEqual([
+			'address',
+			'markdown',
+			'parity',
+			'strike',
+			'task',
+		])
 		expect(scanMatrix(matrix).map(describeMatrixFinding)).toEqual([])
 	})
 

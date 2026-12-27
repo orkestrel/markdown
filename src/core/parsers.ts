@@ -54,6 +54,7 @@ import {
 	isThematicBreak,
 	joinSources,
 	listChildren,
+	matchesBlockGap,
 	matchesHTMLClose,
 	normalizeLinkLabel,
 	normalizeParagraphLine,
@@ -83,6 +84,8 @@ import { MarkdownLineIterator } from './MarkdownLineIterator.js'
  *   definition the lines hold, and the first one of a label stays.
  * @param tasks - The caller's deferred inline content; when absent, inline content is scanned
  *   here after the last block.
+ * @param gaps - The optional caller-owned set of block lists; receives the returned list when a
+ *   blank line stands between two of its blocks.
  * @returns The parsed block nodes.
  *
  * @example
@@ -97,6 +100,7 @@ export function parseBlocks(
 	end?: number,
 	definitions?: Map<string, LinkResource>,
 	tasks?: Map<InlineNode[], MarkdownSource>,
+	gaps?: Set<readonly BlockNode[]>,
 ): readonly BlockNode[] {
 	const text = lines.map((line) => line.text)
 	if (depth >= MARKDOWN_MAX_DEPTH) {
@@ -117,12 +121,16 @@ export function parseBlocks(
 	const queue = tasks ?? new Map<InlineNode[], MarkdownSource>()
 	const blocks: BlockNode[] = []
 	const indices = new MarkdownLineIterator(lines.keys())
+	const gap = { blank: false }
 	indices.reduce((index, step) => {
 		if (step < index) return index
 		const line = text[index] ?? ''
 		if (isBlankLine(line)) {
+			gap.blank = blocks.length > 0
 			return index + 1
 		}
+		if (gap.blank) gaps?.add(blocks)
+		gap.blank = false
 		const fence = extractFence(line)
 		if (fence) {
 			const start = index
@@ -234,6 +242,7 @@ export function parseBlocks(
 				const current = text[cursor] ?? ''
 				state.next = cursor + 1
 				state.closed = matchesHTMLClose(current, condition)
+				gap.blank = state.closed && matchesHTMLClose(current, 'block')
 				if (!matchesHTMLClose(current, 'block')) state.last = cursor
 			}
 			const source = joinSources(lines.slice(index, state.last + 1), '\n')
@@ -314,6 +323,15 @@ export function parseBlocks(
 			const span = projectMarkdownSpan(region, 0, region.text.length)
 			if (span !== undefined) spans.set(node, span)
 		}
+		const before = blocks.at(-1)
+		// The inline phase runs later, so the heading that the gap rule reads holds its plain source.
+		if (
+			gaps !== undefined &&
+			before !== undefined &&
+			node.element === 'heading' &&
+			matchesBlockGap(before, { ...node, children: [{ element: 'text', value: source.text }] })
+		)
+			gaps.add(blocks)
 		blocks.push(node)
 		return next
 	}, 0)

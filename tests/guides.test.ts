@@ -602,5 +602,27 @@ await new GuideCommand({
 				'// \'<p>&lt;script&gt;alert(1)&lt;/script&gt;</p><p><a>link</a></p><p><img alt="alt"></p><p><img src="https://x.dev/pic.png" alt="alt"></p>\'',
 			)
 		})
+
+		it('keeps the looseness of a list that the loose list fence claims', () => {
+			expect(renderMarkdownHTML(parseMarkdown('- Weigh\n- Load'))).toBe(
+				'<ul><li>Weigh</li><li>Load</li></ul>',
+			)
+			const page = '<ul><li><p>Weigh</p></li><li><p>Load</p></li></ul>'
+			expect(renderMarkdownHTML(parseMarkdown('- Weigh\n\n- Load'))).toBe(page)
+			expect(renderMarkdown(htmlToMarkdown(parseHTML(page)))).toBe('- Weigh\n\n- Load')
+			expect(guideText).toContain(`// '${page}'`)
+			expect(guideText).toContain("renderMarkdown(htmlToMarkdown(loose)) // '- Weigh\\n\\n- Load'")
+		})
+
+		it('returns the page of the trip fence byte for byte', () => {
+			const page = '<details open><summary>Dock <kbd>4</kbd></summary><p>Weigh</p></details>'
+			const source = renderMarkdown(htmlToMarkdown(parseHTML(page)))
+			expect(source).toBe(
+				'<details open>\n\n<summary>Dock <kbd>4</kbd></summary>\n\nWeigh\n\n</details>',
+			)
+			expect(renderMarkdownHTML(parseMarkdown(source))).toBe(page)
+			expect(guideText).toContain(`const page = '${page}'`)
+			expect(guideText).toContain(`// '${source.replaceAll('\n', '\\n')}'`)
+		})
 	})
 })

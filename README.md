@@ -73,6 +73,9 @@ bundle of guard, parser, JSON Schema, and seeded generator.
 - **Projection anchor** — `parseMarkdown(renderMarkdown(htmlToMarkdown(x)))` deep-equals
   `htmlToMarkdown(x)`: whatever the projection emits, markdown can write it and read it back
   unchanged.
+- **Trip** — a tree that `htmlToMarkdown` gives comes back equal from the page that
+  `renderMarkdownHTML` writes for it: task states, loose lists, a `<details>`, and a `<kbd>` survive
+  in both directions.
 
 Each round-trip law holds within the depth budget — the `MAX_DEPTH` cap markdown imports from
 `@orkestrel/html`, applied by markdown's recursions and by html's own fold on the inbound trip;
@@ -83,8 +86,8 @@ beyond it only totality is promised.
   styling attribute, whatever the input AST claims.
 
 HTML is richer than markdown, so what survives the inbound trip is the projected AST, not the input
-bytes: comments and doctypes vanish, an element with no markdown meaning unwraps to its children,
-and block content inside a table cell flattens to one line.
+bytes: comments and doctypes vanish, a wrapper such as a `div` unwraps to its children, and
+block content inside a table cell flattens to one line. The guide lists every loss.
 
 ## Guide
 

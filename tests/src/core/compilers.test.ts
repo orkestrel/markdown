@@ -1,13 +1,39 @@
 import type { MarkdownDocument, MarkdownNode } from '@src/core'
 import { isFabricatedNode, isFabricatedTable, narrowFixture } from '../../setup.js'
-import { markdownToHTML, parseMarkdown, renderMarkdownHTML } from '@src/core'
-import { HTML, MAX_DEPTH, SAFE_ATTRIBUTES, renderHTML as renderHTMLDocument } from '@orkestrel/html'
 import {
+	MARKDOWN_ATTRIBUTES,
+	MARKDOWN_ELEMENTS,
+	htmlToMarkdown,
+	markdownToHTML,
+	parseMarkdown,
+	renderMarkdown,
+	renderMarkdownHTML,
+} from '@src/core'
+import {
+	HTML,
+	MAX_DEPTH,
+	SAFE_ATTRIBUTES,
+	SAFE_ELEMENTS,
+	parseDocument,
+	renderHTML as renderHTMLDocument,
+} from '@orkestrel/html'
+import {
+	COST_RATIO_LIMIT,
+	PARITY_PAGES,
+	PARITY_SOURCES,
+	PARITY_TRIGGERS,
+	RAW_LOADS,
+	RAW_THREATS,
 	buildDeepEmphasisInput,
 	buildDeepListInput,
 	buildListChain,
+	buildPagePairs,
 	buildQuoteChain,
+	buildSourcePairs,
 	firstBlock,
+	measureCostRatio,
+	projectHTML,
+	tripMarkdown,
 } from '../../setup'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
@@ -105,14 +131,18 @@ describe('renderMarkdownHTML — task items', () => {
 	})
 
 	it.each([
-		'<input type=checkbox checked>',
 		'a <input type="text" autofocus> b',
-		'- <input type=checkbox> a',
 		'<form action="/a"><input type=checkbox>\n</form>',
 	])('keeps the raw HTML of %j as text', (source) => {
 		const html = renderMarkdownHTML(parseMarkdown(source))
 		expect(html).toContain('&lt;input type=')
 		expect(html).not.toMatch(/<(?:input|form)/)
+	})
+
+	it('writes a raw checkbox as a real one, disabled', () => {
+		expect(renderMarkdownHTML(parseMarkdown('<input type=checkbox onclick=a() checked>'))).toBe(
+			'<input type="checkbox" checked disabled>',
+		)
 	})
 })
 
@@ -369,4 +399,127 @@ describe('renderMarkdownHTML — MAX_DEPTH recursion cap + degrade arms', () => 
 	it('renders a deeply nested parsed emphasis and link chain without throwing', () => {
 		expect(() => renderMarkdownHTML(firstBlock(buildDeepEmphasisInput(10_000)))).not.toThrow()
 	})
+})
+
+describe('renderMarkdownHTML — raw HTML', () => {
+	it.each([
+		['a <kbd>b</kbd> c', '<p>a <kbd>b</kbd> c</p>'],
+		['a <kbd>*b* `c`</kbd>', '<p>a <kbd><em>b</em> <code>c</code></kbd></p>'],
+		['*a <u>b</u>*', '<p><em>a <u>b</u></em></p>'],
+		['a <!-- b --> c', '<p>a  c</p>'],
+		['a <kbd><!--0-->b</kbd>', '<p>a <kbd>b</kbd></p>'],
+		['<!DOCTYPE html>', ''],
+		['<div>\n\n**a**\n\n</div>', '<div><p><strong>a</strong></p></div>'],
+		[
+			'<details>\n\n- [x] a\n\n</details>',
+			'<details><ul><li><input type="checkbox" checked disabled> a</li></ul></details>',
+		],
+		['<ul><li>a<li>b</ul>', '<ul><li>a</li><li>b</li></ul>'],
+		['<table><tr><td>\n\na\n\n</td></tr></table>', '<table><tr><td><p>a</p></td></tr></table>'],
+		['| a <kbd>b</kbd> |\n| - |', '<table><thead><tr><th>a <kbd>b</kbd></th></tr></thead></table>'],
+	])('writes %j as elements', (source, html) => {
+		expect(renderMarkdownHTML(parseMarkdown(source))).toBe(html)
+	})
+
+	it.each([
+		['<b>*a</b>*', '<p>&lt;b&gt;<em>a&lt;/b&gt;</em></p>'],
+		['<p>\n\na\n\n</p>', '<p>&lt;p&gt;</p><p>a</p><p>&lt;/p&gt;</p>'],
+		['<table>\n\na\n\n</table>', '<p>&lt;table&gt;</p><p>a</p><p>&lt;/table&gt;</p>'],
+		['a <div>b</div>', '<p>a &lt;div&gt;b&lt;/div&gt;</p>'],
+		['<a href="/a">[b](/c)</a>', '<p>&lt;a href="/a"&gt;<a href="/c">b</a>&lt;/a&gt;</p>'],
+		['[a <a href="/b">c</a>](/d)', '<p><a href="/d">a &lt;a href="/b"&gt;c&lt;/a&gt;</a></p>'],
+	])('shows %j as text where it would move an element that Markdown built', (source, html) => {
+		expect(renderMarkdownHTML(parseMarkdown(source))).toBe(html)
+	})
+
+	it.each(RAW_THREATS)('keeps %j from its neighbors, and unsafe HTML off the page', (raw) => {
+		const page = renderMarkdownHTML(
+			parseMarkdown(`- a\n\n  > b ${raw}\n\n  ${raw}\n\n  c ${raw} d\n- e\n\nf`),
+		)
+		const tags = (page.match(/<[^>]*>/g) ?? []).join('')
+		expect(tags).not.toMatch(
+			/<\/?(?:script|style|iframe|svg|object|base|form|button|textarea|title)\b/,
+		)
+		expect(tags).not.toMatch(/ (?:on[a-z]+|style)=|javascript:|data:/)
+		const [list, last, ...others] = parseDocument(page).children
+		const items = list?.category === 'element' ? list.children : []
+		expect([list, last].map((node) => (node?.category === 'element' ? node.name : ''))).toEqual([
+			'ul',
+			'p',
+		])
+		expect([items.length, others.length]).toEqual([2, 0])
+		const blocks = items[0]?.category === 'element' ? items[0].children : []
+		const names = blocks.map((node) => (node.category === 'element' ? node.name : ''))
+		expect(names.slice(0, 2)).toEqual(['p', 'blockquote'])
+		expect(names.at(-1)).toBe('p')
+		expect(renderHTMLDocument(parseDocument(page))).toBe(page)
+	})
+
+	it.each(RAW_LOADS)('renders $name at a cost that grows with its length', ({ build }) => {
+		expect(
+			measureCostRatio((length) => parseMarkdown(build(length)), renderMarkdownHTML),
+		).toBeLessThan(COST_RATIO_LIMIT)
+	})
+
+	it('widens the floor of the sanitizer by its two lists alone', () => {
+		expect(MARKDOWN_ELEMENTS).toEqual([...SAFE_ELEMENTS, 'input'])
+		expect(MARKDOWN_ATTRIBUTES.filter((name) => !SAFE_ATTRIBUTES.includes(name))).toEqual([
+			'src',
+			'open',
+			'reversed',
+			'type',
+			'value',
+			'data-meta',
+		])
+	})
+})
+
+describe('the law of the two directions', () => {
+	it.each(PARITY_PAGES)('returns the tree of the page %j', (page) => {
+		const document = projectHTML(page)
+		expect(tripMarkdown(document)).toEqual(document)
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it.each(PARITY_SOURCES)('returns the tree of the Markdown %j', (source) => {
+		const document = parseMarkdown(source)
+		expect(tripMarkdown(document)).toEqual(document)
+		expect(parseMarkdown(renderMarkdown(document))).toEqual(document)
+	})
+
+	it.each(PARITY_TRIGGERS)('settles the Markdown %j in one trip', (source) => {
+		const document = tripMarkdown(parseMarkdown(source))
+		expect(document).not.toEqual(parseMarkdown(source))
+		expect(tripMarkdown(document)).toEqual(document)
+	})
+
+	it('returns a page of raw HTML and Markdown state byte for byte', () => {
+		const page =
+			'<details open><summary>a<kbd>b</kbd></summary><ul><li><input type="checkbox" checked disabled> c</li></ul></details><ol reversed><li value="7">d</li></ol>'
+		expect(renderMarkdownHTML(htmlToMarkdown(parseDocument(page)))).toBe(page)
+	})
+
+	it.each(PARITY_PAGES)('holds for %j beside and around every other page', (first) => {
+		for (const [index, second] of PARITY_PAGES.entries()) {
+			const [beside = '', ...around] = buildPagePairs(first, second)
+			for (const page of [beside, around[index % around.length] ?? '']) {
+				const document = projectHTML(page)
+				expect([page, tripMarkdown(document)]).toEqual([page, document])
+				expect([page, parseMarkdown(renderMarkdown(document))]).toEqual([page, document])
+			}
+		}
+	})
+
+	it.each([...PARITY_SOURCES, ...PARITY_TRIGGERS])(
+		'settles %j beside and around every other source',
+		(first) => {
+			for (const second of [...PARITY_SOURCES, ...PARITY_TRIGGERS])
+				for (const source of buildSourcePairs(first, second)) {
+					const parsed = parseMarkdown(source)
+					expect([source, parseMarkdown(renderMarkdown(parsed))]).toEqual([source, parsed])
+					const document = tripMarkdown(parsed)
+					expect([source, tripMarkdown(document)]).toEqual([source, document])
+				}
+		},
+	)
 })

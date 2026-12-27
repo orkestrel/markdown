@@ -1,4 +1,5 @@
 import type { MarkdownProjection } from './types.js'
+import { SAFE_ATTRIBUTES, SAFE_ELEMENTS } from '@orkestrel/html'
 
 /**
  * Holds the frozen empty HTML-to-markdown projection from which projection factories
@@ -138,6 +139,124 @@ export const HTML_LITERAL_NAMES: readonly string[] = Object.freeze([
 	'script',
 	'style',
 	'textarea',
+])
+
+/**
+ * Lists the element names that `htmlToMarkdown` keeps as raw HTML, because Markdown has no syntax for them.
+ *
+ * @remarks
+ * A name of {@link HTML_BLOCK_NAMES} stands on lines of its own, and every other name stands in the
+ * text. An `ol` and its `li` children are raw HTML only when the list holds a state that Markdown
+ * cannot write, and so is an `img` that holds a size, so none of them is a member.
+ *
+ * @example
+ * ```ts
+ * HTML_CARRIED_NAMES.includes('kbd') // true
+ * HTML_CARRIED_NAMES.includes('div') // false
+ * ```
+ */
+export const HTML_CARRIED_NAMES: readonly string[] = Object.freeze([
+	'abbr',
+	'bdo',
+	'cite',
+	'dd',
+	'details',
+	'dfn',
+	'dl',
+	'dt',
+	'figcaption',
+	'figure',
+	'ins',
+	'kbd',
+	'mark',
+	'q',
+	'rp',
+	'rt',
+	'ruby',
+	'samp',
+	'small',
+	'sub',
+	'summary',
+	'sup',
+	'u',
+	'var',
+])
+
+/**
+ * Lists the element names that hold the rows and columns of a raw table, and no content of their own.
+ *
+ * @example
+ * ```ts
+ * HTML_TABLE_NAMES.includes('tr') // true
+ * HTML_TABLE_NAMES.includes('td') // false
+ * ```
+ */
+export const HTML_TABLE_NAMES: readonly string[] = Object.freeze([
+	'colgroup',
+	'table',
+	'tbody',
+	'tfoot',
+	'thead',
+	'tr',
+])
+
+/**
+ * Lists the element names that stand only in a raw table and hold no row.
+ *
+ * @example
+ * ```ts
+ * HTML_CELL_NAMES.includes('td') // true
+ * ```
+ */
+export const HTML_CELL_NAMES: readonly string[] = Object.freeze(['caption', 'col', 'td', 'th'])
+
+/**
+ * Matches the name of an element that holds text and no block — a `p` or a heading.
+ *
+ * @example
+ * ```ts
+ * HTML_LINE_PATTERN.test('h2') // true
+ * HTML_LINE_PATTERN.test('hr') // false
+ * ```
+ */
+export const HTML_LINE_PATTERN = /^(?:p|h[1-6])$/
+
+/**
+ * Lists the element names that `renderMarkdownHTML` lets `sanitize` keep.
+ *
+ * @remarks
+ * It widens `SAFE_ELEMENTS` of `@orkestrel/html` by `input`, and `sanitize` keeps only a
+ * checkbox, written disabled.
+ *
+ * @example
+ * ```ts
+ * MARKDOWN_ELEMENTS.includes('input') // true
+ * ```
+ */
+export const MARKDOWN_ELEMENTS: readonly string[] = Object.freeze([...SAFE_ELEMENTS, 'input'])
+
+/**
+ * Lists the attribute names that `renderMarkdownHTML` lets `sanitize` keep.
+ *
+ * @remarks
+ * It widens `SAFE_ATTRIBUTES` of `@orkestrel/html` by the source of an image, the state of a
+ * `details` and of an ordered list, and the `data-meta` of a code block. Every refusal of
+ * `sanitize` holds for them.
+ *
+ * @example
+ * ```ts
+ * MARKDOWN_ATTRIBUTES.includes('open') // true
+ * MARKDOWN_ATTRIBUTES.includes('style') // false
+ * ```
+ */
+export const MARKDOWN_ATTRIBUTES: readonly string[] = Object.freeze([
+	...SAFE_ATTRIBUTES,
+	'src',
+	'open',
+	'reversed',
+	'type',
+	'value',
+	'data-meta',
 ])
 
 /**

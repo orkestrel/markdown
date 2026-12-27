@@ -46,6 +46,7 @@ import {
 	isCodeSpanNode,
 	isLinkNode,
 	listChildren,
+	renderMarkdownHTML,
 } from '@src/core'
 import { MAX_DEPTH, parseDocument as parseHTML } from '@orkestrel/html'
 import { seededRandom } from '@orkestrel/contract'
@@ -335,7 +336,7 @@ export function buildParagraph(value: string): BlockNode {
 }
 
 /** Builds a bulleted list of one item that holds `children`. */
-export function buildItemList(...children: readonly BlockNode[]): BlockNode {
+export function buildItemList(...children: readonly BlockNode[]): ListNode {
 	return { element: 'list', ordered: false, start: 1, items: [{ element: 'entry', children }] }
 }
 
@@ -1477,4 +1478,261 @@ export function buildDeepLayoutSection(levels: number): unknown {
 		}),
 		{ structure: 'rule' },
 	)
+}
+
+/** Lists pages whose content `htmlToMarkdown` carries, one state or one hard shape each. */
+export const PARITY_PAGES: readonly string[] = Object.freeze([
+	'<ul><li><input type="checkbox" checked disabled> a</li></ul>',
+	'<ul><li><label><input type="checkbox" checked> a</label></li></ul>',
+	'<ul><li><p><input type="checkbox"> a</p><p>b</p></li></ul>',
+	'<p><input type="checkbox" checked> a</p>',
+	'<ul><li><input type="radio" checked> a</li></ul>',
+	'<ol start="3"><li>a</li></ol>',
+	'<ol start="-2"><li>a</li></ol>',
+	'<ol reversed><li>a</li><li>b</li></ol>',
+	'<ol type="a"><li>a</li></ol>',
+	'<ol><li>a</li><li value="7">b</li></ol>',
+	'<details open><summary>s</summary><p>a</p></details>',
+	'<details><summary>s</summary><p>a</p></details>',
+	'<table><thead><tr><th align="right">a</th></tr></thead><tbody><tr><td align="right">1</td></tr></tbody></table>',
+	'<table><thead><tr><th style="text-align:center">a</th></tr></thead><tbody><tr><td style="text-align:center">1</td></tr></tbody></table>',
+	'<table><tbody><tr><td>1</td></tr></tbody></table>',
+	'<table><caption>c</caption><thead><tr><th>a</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>',
+	'<table><thead><tr><th colspan="2">a</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>',
+	'<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>1<br>2</td></tr></tbody></table>',
+	'<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><th scope="row">1</th><td>2</td></tr></tbody></table>',
+	'<pre><code class="language-ts">a</code></pre>',
+	'<pre><code class="language-ts" data-meta="title">a</code></pre>',
+	'<pre>a\nb</pre>',
+	'<img src="https://x.test/a.png" alt="a" title="t" width="10" height="20">',
+	'<a href="https://x.test" title="t" target="_blank" rel="noopener">a</a>',
+	'<h2 id="x">a</h2>',
+	'<p><del>a</del> <s>b</s></p>',
+	'<p><ins>a</ins></p>',
+	'<p><u>a</u></p>',
+	'<p><mark>a</mark></p>',
+	'<p>H<sub>2</sub>O x<sup>2</sup></p>',
+	'<p><kbd>a</kbd></p>',
+	'<p><abbr title="t">a</abbr></p>',
+	'<p><q>a</q></p>',
+	'<p>a<br>b</p>',
+	'<p>a<br><br>b</p>',
+	'<p>a</p><p></p><p>b</p>',
+	'<p>a</p><p><br></p><p>b</p>',
+	'<dl><dt>t</dt><dd>d</dd></dl>',
+	'<figure><img src="https://x.test/a.png" alt="a"><figcaption>c</figcaption></figure>',
+	'<blockquote cite="https://x.test"><p>a</p></blockquote>',
+	'<ul><li><p>a</p></li><li><p>b</p></li></ul>',
+	'<ul><li>a</li><li>b</li></ul>',
+	'<p dir="rtl">a</p>',
+	'<select><option>a</option><option selected>b</option></select>',
+	'<textarea>a</textarea>',
+	'<progress value="2" max="5"></progress>',
+	'<p>a<strong>b</strong>c</p>',
+	'<p>a<strong> b </strong>c</p>',
+	'<p>a&nbsp;&nbsp;b</p>',
+	'<ul><li>a</li></ul><ul><li>b</li></ul>',
+	'<blockquote><p>a</p></blockquote><blockquote><p>b</p></blockquote>',
+	'<ul><li></li><li>b</li></ul>',
+	'<ul><li><input type="checkbox" checked></li></ul>',
+	'<p>a &nbsp; b c</p>',
+	'<p><kbd>\na</kbd></p>',
+	'<p>a\n- b\n# c\n---</p>',
+	'<p><kbd>a</kbd></p><p><br></p><input type="checkbox">',
+	'<p>a</p><!DOCTYPE html><?x?>',
+	'<table><tr><td><details><summary>s</summary><p>b</p></details></td></tr></table>',
+	'<table><tr><th>a<br><br>b</th></tr></table>',
+	'<h4>a<br><kbd>b\nc</kbd></h4>',
+	'<div>a</div><div>b</div>',
+	'<input type="checkbox"><section><input type="checkbox"></section>',
+	'<p><small><br>a</small></p>',
+	'<i><p><sup><br>a</sup></p></i>',
+	'<ul><li><br><input type="checkbox" checked>a</li><li></li></ul>',
+	'<ul><li><input type="checkbox"><p><small><br>a</small></p></li></ul>',
+	'<ol start="1000000000"><li>a</li></ol>',
+	'<ol type="A" start="3"><li><input type="checkbox" checked> a</li><li value="9"><p>b</p><ul><li>c</li></ul></li></ol>',
+	'<p><code>a</code><code>b</code><del>c</del><del>d</del></p>',
+	'<p><b>a</b><b>b</b><em>c</em>d</p>',
+	'<p>a<em><code>x</code></em>b<strong>(c)</strong></p>',
+	'<th>a<br>b</th>',
+	'<table><tr><td></td></tr><tr><td>$</td><td>1</td></tr></table>',
+	'<ul><li>a</li><li><p>b</p><pre><code>c\n\n</code></pre></li></ul>',
+	'<dl><dt>a</dt><dd><p>b</p><p>c</p></dd></dl>',
+	'<details><summary><h3>a</h3></summary><details open><summary>b</summary></details></details>',
+	'<ins><p>a</p></ins><p>b <ins>c</ins></p>',
+	'<p><abbr title="a\n\nb">c</abbr></p>',
+	'<dl><dt><abbr title="a\n\nb">c</abbr></dt></dl>',
+	'<p><img src="/a" width="3" alt="a > b"></p>',
+	'<a href="/x"><kbd>a</kbd> <img src="/a" height="3"></a>',
+])
+
+/** Lists Markdown sources whose tree a page returns equal. */
+export const PARITY_SOURCES: readonly string[] = Object.freeze([
+	'## Two',
+	'Two\n---',
+	'*a* **b** ***c***',
+	'~~a~~',
+	'`a` `` b` ``',
+	'[a](https://x.test "t")',
+	'<https://x.test>',
+	'![alt](https://x.test/a.png "t")',
+	'a  \nb',
+	'a\nb',
+	'```ts title="a.ts"\nlet a\n\nb\n```',
+	'    code',
+	'> a\n>\n> b',
+	'> > a',
+	'---',
+	'- a\n- b',
+	'- a\n\n- b',
+	'3. a\n4. b',
+	'1. a',
+	'0. a',
+	'1. a\n\n2. b',
+	'- a\n  - b\n    1. c',
+	'- a\n\n  b\n\n  ```\n  c\n  ```',
+	'- [ ] a\n- [x] b',
+	'1. [x] a',
+	'- [x] a\n  - [ ] b',
+	'- a\n\n* b',
+	'| a | b | c | d |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |',
+	'| a |\n| --- |\n| x \\| y |',
+	'| a |\n| --- |\n| **b** `c` [d](https://x.test) |',
+	'&copy; &amp;lt;',
+	'\\*a\\* \\# b',
+	'```mermaid\ngraph\n```',
+	'',
+	'- \n- b',
+	'| a | b |\n| --- | --- |\n|  | c |',
+	'```\n```',
+	'```\na\n\n```',
+	'# a `b` *c*',
+	'[`a`](https://x.test)',
+	'$a$',
+	'a <kbd>b</kbd> c',
+	'a <kbd>*b* `c`</kbd> [d](/x)',
+	'<details open>\n\n<summary>a</summary>\n\n- [x] b\n- [ ] c\n\n</details>',
+	'- a\n\n  - b\n\n    c\n  - d',
+	'- a\n  > b\n- c',
+	'- a\n  ```\n  b\n\n  c\n  ```\n- d',
+	'1. a\n   b\n2. c',
+	'- # a\n  ***\n  b',
+	'| a |  |\n| --- | --- |\n|  | $ |',
+	'|  |\n| --- |\n| a |',
+	'*a*_b_',
+	'*a **b**c*',
+	'***a***b',
+	'a\u00a0\u00a0b',
+	'a\\\nb\n===',
+	'```ts a="b"\nc\n```',
+	'<ol reversed>\n\n<li>a</li>\n\n<li>\n\nb\n\nc\n\n</li>\n\n</ol>',
+	'<img src="/a" width="3">',
+	'# a <mark>b</mark>',
+	'> <details>\n>\n> a\n>\n> </details>',
+])
+
+/** Lists Markdown sources that a page returns in another shape, which one trip settles. */
+export const PARITY_TRIGGERS: readonly string[] = Object.freeze([
+	'[a]: https://x.test "t"\n\n[a] and [b][a]',
+	'<div class="x">a</div>',
+	'a[^1]\n\n[^1]: note',
+	'![a *b*](https://x.test/a.png)',
+	'a <!-- b --> c',
+	'<section>\n\na\n\n</section>',
+	'a <span class="b">c</span>',
+	'<ul><li>a<li>b</ul>',
+	'- a\n\n[b]: /x',
+	'</li>\n\na',
+	'<b>a',
+	'<b>*a</b>*',
+	'<table>\n\na\n\n</table>',
+	'a <a href="javascript:b()">c</a>',
+	'- a\n\n  </li>\n- b',
+	'- <input type=checkbox> a',
+	'<script>\n\na\n\n</script>',
+	'<p>\n\na\n\n</p>',
+	'x <b onclick="y()">z</b>',
+	'<a href="/x">[b](/y)</a>',
+])
+
+/** Builds a text run. */
+export function buildText(value: string): InlineNode {
+	return { element: 'text', value }
+}
+
+/** Lists raw HTML that a page cannot carry as written, or that names no partner. */
+export const RAW_THREATS: readonly string[] = Object.freeze([
+	'<script>a()</script>',
+	'<b onclick="a()">b</b>',
+	'<a href="javascript:a()">b</a>',
+	'<a href="java&#10;script:a()">b</a>',
+	'<a href="data:text/html,a">b</a>',
+	'<p style="color:red">b</p>',
+	'<style>b{}</style>',
+	'<iframe src="/a"></iframe>',
+	'<svg onload=a()><path></svg>',
+	'<img src=a onerror=a()>',
+	'<object data="/a"></object>',
+	'<base href="//a">',
+	'<form action="/a"><input type="checkbox"></form>',
+	'<input type="text" value="a">',
+	'<button>b</button>',
+	'<textarea></p></textarea>',
+	'<title></li></title>',
+	'<xmp></li></xmp>',
+	'<template><b>a</b></template>',
+	'<b>',
+	'<b title="a',
+	'<b>*a</b>*',
+	'<div><b></div></b>',
+	'</b>',
+	'</p>',
+	'</li>',
+	'</ul>',
+	'</blockquote>',
+	'</details>',
+	'<li>a',
+	'<td>a</td>',
+	'<!-- a',
+	'<!-- a --></li>',
+	'<b title="</li>">a</b>',
+	'<kbd><!--0--></kbd>',
+])
+
+/** Lists loads that repeat raw HTML, one per shape of its tags. */
+export const RAW_LOADS: readonly CostLoad[] = [
+	buildRepeatedLoad('paired tags in a line', '<kbd>a</kbd> b '),
+	buildRepeatedLoad('raw blocks around Markdown', '<details>\n\na\n\n</details>\n\n'),
+	buildRepeatedLoad('start tags with no partner', '<b>'),
+	buildRepeatedLoad('end tags with no partner', '</b>'),
+	buildRepeatedLoad('crossed tags', '<b><u></b></u>'),
+	buildRepeatedLoad('list items with no end tag', '<li>a', '<ul>', '</ul>'),
+	buildRepeatedLoad('comments', '<!-- a -->', 'b '),
+	buildRepeatedLoad('links around links', '<a href="/a">[b](/c)'),
+]
+
+/** Takes a tree to a page and back. */
+export function tripMarkdown(document: MarkdownDocument): MarkdownDocument {
+	return projectHTML(renderMarkdownHTML(document))
+}
+
+/** Places two pages beside each other and inside each element that holds blocks. */
+export function buildPagePairs(first: string, second: string): readonly string[] {
+	return [
+		`${first}${second}`,
+		`<ul><li>${first}</li><li>${second}</li></ul>`,
+		`<ol type="a"><li>${first}${second}</li></ol>`,
+		`<blockquote>${first}</blockquote><details open><summary>${second}</summary>${first}</details>`,
+		`<table><tr><td>${first}</td><td>${second}</td></tr></table>`,
+	]
+}
+
+/** Places two Markdown sources beside each other and inside each block that holds blocks. */
+export function buildSourcePairs(first: string, second: string): readonly string[] {
+	const indented = second.replace(/^(?=.)/gm, '  ')
+	return [
+		`${first}\n\n${second}`,
+		`- ${first.replace(/\n(?=.)/g, '\n  ')}\n${indented}\n- c`,
+		`<details open>\n\n${first}\n\n</details>\n\n${second.replace(/^/gm, '> ')}`,
+	]
 }

@@ -415,21 +415,25 @@ export const isInlineNode: Guard<InlineNode> = unionOf(
 export const isBlockNode: Guard<BlockNode> = unionOf(
 	recordOf({ element: literalOf('heading'), level: isNumber, children: arrayOf(isInlineNode) }),
 	recordOf({ element: literalOf('paragraph'), children: arrayOf(isInlineNode) }),
-	recordOf({
-		element: literalOf('list'),
-		ordered: isBoolean,
-		start: isNumber,
-		items: arrayOf(
-			recordOf(
-				{
-					element: literalOf('entry'),
-					checked: isBoolean,
-					children: arrayOf(lazyOf(() => isBlockNode)),
-				},
-				['checked'],
+	recordOf(
+		{
+			element: literalOf('list'),
+			ordered: isBoolean,
+			start: isNumber,
+			loose: isBoolean,
+			items: arrayOf(
+				recordOf(
+					{
+						element: literalOf('entry'),
+						checked: isBoolean,
+						children: arrayOf(lazyOf(() => isBlockNode)),
+					},
+					['checked'],
+				),
 			),
-		),
-	}),
+		},
+		['loose'],
+	),
 	recordOf({
 		element: literalOf('table'),
 		header: arrayOf(arrayOf(isInlineNode)),

@@ -334,6 +334,18 @@ describe('from-unknown AST guards: near-miss rejection', () => {
 		expect(isMarkdownDocument({ element: 'document', children: 'nope' })).toBe(false)
 	})
 
+	it('accepts a boolean `loose` on a list and refuses any other type', () => {
+		const list = { element: 'list', ordered: false, start: 1, items: [] }
+		for (const value of [list, { ...list, loose: true }, { ...list, loose: false }]) {
+			expect(isMarkdownNode(value)).toBe(true)
+			expect(isBlockNode(value)).toBe(true)
+		}
+		for (const loose of ['true', 1, null]) {
+			expect(isMarkdownNode({ ...list, loose })).toBe(false)
+			expect(isBlockNode({ ...list, loose })).toBe(false)
+		}
+	})
+
 	it('accepts a boolean `checked` on an item and refuses any other type', () => {
 		const list = { element: 'list', ordered: false, start: 1 }
 		for (const checked of [true, false]) {

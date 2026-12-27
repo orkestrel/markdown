@@ -398,7 +398,10 @@ export interface ImageNode {
 	readonly children: readonly InlineNode[]
 }
 
-/** Represents one raw HTML tag, comment, processing instruction, declaration, or CDATA section inside inline content. */
+/**
+ * Represents one raw HTML tag, comment, processing instruction, declaration, or CDATA section inside
+ * inline content. A start tag and its end tag are two nodes with the content between them.
+ */
 export interface HTMLTagNode {
 	readonly element: 'tag'
 	/** Holds the verbatim source. */
@@ -456,6 +459,16 @@ export interface ListNode {
 	readonly ordered: boolean
 	/** Holds the starting ordinal of an ordered list (the first item's number); `1` for a bulleted list. */
 	readonly start: number
+	/**
+	 * Holds `true` when the list is loose, which writes each paragraph of an item in a `p`, and is
+	 * absent for a tight list.
+	 *
+	 * @remarks
+	 * A list is loose when a blank line stands between two items, or between two blocks of one item
+	 * (CommonMark 0.31.2 section 5.3). It is also loose when two blocks of an item cannot be written
+	 * without a blank line between them, as `matchesLooseItem` reports.
+	 */
+	readonly loose?: boolean
 	/** Holds the list's items, in order. */
 	readonly items: readonly ListItemNode[]
 }
@@ -527,7 +540,10 @@ export interface DefinitionNode {
 	readonly title?: string
 }
 
-/** Represents a raw HTML block. */
+/**
+ * Represents a raw HTML block. A start tag and its end tag can stand in two blocks with Markdown
+ * blocks between them.
+ */
 export interface HTMLBlockNode {
 	readonly element: 'html'
 	/** Holds the verbatim source lines. */
@@ -572,7 +588,7 @@ export type MarkdownNode = MarkdownDocument | BlockNode | ListItemNode | InlineN
  * `th`-bearing row, and every row after it becomes a body row.
  */
 export interface MarkdownCell {
-	/** Holds the alignment the cell's `align` attribute declared; `undefined` when it declared none. */
+	/** Holds the alignment the cell's `text-align` style or `align` attribute declared; `undefined` when neither did. */
 	readonly align: TableAlign | undefined
 	/** Holds the cell's inline content — a table cell is inline-only, so block content flattens to text. */
 	readonly inlines: readonly InlineNode[]
@@ -611,6 +627,8 @@ export interface MarkdownProjection {
 	readonly cells: readonly MarkdownCell[]
 	/** Holds the rows this node contributes to an enclosing table — each its cells, in column order. */
 	readonly rows: ReadonlyArray<readonly MarkdownCell[]>
+	/** Holds `true` when a paragraph of `blocks` stands in a `p`, and is absent otherwise. */
+	readonly spaced?: boolean
 }
 
 /**
