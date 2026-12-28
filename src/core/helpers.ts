@@ -1708,14 +1708,12 @@ export function scanLinkLabel(
  * ```
  */
 export function normalizeLinkLabel(label: string): string {
-	return (
-		label
-			.replace(/[ \t\r\n]+/g, ' ')
-			.replace(/^ | $/g, '')
-			.toLowerCase()
-			// Unicode case folding keeps a dotless i apart from i, and its upper case is I.
-			.replace(/[^\u0131]+/g, (run) => run.toUpperCase().toLowerCase())
-	)
+	return label
+		.replace(/[ \t\r\n]+/g, ' ')
+		.replace(/^ | $/g, '')
+		.toLowerCase()
+		// Unicode case folding keeps a dotless i apart from i, and its upper case is I.
+		.replace(/[^\u0131]+/g, (run) => run.toUpperCase().toLowerCase())
 }
 
 /**
